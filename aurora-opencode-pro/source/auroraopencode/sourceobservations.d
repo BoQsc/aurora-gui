@@ -137,6 +137,9 @@ string retainedSourceContext(const ref ChatSession session, size_t budget)
                         (target.endsWith(".py") && declarations(content).length)) snapshots[target] = [position];
                 }
                 catch (Exception) {}
+            if(message.toolName=="edit" && !message.failed && target.length &&
+                sourceSnapshotHash(message.content).length && message.content.indexOf("Updated source observation (not behavioral verification):")>=0)
+                snapshots[target]=[position];
         }
         else if (message.workspaceChanged ||
             ["apply_patch", "patch", "remove", "move", "rename", "copy"].canFind(message.toolName))

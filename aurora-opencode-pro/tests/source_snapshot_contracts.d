@@ -39,6 +39,28 @@ int main()
         "A byte-confirmed native write retained only declarations");
     assert(s.verificationStatus=="required");
     auto written=s;
+    auto edited=written;edited.messages=written.messages.dup;
+    const editArgs=`{"filePath":"source.py","oldString":"value = 23","newString":"value = 24"}`;
+    const post=executeTool(OpenCodeToolCall("edit-post-image","edit",editArgs),workspace);
+    assert(!post.failed && post.output.indexOf("value = 24")>=0 && post.output.indexOf("return value")>=0,post.output);
+    assert(sourceSnapshotHash(post.output)==sourceContentHash(readText(buildPath(workspace,"source.py"))));
+    add(edited,"edit",editArgs,post.output,true);edited.compactedThroughMessageId=edited.activeLeafId;
+    const editMemory=retainedSourceContext(edited,12000);
+    assert(editMemory.indexOf("value = 24")>=0 && editMemory.indexOf("byte_identity_matches_at_request")>=0,
+        "A successful edit lost its actual byte-confirmed post-image and forced a readback");
+    assert(edited.verificationStatus=="required","An edit post-image fabricated behavioral verification");
+    write(buildPath(workspace,"source.py"),source);
+    string longBefore,longAfter;
+    foreach(i;0..300)
+    {
+        const line="unchanged source line "~to!string(i)~" remains grounded\n";
+        longBefore~=i==250 ? "anchor = 23\n" : line;
+        longAfter~=i==250 ? "anchor = 24\n" : line;
+    }
+    const window=sourceEditObservation(longBefore,longAfter);
+    assert(window.indexOf("251: anchor = 24")>=0 && window.indexOf("Showing lines 248-")>=0 &&
+        window.indexOf("Showing lines 1-")<0 && sourceSnapshotHash(window)==sourceContentHash(longAfter),
+        "A large edit omitted its changed anchor or presented a partial source window as complete");
     auto authored=written;authored.messages=written.messages.dup;
     JSONValue fullArgs;fullArgs["filePath"]="source.py";
     const reread=executeTool(OpenCodeToolCall("authored-read","read",fullArgs.toString()),workspace);

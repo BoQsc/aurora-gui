@@ -319,3 +319,8 @@ cancellation stops recovery. Successful filesystem reads clear recovered host
 obstacles without clearing any unresolved behavioral checks. Numerical probes
 recognize straight-line importlib module calls while rejecting copied results,
 quoted examples, inactive bodies and overwritten module bindings.
+
+Successful edits expose the actual written source and its byte identity, with
+large files shown around the changed anchor. This source observation survives
+compaction while its current file bytes match. It supplies no verification
+receipt; the actual behavioral or artifact check still owns verification.

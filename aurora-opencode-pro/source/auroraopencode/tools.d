@@ -4683,6 +4683,8 @@ private ToolExecution runEdit(string args, string workspace)
             ? " replacements" : " replacement") ~
         ", +" ~ to!string(diff.additions) ~ " -" ~ to!string(diff.deletions) ~
         ").";
+    import auroraopencode.sourcesnapshot : sourceEditObservation;
+    result.output~="\n"~sourceEditObservation(previous,updated);
     result.additions = diff.additions;
     result.deletions = diff.deletions;
     result.diff = diff.unified;

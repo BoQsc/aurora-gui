@@ -14,6 +14,31 @@ enum sourceSnapshotMaxBytes = 1024 * 1024;
 
 string sourceContentHash(string source) { return sha256Of(source).toHexString().idup; }
 
+/// The exact successful edit post-image is source evidence, never a behavior
+/// receipt. Keep small files whole and larger edits near their changed anchor.
+string sourceEditObservation(string before,string after)
+{
+    if(after.length>sourceSnapshotMaxBytes)return "";
+    const stamp=sourceSnapshotPrefix~sourceContentHash(after)~"\n";
+    if(!after.length)return "Updated source observation (not behavioral verification):\n(File is empty.)\n"~stamp;
+    const oldLines=before.splitLines();const lines=after.splitLines();
+    size_t changed;
+    while(changed<oldLines.length && changed<lines.length && oldLines[changed]==lines[changed])++changed;
+    if(changed>=lines.length)changed=lines.length-1;
+    const begin=after.length<=4096 ? 0 : changed>3 ? changed-3 : 0;
+    string body;size_t end=begin;
+    while(end<lines.length)
+    {
+        const line=to!string(end+1)~": "~lines[end]~"\n";
+        if(body.length+line.length>4096)break;
+        body~=line;++end;
+    }
+    if(end<=changed)return stamp~"Updated source needs a focused read for its missing changed range.\n";
+    return "Updated source observation (not behavioral verification):\n"~body~
+        "(Showing lines "~to!string(begin+1)~"-"~to!string(end)~". "~
+        (end==lines.length ? "End of file." : "Use offset="~to!string(end+1)~" to continue.")~")\n"~stamp;
+}
+
 private string snapshotText(string path, MonoTime deadline, out bool valid)
 {
     try

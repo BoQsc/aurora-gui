@@ -237,6 +237,8 @@ private string toolPolicySection(in SystemPromptContext ctx)
 {
     string text = "\n# Tools\n" ~
         "Read explicit paths directly. Discover unknown paths with focused listings/searches; stop when the required inputs are found. " ~
+        "Use an edit's stamped post-image to prepare the relevant verification; a duplicate readback needs a changed identity or concrete missing range. " ~
+        "Run the chosen checker directly. Discover alternative runtimes after an availability error or a concrete prerequisite question. " ~
         "Resume partial scans using their cursor instead of restarting. Follow tool schemas and numeric limits.\n";
     text ~= ctx.nativeOnly
         ? "Use native file tools and run with a program and separate arguments; no shell quoting or redirection.\n"
