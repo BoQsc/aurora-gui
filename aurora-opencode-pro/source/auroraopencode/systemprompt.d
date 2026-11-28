@@ -248,6 +248,7 @@ private string toolPolicySection(in SystemPromptContext ctx)
         "Use verify with inline inputs and steps for a custom final check; a saved recipe is optional. Track the actual " ~
         "deliverables as inputs. Don't run a checker separately and then repeat it merely to obtain a receipt. " ~
         "Once the required outputs exist, run the declared acceptance check; let its specific failure select further work. " ~
+        "Complete the task's declared acceptance commands and input coverage before goal_complete, even if your additional tests already pass. " ~
         "Passing source checks do not need new inventory, environment probes or speculative hardening before delivery. " ~
         "Use checksum for streamed hashes and process to inspect the same running command.\n";
     if (experimentalWebSearchEnabled()) text ~= "Use websearch to discover sources and webfetch to read them.\n";

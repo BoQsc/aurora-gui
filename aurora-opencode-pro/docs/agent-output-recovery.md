@@ -308,3 +308,7 @@ Source observations retain native task-creation call IDs even when a later
 complete read replaces the original write body. Updating an existing file does
 not establish creation. These are provenance facts, never edit authorization
 or verification credit; ownership questions use the original call history.
+
+User-named sources take priority over traceback context. When document excerpts
+are necessary, retain exact numbered lines from both ends with explicit gaps,
+so final acceptance instructions remain visible alongside the initial rules.

@@ -104,6 +104,22 @@ int main()
     const ordered = retainedSourceContext(written, 2500);
     assert(ordered.indexOf(`"file":"requirements.txt"`) < ordered.indexOf(`"file":"other.py"`),
         "An unrelated file displaced the user-named acceptance source");
+    ChatSession specification;
+    add(specification,"user","Implement the project specified in REQUIREMENTS.md and verify the deliverables.");
+    string requirements;
+    foreach(i;1..81) requirements~=to!string(i)~": Requirement "~to!string(i)~" for the requested deliverable and behavior.\n";
+    requirements~="81: Run python -B final_acceptance.py before completing the goal.\n";
+    add(specification,"tool",requirements,"read",`{"filePath":"REQUIREMENTS.md"}`);
+    string implementation;
+    foreach(i;1..81)implementation~=to!string(i)~": def test_"~to!string(i)~"(): pass\n";
+    add(specification,"tool",implementation,"read",`{"filePath":"test_package.py"}`);
+    add(specification,"tool","Traceback (most recent call last):\n  File \"test_package.py\", line 20\nAssertionError: mismatch","run","{}",false,true);
+    specification.compactedThroughMessageId=specification.activeLeafId;
+    const constrainedSpec=retainedSourceContext(specification,2800);
+    assert(constrainedSpec.indexOf("final_acceptance.py")>=0 && constrainedSpec.indexOf("1: Requirement 1 ")>=0,
+        "A recent traceback displaced the user-delegated specification or its final acceptance instructions");
+    assert(constrainedSpec.indexOf("observed_source_excerpt")>=0 && constrainedSpec.indexOf("omitted_ranges")>=0,
+        "A partial specification excerpt was presented as the full source");
     writeln("PASS bounded exact source context; per-resource/unknown-effect invalidation; branch and request isolation; unchanged grounding, verification and tool access");
     return 0;
 }

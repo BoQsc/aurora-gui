@@ -17,9 +17,31 @@ private string numberedSource(string content)
     return result;
 }
 
-private string sourceExcerpt(string output, size_t limit, size_t focus)
+private string sourceExcerpt(string output, size_t limit, size_t focus, bool preserveEnds=false)
 {
     string result;
+    if(preserveEnds)
+    {
+        const gap="[... omitted source lines ...]\n";
+        if(limit<=gap.length)return "";
+        const lines=output.splitLines();
+        size_t headEnd;
+        foreach(i,line;lines)
+        {
+            if(!matchFirst(line,`^[0-9]+: `).length)continue;
+            if(result.length+line.length+1>(limit-gap.length)/2)break;
+            result~=line~"\n";headEnd=i+1;
+        }
+        string tail;
+        foreach_reverse(i;headEnd..lines.length)
+        {
+            const line=lines[i];
+            if(!matchFirst(line,`^[0-9]+: `).length)continue;
+            if(result.length+gap.length+tail.length+line.length+1>limit)break;
+            tail=line~"\n"~tail;
+        }
+        return result.length || tail.length ? result~gap~tail : "";
+    }
     foreach (line; output.splitLines())
     {
         const m = matchFirst(line, `^([0-9]+): `);
@@ -186,13 +208,14 @@ string retainedSourceContext(const ref ChatSession session, size_t budget)
             try { locations[baseName(m[1]).toLower()] = to!size_t(m[2]); } catch (Exception) {}
         if (locations.length) break;
     }
-    bool[size_t] named;
+    int[size_t] priority;
     foreach (position; selected)
     {
         const target = targetPath(session.messages[path[position]].toolArgs, workspace);
-        named[position] = request.indexOf(baseName(target).toLower()) >= 0 || (baseName(target).toLower() in locations) !is null;
+        priority[position] = request.indexOf(baseName(target).toLower()) >= 0 ? 2 :
+            (baseName(target).toLower() in locations) !is null ? 1 : 0;
     }
-    sort!((a, b) => named[a] == named[b] ? a > b : named[a])(selected);
+    sort!((a, b) => priority[a] == priority[b] ? a > b : priority[a] > priority[b])(selected);
     string result;
     foreach (position; selected)
     {
@@ -231,7 +254,8 @@ string retainedSourceContext(const ref ChatSession session, size_t budget)
         {
             const spare = budget > header.length + result.length + 256 ? budget - header.length - result.length - 256 : 0;
             const location = baseName(target).toLower() in locations;
-            const excerpt = sourceExcerpt(observed, spare * 3 / 4, location is null ? 0 : *location);
+            const document = target.endsWith(".md") || target.endsWith(".txt") || target.endsWith(".rst") || target.endsWith(".adoc");
+            const excerpt = sourceExcerpt(observed, spare * 3 / 4, location is null ? 0 : *location, document);
             const outline = declarations(observed.length ? observed : message.content);
             if (outline.length || excerpt.length)
             {
