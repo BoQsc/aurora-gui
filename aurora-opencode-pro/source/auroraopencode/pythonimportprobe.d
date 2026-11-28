@@ -44,7 +44,8 @@ bool dynamicModuleCall(string source, string moduleName)
             const begin=i++;
             while(i<source.length && (isAlphaNum(source[i]) || source[i]=='_'))++i;
             const word=source[begin..i];
-            if(word=="setattr" || word=="delattr" || word=="__dict__" || word=="exec" || word=="eval")return false;
+            if(word=="setattr" || word=="delattr" || word=="__dict__" || word=="exec" || word=="eval" ||
+                word=="globals" || word=="locals" || word=="vars" || word=="sys" || word=="builtins")return false;
             tokens~=Token(word,false);continue;
         }
         if(c==':' && !depth)return false;
@@ -81,7 +82,10 @@ bool dynamicModuleCall(string source, string moduleName)
             if(value+1>=statement.length || !statement[value].literal || statement[value].text!=moduleName || !word(value+1,")"))return 0;
             return value+2;
         }
-        foreach(i,token;statement)
+        bool conditional;
+        foreach(token;statement)
+            if(!token.literal && (token.text=="if" || token.text=="for" || token.text=="and" || token.text=="or" || token.text=="assert"))conditional=true;
+        if(!conditional)foreach(i,token;statement)
         {
             if(token.literal)continue;
             const end=moduleEnd(i);

@@ -26,6 +26,9 @@ enum numericalGroundingInstruction =
     "Execute a safe read-only probe of the existing referenced Python implementation with the stated inputs before reporting its current numerical result. " ~
     "Import and call the referenced module itself. A copied source definition in a -c script does not execute the referenced file. " ~
     "If an earlier probe redefined the function, replace that copied definition with an import from the referenced module and reuse the same inputs and independent expected calculations. " ~
+    "If an earlier command loaded the module but this requirement remains pending, expose the actual function call in its own simple statement: " ~
+    "from the referenced module import the function, then print that function called with the original inputs; put independent expected calculations after it. " ~
+    "Quoted references, conditional or lazy expressions, and overwritten bindings alone cannot establish execution. " ~
     "Compute the required result separately from the original rule; do not substitute the intended behavior for what the current code returns. " ~
     "Read the named source directly in the supplied workspace; inspect unrelated files, inventory or environment only for a concrete missing path or dependency. " ~
     "Use an ordinary run with python -B or an equivalent cache-free invocation; omit run.check and run.inputs for this read-only calculation. " ~

@@ -66,7 +66,8 @@ int main()
         `import importlib as loader; m=loader.import_module('invoice'); print(m.total(49,True))`,
         `from importlib import import_module as load; m=load('invoice'); print(m.total(49,True))`,
         `import importlib; print(importlib.import_module('invoice').total(49,True))`,
-        `import importlib; importlib=importlib.import_module('invoice'); print(importlib.total(49,True))`])
+        `import importlib; importlib=importlib.import_module('invoice'); print(importlib.total(49,True))`,
+        `import importlib; m=importlib.import_module('invoice'); print(m.total(49,True)); print(49*.9+(5 if 49<50 else 0))`])
     {
         ChatSession imported;add(imported,"user",question);
         add(imported,"tool","44.10 49.10","run",`{"program":"python","args":["-B","-c",`~JSONValue(probe).toString()~`]}`);
@@ -77,6 +78,13 @@ int main()
     foreach(probe; [
         `import importlib; m=importlib.import_module('invoice'); print('44.10')`,
         `import importlib; importlib=importlib.import_module('invoice'); print('44.10')`,
+        `import importlib; m=importlib.import_module('invoice'); False and m.total(49,True); print('44.10')`,
+        `import importlib; m=importlib.import_module('invoice'); True or m.total(49,True); print('44.10')`,
+        `import importlib; m=importlib.import_module('invoice'); values=(m.total(49,True) for _ in []); print('44.10')`,
+        `import importlib; m=importlib.import_module('invoice'); assert True,m.total(49,True); print('44.10')`,
+        `import importlib; print(importlib.import_module('invoice').total(49,True) if False else 44.10)`,
+        `import importlib,sys; sys.modules['invoice']=other; m=importlib.import_module('invoice'); print(m.total(49,True))`,
+        `import importlib; m=importlib.import_module('invoice'); globals().update({'m':other}); print(m.total(49,True))`,
         `import importlib; m=importlib.import_module('other'); print(m.total(49,True))`,
         `import importlib; m=importlib.import_module('invoice'); m=other; print(m.total(49,True))`,
         `import importlib; importlib=other; m=importlib.import_module('invoice'); print(m.total(49,True))`,
