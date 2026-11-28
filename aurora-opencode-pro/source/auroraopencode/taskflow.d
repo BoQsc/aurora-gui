@@ -68,6 +68,7 @@ size_t[] taskActionPath(const ref ChatSession session)
         if (!taskInstruction(session, message)) continue;
         const intent = requestIntent(message.content);
         if (intent == RequestIntent.implementation || intent == RequestIntent.diagnosis ||
+            actionApprovalRequest(message.content) ||
             (intent == RequestIntent.analysis && session.contract.intent == "analysis")) begin = i + 1;
     }
     return path[begin .. $];
@@ -213,6 +214,9 @@ void acceptTaskRequest(ref ChatSession session, string text, string messageId, b
         session.verificationStatus = "required";
         session.taskStatus = "active";
     }
+    scope(exit) if (actionApprovalRequest(text) && !workRestrictionRequest(text) &&
+        artifactChangeRequested(session.contract.requestedOutcome) && session.verificationStatus != "failed")
+        session.verificationStatus = "required";
     // Migrate the old implicit association before moving work to the archive.
     if (!session.contract.goal.length && session.goal.length &&
         (session.contract.requestedOutcome == session.goal || session.objective == session.goal ||
@@ -263,7 +267,7 @@ void acceptTaskRequest(ref ChatSession session, string text, string messageId, b
         session.contract.currentIntent = name;
         return;
     }
-    if (intent == RequestIntent.clarification)
+    if (intent == RequestIntent.clarification && !explicitlyNewTask(text))
     {
         session.contract.currentIntent = name;
         return;
@@ -279,7 +283,7 @@ void acceptTaskRequest(ref ChatSession session, string text, string messageId, b
     if (intent == RequestIntent.continuation &&
         (session.taskStatus == "completed" || !session.objective.length))
     {
-        if (reactivatedGoal)
+        if (reactivatedGoal || session.goalStatus == "active")
         {
             session.contract.currentIntent = "continuation";
             session.taskStatus = "active";
@@ -311,7 +315,7 @@ void acceptTaskRequest(ref ChatSession session, string text, string messageId, b
     const amendment = taskAmendmentRequest(text) && !pausedOwner;
     const fresh = session.objective.length == 0 ||
         (intent != RequestIntent.continuation && !approval && !suppliedFact && !steering &&
-         (session.taskStatus == "completed" || explicitlyNewTask(text) ||
+         ((session.taskStatus == "completed" && session.goalStatus != "active") || explicitlyNewTask(text) ||
           (intent == RequestIntent.implementation && session.goalStatus != "active" && !amendment)));
     if (fresh)
     {
@@ -367,7 +371,9 @@ void acceptTaskRequest(ref ChatSession session, string text, string messageId, b
 
 bool taskInvestigation(const ref ChatSession session)
 {
-    return session.contract.currentIntent == "analysis" && session.contract.intent != "analysis";
+    import auroraopencode.goalmode : goalContinuationActive;
+    return session.contract.currentIntent == "analysis" && session.contract.intent != "analysis" &&
+        !goalContinuationActive(session);
 }
 
 void remapTaskContract(ref ChatSession session, string[string] ids)
@@ -665,9 +671,10 @@ string reconciledPlanKind(const ref TaskStep old)
 
 bool taskHasActionEvidence(const ref ChatSession session, bool includeResearch = false)
 {
+    import auroraopencode.goalmode : goalContinuationActive;
     const current = latestTaskRequest(session);
-    const intent = requestIntent(current);
-    const changedArtifact = artifactChangeRequested(current) ||
+    const intent = goalContinuationActive(session) ? RequestIntent.continuation : requestIntent(current);
+    bool changedArtifact = artifactChangeRequested(current) ||
         ((!current.length || intent == RequestIntent.continuation ||
             intent == RequestIntent.conversation || intent == RequestIntent.clarification ||
             intent == RequestIntent.changeRequest || intent == RequestIntent.indeterminate) &&
@@ -692,6 +699,20 @@ bool taskHasActionEvidence(const ref ChatSession session, bool includeResearch =
             }
             catch (Exception) {}
         }
+    }
+    // An approval needs a fresh action/check. It need not repeat a delivered
+    // parent edit when the newly approved action is verification or execution.
+    if (changedArtifact && actionApprovalRequest(current))
+    {
+        bool parentEdit;
+        foreach (index; taskMessagePath(session))
+        {
+            const ref message = session.messages[index];
+            if (!message.failed && (evidenceKind(message) == "edit" || message.workspaceChanged))
+            { parentEdit = true; break; }
+        }
+        if (!parentEdit) return false;
+        changedArtifact = false;
     }
     foreach (index; taskActionPath(session))
     {

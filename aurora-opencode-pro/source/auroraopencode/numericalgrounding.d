@@ -135,6 +135,10 @@ bool numericalProbeMissing(const ref ChatSession session)
 /// evidence handoff, not a completion claim or a restriction on further tools.
 string numericalProbeContext(const ref ChatSession session)
 {
+    import auroraopencode.goalmode : goalContinuationActive;
+    // The side calculation was answered before this boundary. Its numerical
+    // gates remain enforced, but its reply-formatting handoff is not new work.
+    if (goalContinuationActive(session)) return "";
     import auroraopencode.taskcontext : taskExcerpt;
     const path = activeMessagePath(session);
     string request;

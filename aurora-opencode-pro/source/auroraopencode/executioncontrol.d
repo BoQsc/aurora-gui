@@ -446,6 +446,55 @@ ExecutionState executionState(const ref ChatSession session, bool strictPlan = f
         if (session.messages[index].role == "user" && !session.messages[index].internal)
         { begin = i + 1; actualRequest = session.messages[index].content; }
     FailedCheck[] failedChecks;
+    import auroraopencode.goalmode : goalWorkActive;
+    const goalWork = goalWorkActive(session);
+    string authority;
+    bool authorityLoaded;
+    void observeCheck(const ref ChatMessage message, string request)
+    {
+        if (!message.verificationScope.length ||
+            (message.verificationCheck.indexOf("test") < 0 && message.verificationCheck.indexOf("interaction") < 0 &&
+             message.verificationCheck.indexOf("render") < 0 && message.verificationCheck.indexOf("artifacts") < 0)) return;
+        auto commands = checkCommands(message);
+        import auroraopencode.checkreconciliation : revisableAdHocCheck, recordedCheckRevision, checkAuthorityRequest;
+        if (message.failed && !invalidatedCheck(message) &&
+            (session.contract.currentIntent != "analysis" || goalWork))
+        {
+            bool adHoc = revisableAdHocCheck(message, request);
+            if (adHoc && goalWork)
+            {
+                if (!authorityLoaded) { authority = checkAuthorityRequest(session); authorityLoaded = true; }
+                adHoc = revisableAdHocCheck(message, authority);
+            }
+            failedChecks ~= FailedCheck(message.toolCallId.length ? message.toolCallId : message.id,
+                message.verificationCheck, commands, adHoc, failureExcerpt(message,1800));
+        }
+        else if (!message.failed)
+            foreach_reverse (i, failed; failedChecks)
+            {
+                if (checkCategory(failed.category) != checkCategory(message.verificationCheck) &&
+                    !(checkCategory(failed.category)=="artifacts" && message.verificationCheck.indexOf("artifacts")>=0)) continue;
+                const corrected = recordedCheckRevision(message, failed.call);
+                bool rerun = true;
+                foreach (required; failed.commands)
+                    if (!reranCheck(required, commands, failed.adHoc)) { rerun = false; break; }
+                if (rerun || corrected) failedChecks = failedChecks.remove(i);
+            }
+    }
+    // Goal checks outlive side questions. Replay only checker obligations from
+    // the parent scope; tool counters and transient obstacles stay turn-local.
+    if (goalWork && begin > 0)
+    {
+        import auroraopencode.taskflow : taskMessagePath, taskInstruction;
+        string request = session.contract.requestedOutcome;
+        foreach (index; taskMessagePath(session))
+        {
+            if (index == path[begin - 1]) break;
+            const ref message = session.messages[index];
+            if (taskInstruction(session, message)) request = message.content;
+            else if (message.role == "tool") observeCheck(message, request);
+        }
+    }
     string failureTool;
     foreach (index; path[begin .. $])
     {
@@ -497,26 +546,7 @@ ExecutionState executionState(const ref ChatSession session, bool strictPlan = f
                 state.transientFailure = false;
                 state.attempts = 0;
             }
-            if (message.verificationScope.length && (message.verificationCheck.indexOf("test") >= 0 || message.verificationCheck.indexOf("interaction") >= 0 || message.verificationCheck.indexOf("render") >= 0 || message.verificationCheck.indexOf("artifacts") >= 0))
-            {
-                auto commands = checkCommands(message);
-                import auroraopencode.checkreconciliation : revisableAdHocCheck;
-                if (message.failed && !invalidatedCheck(message) && session.contract.currentIntent != "analysis")
-                    failedChecks ~= FailedCheck(message.toolCallId.length ? message.toolCallId : message.id,
-                        message.verificationCheck, commands, revisableAdHocCheck(message, actualRequest), failureExcerpt(message,1800));
-                else if (!message.failed)
-                    foreach_reverse (i, failed; failedChecks)
-                    {
-                        if (checkCategory(failed.category) != checkCategory(message.verificationCheck) &&
-                            !(checkCategory(failed.category)=="artifacts" && message.verificationCheck.indexOf("artifacts")>=0)) continue;
-                        import auroraopencode.checkreconciliation : recordedCheckRevision;
-                        const corrected = recordedCheckRevision(message, failed.call);
-                        bool rerun = true;
-                        foreach (required; failed.commands)
-                            if (!reranCheck(required, commands, failed.adHoc)) { rerun = false; break; }
-                        if (rerun || corrected) failedChecks = failedChecks.remove(i);
-                    }
-            }
+            observeCheck(message, actualRequest);
         }
         // A read-only review supplies new information; the main model gets a
         // fresh recovery budget instead of inheriting the attempts that prompted
@@ -635,10 +665,14 @@ bool executionShouldContinue(const ref ChatSession session, bool toolsEnabled, c
     import auroraopencode.taskcontinuation : taskAwaitingInput;
     import auroraopencode.taskflow : taskInvestigation;
     import auroraopencode.contextpolicy : latestActualUserRequest;
-    import auroraopencode.requestintent : answerOnlyRequest, requestIntent, RequestIntent, actionApprovalRequest;
+    import auroraopencode.requestintent : answerOnlyRequest, requestIntent, RequestIntent, actionApprovalRequest,
+        workRestrictionRequest;
+    import auroraopencode.goalmode : goalContinuationActive;
     if (!toolsEnabled || planModeProposalPending(session) || taskAwaitingInput(session)) return false;
     if (state.numericalGroundingMissing) return true;
     if (state.verificationRequired && turnHasArtifactEdit(session)) return true;
+    if (goalContinuationActive(session)) return state.remaining.length > 0;
+    if (workRestrictionRequest(latestActualUserRequest(session))) return false;
     if (taskInvestigation(session) ||
         (session.contract.currentIntent == "analysis" && session.contract.intent == "analysis")) return false;
     const request = latestActualUserRequest(session);

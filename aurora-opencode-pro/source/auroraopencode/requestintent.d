@@ -41,6 +41,12 @@ private bool leadingQuestion(const(string)[] words)
 /// The user asked to be told the cause without authorizing any repair. The
 /// guard is explicit so a bare "why" is a diagnosis request, not an answer-only
 /// question that leaves a failure unresolved.
+private immutable string[] explanationRestrictions = ["answer only", "explain only", "explanation only",
+    "just explain", "only explain", "just answer", "only answer", "just tell me",
+    "do not edit", "don't edit", "do not change", "don't change",
+    "do not implement", "don't implement", "do not fix", "don't fix",
+    "without changing", "no changes", "make no changes"];
+
 private bool explicitExplanationOnly(string text)
 {
     text = requestInstructions(text);
@@ -52,11 +58,7 @@ private bool explicitExplanationOnly(string text)
             "don't just tell", "dont just tell", "don't just answer",
             "not just explain", "not just tell", "not just answer"])
         if (normalized.canFind(phrase)) return false;
-    foreach (phrase; ["answer only", "explain only", "explanation only",
-            "just explain", "only explain", "just answer", "only answer", "just tell me",
-            "do not edit", "don't edit", "do not change", "don't change",
-            "do not implement", "don't implement", "do not fix", "don't fix",
-            "without changing", "no changes", "make no changes"])
+    foreach (phrase; explanationRestrictions)
         if (normalized.canFind(phrase)) return true;
     return false;
 }
@@ -818,13 +820,41 @@ bool directQuestionRequest(string text)
         (text.length && text[$ - 1] == '?');
 }
 
-/// The current request explicitly limits work: an explanation was asked for, or
-/// the user said not to edit/implement/fix. An active goal waits for the user to
-/// lift that restriction. A plain question ("what is left?") is not a
-/// restriction: its answer is delivered and the goal keeps owning the work.
+/// A side answer does not suspend a standing goal. Only an explicit work
+/// restriction does; a later actual implementation directive can lift it.
 bool workRestrictionRequest(string text)
 {
-    return explicitExplanationOnly(text) || explanationOnlyRequest(text) || holdRequest(text);
+    if (holdRequest(text)) return true;
+    if (!explicitExplanationOnly(text)) return false;
+    import std.string : indexOf;
+    import std.regex : matchFirst;
+    const scoped = requestInstructions(text).toLower().split().join(" ");
+    ptrdiff_t latest = -1;
+    size_t end;
+    foreach (phrase; explanationRestrictions)
+    {
+        size_t cursor;
+        while (cursor < scoped.length)
+        {
+            const relative = scoped[cursor .. $].indexOf(phrase);
+            if (relative < 0) break;
+            const at = cursor + cast(size_t)relative;
+            cursor = at + phrase.length;
+            // "Return only JSON" limits presentation. It does not suspend an
+            // active project; a separate no-edit/hold instruction still does.
+            const format = ["answer only", "only answer", "just answer"].canFind(phrase) &&
+                cast(bool)matchFirst(scoped[cursor .. $],
+                    requestPattern!`^\s*[:,-]?\s*(?:(?:one|a|an|single|valid|in|with|as|the)\s+)*(?:json|csv|xml|yaml|markdown|html|plain text|code|word)\b`());
+            if (!format && (cast(ptrdiff_t)at > latest ||
+                (cast(ptrdiff_t)at == latest && cursor > end)))
+            { latest = cast(ptrdiff_t)at; end = cursor; }
+        }
+    }
+    if (latest < 0) return false;
+    const later = scoped[end .. $];
+    const intent = requestIntent(later);
+    return intent != RequestIntent.implementation &&
+        !(intent == RequestIntent.changeRequest && artifactChangeRequested(later));
 }
 
 /// A hold is not an explanation, but it withholds work just the same. An active

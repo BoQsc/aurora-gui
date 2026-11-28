@@ -40,6 +40,14 @@ public string latestActualUserRequest(const ref ChatSession session)
     return latest;
 }
 
+/// A finished side reply cannot keep imposing its format on resumed work or
+/// the goal's final answer. Keep the human instruction unchanged in history.
+public string currentResponseRequest(const ref ChatSession session)
+{
+    import auroraopencode.goalmode : goalContinuationRecorded;
+    return goalContinuationRecorded(session) ? session.goal : latestActualUserRequest(session);
+}
+
 /// Machine-readable task state supplied on every request. Compaction and
 /// restarts retain the objective without overriding the latest user intent.
 public string durableTaskPrompt(const ref ChatSession session,
@@ -53,7 +61,10 @@ public string durableTaskPrompt(const ref ChatSession session,
     // A goal continuation runs after the human's last message was already
     // answered. Re-presenting that message as the deliverable makes the model
     // answer it again on every resume instead of advancing the goal.
-    const sideRequestAnswered = goalActive(session) && goalAnswerDelivered(session);
+    import auroraopencode.goalmode : goalContinuationActive;
+    import auroraopencode.requestintent : workRestrictionRequest;
+    const sideRequestAnswered = goalContinuationActive(session) ||
+        (goalActive(session) && !workRestrictionRequest(currentRequest) && goalAnswerDelivered(session));
     prompt.put(goalPromptBlock(session));
     prompt.put("\n\n# Durable Task State\n" ~ taskContext(session,
         sideRequestAnswered ? session.goal : currentRequest,
@@ -70,7 +81,8 @@ public string durableTaskPrompt(const ref ChatSession session,
             "Do not repeat that answer. Continue the active goal's remaining outcomes from the " ~
             "recorded evidence; if they are complete and verified, call goal_complete with a " ~
             "concise summary and concrete evidence.\n");
-    else if (answerOnlyRequest(currentRequest) || taskInvestigation(session))
+    else if (!holdRequest(currentRequest) &&
+        (workRestrictionRequest(currentRequest) || answerOnlyRequest(currentRequest) || taskInvestigation(session)))
         prompt.put("The latest request asks for an explanation. Answer it from the " ~
             "evidence; do not resume desktop actions or reconcile the older checklist. " ~
             "Preserve the parent objective, current step and return point. The unfinished work remains recorded for resume.\n");

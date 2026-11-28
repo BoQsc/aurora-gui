@@ -15,6 +15,19 @@ import std.path : buildPath;
 import std.json;
 import std.stdio : writeln;
 
+void followUp(ref ChatSession session, string role, string text, bool internal = false)
+{
+    ChatMessage message;
+    message.id = "follow-up-" ~ to!string(session.messages.length); message.parentId = session.activeLeafId;
+    message.role = role; message.content = text; message.internal = internal;
+    session.messages ~= message; session.activeLeafId = message.id;
+    if (role == "user" && !internal)
+    {
+        import auroraopencode.taskflow : acceptTaskRequest;
+        acceptTaskRequest(session, text, message.id);
+    }
+}
+
 int main()
 {
     const root = buildPath(tempDir(), "aurora-check-reconciliation-" ~ to!string(MonoTime.currTime.ticks));
@@ -66,6 +79,34 @@ int main()
     event.verificationRevision = 6;
     auto stale = settleToolResult(s, event, args, policy);
     assert(!recordedCheckRevision(stale.message, old.id), "A stale proof reconciled a current check");
+    // The same correction remains available after a side question in an active
+    // goal; user-specified assertions retain their original authority.
+    foreach (userSpecified; [false, true])
+    {
+        ChatSession target = s; target.messages = s.messages[0 .. 2].dup; target.activeLeafId = old.id;
+        if (userSpecified) target.messages[0].content ~= " Preserve this supplied test: assert price(74,True)==71.6";
+        target.goal = target.objective = target.messages[0].content; target.goalStatus = "active";
+        target.contract.id = target.contract.startMessageId = human.id;
+        target.contract.goal = target.goal; target.contract.requestedOutcome = target.objective;
+        target.taskStatus = "active"; target.verificationStatus = "failed";
+        followUp(target, "user", "Research the current implementation.");
+        followUp(target, "assistant", "The research findings are ready.");
+        import auroraopencode.goalmode : goalContinuationInstruction;
+        followUp(target, "user", goalContinuationInstruction(target), true);
+        string error;
+        const revised = validatedCheckRevisions(target, args, root, parseJSON(result.output), error);
+        assert(userSpecified ? error.length > 0 : !error.length && revised.array.length == 1,
+            "A side question lost check revision authority: " ~ error);
+        if (!userSpecified)
+        {
+            target.goalStatus = "paused";
+            string pausedError;
+            validatedCheckRevisions(target, args, root, parseJSON(result.output), pausedError);
+            assert(pausedError.length, "A paused goal revised a check from an older request");
+        }
+    }
+    writeln("PASS goal follow-ups retain model correction scope, user assertion authority and pause boundaries");
+
     auto facts = new EffectFacts;
     auto previous = installEffectFacts(facts);
     string captureError;

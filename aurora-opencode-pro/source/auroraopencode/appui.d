@@ -23328,7 +23328,8 @@ private void pollButtonSuggestionRequest()
             if (!cancelled && !message.toolCalls.length)
             {
                 import auroraopencode.answercontract : normalizedJsonAnswer;
-                const normalized = normalizedJsonAnswer(latestActualUserRequest(_sessions[sessionIndex]), message.content);
+                import auroraopencode.contextpolicy : currentResponseRequest;
+                const normalized = normalizedJsonAnswer(currentResponseRequest(_sessions[sessionIndex]), message.content);
                 if (normalized != message.content)
                 {
                     message.providerContent = message.content;

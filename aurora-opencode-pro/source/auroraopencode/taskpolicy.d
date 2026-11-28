@@ -145,8 +145,10 @@ private string latestTaskRequestForEvidence(const ref ChatSession session)
 
 string[] requiredEvidence(const ref ChatSession session)
 {
+    import auroraopencode.goalmode : goalContinuationActive;
     const edited = turnHasArtifactEdit(session);
-    if (!edited && (session.contract.intent == "analysis" || session.contract.currentIntent == "analysis")) return null;
+    if (!edited && !goalContinuationActive(session) &&
+        (session.contract.intent == "analysis" || session.contract.currentIntent == "analysis")) return null;
     const current = latestTaskRequestForEvidence(session);
     const outcome = session.contract.requestedOutcome.length ? session.contract.requestedOutcome : session.objective;
     // Repairs need behavioral evidence. Incidental prose such as "layout" or

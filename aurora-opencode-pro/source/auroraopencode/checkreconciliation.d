@@ -85,6 +85,22 @@ bool revisableAdHocCheck(const ref ChatMessage message, string userRequest)
     catch (Exception) { return false; }
 }
 
+/// A side question cannot erase user-supplied assertions from a standing task.
+/// Outside goal work, correction remains limited to the current user request.
+string checkAuthorityRequest(const ref ChatSession session)
+{
+    import auroraopencode.goalmode : goalWorkActive;
+    import auroraopencode.taskflow : latestTaskRequest, taskMessagePath, taskInstruction;
+    if (!goalWorkActive(session)) return latestTaskRequest(session);
+    import std.array : appender;
+    auto request = appender!string();
+    request.put(session.goal ~ "\n" ~ session.contract.requestedOutcome ~ "\n");
+    foreach (index; taskMessagePath(session))
+        if (taskInstruction(session, session.messages[index]))
+            request.put(session.messages[index].content ~ "\n");
+    return request.data;
+}
+
 /// Reconcile an erroneous model-generated inline hypothesis with a current,
 /// passing behavioral check. Named tests and saved recipes remain strict.
 JSONValue validatedCheckRevisions(const ref ChatSession session, string arguments,
@@ -111,10 +127,11 @@ JSONValue validatedCheckRevisions(const ref ChatSession session, string argument
         foreach (input; report["inputs"].array)
             inputs ~= inputPath(workspace, input.str);
         bool[string] seen;
-        string userRequest;
-        foreach_reverse (index; activeMessagePath(session))
-            if (session.messages[index].role == "user" && !session.messages[index].internal)
-            { userRequest = session.messages[index].content; break; }
+        import auroraopencode.goalmode : goalWorkActive;
+        import auroraopencode.taskflow : taskMessagePath;
+        const goalScope = goalWorkActive(session);
+        const userRequest = checkAuthorityRequest(session);
+        const checkPath = goalScope ? taskMessagePath(session) : activeMessagePath(session);
         foreach (revision; revisions.array)
         {
             const call = revision["failed_call_id"].str;
@@ -123,10 +140,10 @@ JSONValue validatedCheckRevisions(const ref ChatSession session, string argument
                 throw new Exception("Name each failed_call_id once and explain the incorrect expectation or check logic.");
             seen[call] = true;
             bool found;
-            foreach_reverse (index; activeMessagePath(session))
+            foreach_reverse (index; checkPath)
             {
                 const ref old = session.messages[index];
-                if (old.role == "user" && !old.internal) break;
+                if (!goalScope && old.role == "user" && !old.internal) break;
                 if (old.role != "tool" || (old.toolCallId != call && old.id != call)) continue;
                 const original = parseJSON(old.toolArgs);
                 if (!adHocTests(old, original, userRequest))

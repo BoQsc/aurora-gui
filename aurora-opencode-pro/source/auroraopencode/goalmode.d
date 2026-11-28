@@ -2,11 +2,11 @@ module auroraopencode.goalmode;
 
 import auroraopencode.core : ChatSession, GoalHistoryEntry, activeMessagePath;
 import auroraopencode.requestintent : answerOnlyRequest, requestIntent,
-    RequestIntent;
+    RequestIntent, controlInstructionText;
 import std.array : appender, join, split;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.regex : matchAll, matchFirst, regex;
-import std.string : indexOf, replace, splitLines, startsWith, strip, toLower;
+import std.string : indexOf, replace, splitLines, startsWith, endsWith, strip, toLower;
 import std.utf : toUTF32, toUTF8;
 
 /// Claude Code caps a goal condition at 4,000 characters. Keep the same bound
@@ -75,6 +75,66 @@ public bool goalAnswerDelivered(const ref ChatSession session)
 public bool goalIsAnswerTurn(string goal)
 {
     return goalIsAnswerOnly(goal);
+}
+
+/// A later implementation amendment owns work even when the original goal
+/// asked for research or a reply. The standing goal keeps the same identity.
+public bool goalIsAnswerTurn(const ref ChatSession session)
+{
+    if (session.goal.length && session.contract.goal == session.goal &&
+        session.contract.intent == "implementation") return false;
+    return goalIsAnswerTurn(session.goal);
+}
+
+public string goalContinuationHeader(const ref ChatSession session)
+{
+    return "Persistent goal continuation: " ~ session.goal ~ "\n";
+}
+
+/// This durable control boundary, rather than the last assistant/tool message,
+/// distinguishes an answered side request from resumed goal work. New human
+/// instructions (including queued steering) end that phase immediately.
+public bool goalContinuationRecorded(const ref ChatSession session)
+{
+    if (!session.goal.length) return false;
+    foreach (guidance; session.queuedGuidance)
+        if (!controlInstructionText(guidance)) return false;
+    import auroraopencode.taskflow : taskInstruction;
+    import auroraopencode.outputguard : outputRecoveryMarker;
+    const header = goalContinuationHeader(session);
+    foreach_reverse (index; activeMessagePath(session))
+    {
+        const ref message = session.messages[index];
+        if (taskInstruction(session, message)) return false;
+        if (message.role != "user" || !message.internal) continue;
+        if (message.content.startsWith(header) ||
+            (message.content.startsWith(outputRecoveryMarker) && message.content.indexOf("cause=goal_without_action") >= 0) ||
+            message.content.startsWith(goalResumeLead) || message.content.startsWith(goalStartLead) ||
+            message.content.startsWith(goalReplaceLead) ||
+            (message.content.startsWith("The user updated the persistent goal:\n") &&
+             message.content.endsWith(session.goal)) ||
+            message.content.startsWith("The user resumed the persistent goal.")) return true;
+    }
+    return false;
+}
+
+public bool goalContinuationActive(const ref ChatSession session)
+{
+    return goalActive(session) && goalContinuationRecorded(session);
+}
+
+/// Checker obligations belong to the standing task while its work is active,
+/// including a newly authorized action before its first continuation boundary.
+public bool goalWorkActive(const ref ChatSession session)
+{
+    if (!goalActive(session) ||
+        (session.contract.goal.length && session.contract.goal != session.goal)) return false;
+    if (goalContinuationActive(session)) return true;
+    import auroraopencode.contextpolicy : latestActualUserRequest;
+    import auroraopencode.requestintent : workRestrictionRequest;
+    const intent = session.contract.currentIntent;
+    return (intent == "implementation" || intent == "continuation" || intent == "diagnosis") &&
+        !workRestrictionRequest(latestActualUserRequest(session));
 }
 
 /// Bound the goal by characters without splitting a UTF-8 sequence.
@@ -302,8 +362,8 @@ public string goalPromptBlock(const ref ChatSession session)
 /// Text appended as a hidden user turn when an active goal needs another turn.
 public string goalContinuationInstruction(const ref ChatSession session)
 {
-    const answerGoal = goalIsAnswerOnly(session.goal);
-    return "Persistent goal continuation: " ~ session.goal ~ "\n" ~
+    const answerGoal = goalIsAnswerTurn(session);
+    return goalContinuationHeader(session) ~
         "The goal stays active until the requested outcome is complete or the user pauses it. " ~
         "Continue from the recorded work and current evidence. Do work rather than " ~
         "restating the goal. Finish every recorded outcome, plan step and required check; " ~
@@ -602,7 +662,8 @@ private string currentAnswerProse(const ref ChatSession session)
 /// it after reading a file and the goal bar reports completion before any work.
 private bool goalWorkProven(const ref ChatSession session, const string[] ids)
 {
-    import auroraopencode.taskflow : taskEvidenceIndex;
+    import auroraopencode.taskflow : taskEvidenceIndex, taskHasActionEvidence;
+    if (!taskHasActionEvidence(session)) return false;
     const index = taskEvidenceIndex(session);
     foreach (id; ids)
     {
@@ -635,7 +696,7 @@ public string goalCompletionError(const ref ChatSession session, string argument
     }
     if (!field("summary").length)
         return "goal_complete requires a concise summary of the verified result.";
-    const answerGoal = goalIsAnswerOnly(session.goal);
+    const answerGoal = goalIsAnswerTurn(session);
     // A summary that reports the requested outcome as unmet cannot complete
     // the goal, whatever receipts or checklist state the turn has. Automatic
     // continuation stops only through goal_complete, so accepting this wording

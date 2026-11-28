@@ -81,6 +81,10 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     RequestProjectionCache projection = null)
 {
     PreparedRequest result;
+    import auroraopencode.goalmode : goalContinuationActive;
+    // Admission is shared by the desktop and actors. Persist the goal's work
+    // role once its answered side request has crossed the durable boundary.
+    if (goalContinuationActive(session)) session.contract.currentIntent = "continuation";
     import auroraopencode.executioncontrol : executionReadyToAnswer, executionState, pendingCheckPrompt;
     import auroraopencode.contextpolicy : latestActualUserRequest;
     const requestText = latestActualUserRequest(session);
@@ -107,7 +111,7 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
         answerOnlyRequest(requestText) &&
         stateQuestionRequest(requestText));
     import auroraopencode.answercontract : answerContract;
-    const responseContract = answerContract(requestText, policy.verbosity,
+    const responseContract = answerContract(currentResponseRequest(session), policy.verbosity,
         policy.toolsEnabled && !policy.diagnosticReview && !policy.summaryOnly && !finalAnswer);
     if (policy.toolsEnabled)
     {

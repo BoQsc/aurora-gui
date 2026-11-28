@@ -5,7 +5,7 @@ import auroraopencode.executioncontrol : executionState, executionShouldContinue
 import auroraopencode.taskflow : taskInvestigation;
 import auroraopencode.worktracking : requiredWorkRemaining;
 import auroraopencode.goalmode : goalActive, goalNeedsHumanInput, goalContinuationInstruction,
-    goalInputContinuesInstruction, goalIsAnswerTurn, goalAnswerDelivered, goalOutstandingWork;
+    goalInputContinuesInstruction, goalIsAnswerTurn, goalAnswerDelivered, goalOutstandingWork, goalContinuationHeader;
 import auroraopencode.completionhandoff : completionHandoffNeeded, completionHandoffPending,
     recordedCompletionHandoff;
 import auroraopencode.orchestrator : experimentalOrchestratorIsRouter, experimentalOrchestratorAgentName;
@@ -91,7 +91,7 @@ TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
     }
     const humanRequest = latestActualUserRequest(session);
     const ownsGoal = goalActive(session) && policy.toolsEnabled &&
-        !goalIsAnswerTurn(session.goal) && !workRestrictionRequest(humanRequest);
+        !goalIsAnswerTurn(session) && !workRestrictionRequest(humanRequest);
     if (goalNeedsHumanInput(session) && !ownsGoal)
     {
         result.action = TurnAction.waitInput;
@@ -154,7 +154,7 @@ TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
         if (goalNeedsHumanInput(session))
         {
             result.clearBlocker = true;
-            request(goalInputContinuesInstruction, "Continuing independent goal work…");
+            request(goalContinuationHeader(session) ~ goalInputContinuesInstruction, "Continuing independent goal work…");
         }
         else if (goalAuditStalled(session))
         {
@@ -196,7 +196,7 @@ TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
     else if (taskInvestigation(session) || requiredWorkRemaining(session) ||
         (policy.strictPlan && hasIncompleteTaskSteps(session))) result.taskStatus = "active";
     else result.taskStatus = "completed";
-    if (goalActive(session) && !session.queuedFollowUps.length && goalIsAnswerTurn(session.goal) &&
+    if (goalActive(session) && !session.queuedFollowUps.length && goalIsAnswerTurn(session) &&
         !goalOutstandingWork(session) && goalAnswerDelivered(session)) result.settleGoal = "completed";
     return result;
 }
