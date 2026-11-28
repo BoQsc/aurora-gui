@@ -236,9 +236,14 @@ private string editingAndSafetySection(in SystemPromptContext ctx)
 private string toolPolicySection(in SystemPromptContext ctx)
 {
     string text = "\n# Tools\n" ~
+        "Choose each tool for a concrete unresolved question needed by the requested outcome or its verification. " ~
+        "For a change in a named file, inspect the affected source and applicable project instructions, patch it, then run the relevant check. " ~
         "Read explicit paths directly. Discover unknown paths with focused listings/searches; stop when the required inputs are found. " ~
+        "A known target does not need a directory inventory; a nearby filename alone does not make that file relevant. " ~
         "Use an edit's stamped post-image to prepare the relevant verification; a duplicate readback needs a changed identity or concrete missing range. " ~
-        "Run the chosen checker directly. Discover alternative runtimes after an availability error or a concrete prerequisite question. " ~
+        "Run the chosen checker directly using its program name: commands resolve installed executables through PATH. " ~
+        "An executable-availability lookup cannot prove the checker works and is not a prerequisite to running it. " ~
+        "Discover alternative runtimes after an availability error or when a specific version or installation location is required. " ~
         "Resume partial scans using their cursor instead of restarting. Follow tool schemas and numeric limits.\n";
     text ~= ctx.nativeOnly
         ? "Use native file tools and run with a program and separate arguments; no shell quoting or redirection.\n"

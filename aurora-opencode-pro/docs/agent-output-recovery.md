@@ -324,3 +324,15 @@ Successful edits expose the actual written source and its byte identity, with
 large files shown around the changed anchor. This source observation survives
 compaction while its current file bytes match. It supplies no verification
 receipt; the actual behavioral or artifact check still owns verification.
+
+## Focused tool selection (0.66.83)
+
+The 0.66.82 live failure campaign removed duplicate edit readbacks, but small
+edits still included directory orientation, unrelated neighboring notes and
+interpreter availability probes. Tool and system guidance now require a
+concrete unresolved question for each lookup: inspect named targets directly,
+follow relevant dependencies, and execute the selected checker through PATH.
+Availability discovery follows an actual launch failure or a required
+version/location question. All tools remain available, and source grounding,
+behavioral execution, tracked-input signatures and acceptance checks retain
+their existing requirements.

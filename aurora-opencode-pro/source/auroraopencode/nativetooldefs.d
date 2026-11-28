@@ -48,7 +48,9 @@ OpenCodeToolDef environmentToolDefinition()
     return OpenCodeToolDef("environment",
         "Inspect the OS, current process/workspace, executable availability, disk capacity, " ~
         "processes or TCP listeners without shell commands. executables resolves supplied names " ~
-        "without running them; use run with explicit --version arguments when a version is needed. " ~
+        "without running them; this does not establish runtime behavior. Run a chosen command directly by name " ~
+        "through PATH; availability inspection is for resolving an actual launch failure or an unknown required location. " ~
+        "Use run with explicit --version arguments when a version is needed. " ~
         "Filter processes by name/pid, ports by port/pid. Results are bounded and report truncation. " ~
         "TCP listener inspection currently supports Windows. Environment variable values are not dumped.",
         `{"type":"object","properties":{"action":{"type":"string","enum":["system","executables","disk","processes","ports"]},"names":{"type":"array","maxItems":64,"items":{"type":"string"}},"path":{"type":"string"},"name":{"type":"string"},"pid":{"type":"integer","minimum":0},"port":{"type":"integer","minimum":0,"maximum":65535},"limit":{"type":"integer","minimum":1,"maximum":200}}}`);

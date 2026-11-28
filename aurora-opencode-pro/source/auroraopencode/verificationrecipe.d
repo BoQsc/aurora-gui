@@ -41,6 +41,7 @@ OpenCodeToolDef verificationToolDefinition()
     return OpenCodeToolDef("verify",
         "Run final checks once and record their result against the actual inputs. Provide inputs and steps inline " ~
         "for one-off checks; recipe is an optional saved JSON path for reusable checks. " ~
+        "Run the selected checker by program name without a preliminary executable inventory; commands resolve through PATH. " ~
         "Example: {\"inputs\":[\"handoff.zip\",\"model.glb\"],\"steps\":[{\"kind\":\"tests\",\"command\":{\"program\":\"python\",\"args\":[\"-B\",\"-c\",\"import zipfile; z=zipfile.ZipFile('handoff.zip'); assert z.testzip() is None\"]}}]}. " ~
         "Commands must exit nonzero on failed checks. Use compile/tests/interaction for relevant commands; prepare supplies no evidence. " ~
         "Render steps use reference, actual and referenceSource for independent pixel comparison. " ~
