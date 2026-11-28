@@ -241,6 +241,7 @@ public string checkCategory(string check)
     if (lower.canFind("render")) return "render";
     if (lower.canFind("test")) return "tests";
     if (lower.canFind("compile") || lower.canFind("build") || lower == "cargo check") return "compile";
+    if (lower.canFind("artifacts")) return "artifacts";
     return lower;
 }
 
@@ -251,6 +252,8 @@ public string checkCategory(string check)
 public string[] checkCommands(const ref ChatMessage message)
 {
     string[] commands;
+    const separator=message.verificationScope.indexOf('|');
+    string assertionWorkspace=separator>0?message.verificationScope[0..separator]:".";
     void command(JSONValue value)
     {
         if (value.type != JSONType.object || !("program" in value.object)) return;
@@ -282,19 +285,34 @@ public string[] checkCommands(const ref ChatMessage message)
         }
         if (text.length) commands ~= text;
     }
+    void stepIdentity(JSONValue value)
+    {
+        if(auto kind="kind" in value.object)
+            if(kind.type==JSONType.string && kind.str=="artifacts")
+            {
+                import auroraopencode.nativeassertions : nativeAssertionIdentity;
+                foreach(spec;value["assertions"].array)
+                {
+                    // Result rows retain the original assertion alongside its verdict.
+                    const assertion="assertion" in spec.object;
+                    commands~=nativeAssertionIdentity(assertion is null?spec:*assertion,assertionWorkspace);
+                }
+                return;
+            }
+        if(auto nested="command" in value.object)command(*nested);
+        else command(value);
+    }
     void steps(JSONValue root, string key)
     {
         if (auto value = key in root.object)
             if (value.type == JSONType.object)
             {
-                if (auto nested = "command" in value.object) command(*nested);
-                else command(*value);
+                stepIdentity(*value);
             }
         if (auto value = key in root.object)
             if (value.type == JSONType.array)
                 foreach (step; value.array)
-                    if (step.type == JSONType.object)
-                        if (auto nested = "command" in step.object) command(*nested);
+                    if (step.type == JSONType.object)stepIdentity(step);
     }
     bool loaded;
     try
@@ -306,6 +324,8 @@ public string[] checkCommands(const ref ChatMessage message)
         if (report.type == JSONType.object)
         {
             loaded = true;
+            if(auto workspace="workspace" in report.object)
+                if(workspace.type==JSONType.string)assertionWorkspace=workspace.str;
             if (message.failed) steps(report, "failedStep");
             if (!commands.length) steps(report, "steps");
         }
@@ -472,7 +492,7 @@ ExecutionState executionState(const ref ChatSession session, bool strictPlan = f
                 state.transientFailure = false;
                 state.attempts = 0;
             }
-            if (message.verificationScope.length && (message.verificationCheck.indexOf("test") >= 0 || message.verificationCheck.indexOf("interaction") >= 0 || message.verificationCheck.indexOf("render") >= 0))
+            if (message.verificationScope.length && (message.verificationCheck.indexOf("test") >= 0 || message.verificationCheck.indexOf("interaction") >= 0 || message.verificationCheck.indexOf("render") >= 0 || message.verificationCheck.indexOf("artifacts") >= 0))
             {
                 auto commands = checkCommands(message);
                 import auroraopencode.checkreconciliation : revisableAdHocCheck;
@@ -482,7 +502,8 @@ ExecutionState executionState(const ref ChatSession session, bool strictPlan = f
                 else if (!message.failed)
                     foreach_reverse (i, failed; failedChecks)
                     {
-                        if (checkCategory(failed.category) != checkCategory(message.verificationCheck)) continue;
+                        if (checkCategory(failed.category) != checkCategory(message.verificationCheck) &&
+                            !(checkCategory(failed.category)=="artifacts" && message.verificationCheck.indexOf("artifacts")>=0)) continue;
                         import auroraopencode.checkreconciliation : recordedCheckRevision;
                         const corrected = recordedCheckRevision(message, failed.call);
                         bool rerun = true;

@@ -178,6 +178,20 @@ private JSONValue replacementValue(const ref JSONValue args, string action)
     return *value;
 }
 
+/// Unpaged read for native assertions; shares the data tool's parser and guards.
+JSONValue readStructuredValue(string path, string format, string pointer = "",
+    string delimiter = ",", NativeCancel cancelled = null)
+{
+    enforce(format == "json" || format == "csv", "Expected json or csv format.");
+    enforce(getSize(path) <= structuredDataLimit, "Structured data file exceeds the existing 16 MiB parser limit.");
+    enforce(delimiter.length == 1 && delimiter[0] != '"' && delimiter[0] != '\r' && delimiter[0] != '\n', "Invalid CSV delimiter.");
+    checkNativeCancellation(cancelled);
+    auto value = format == "json" ? parseJSON(readText(path), 128) : parseCsv(readText(path), delimiter[0], cancelled);
+    auto selected = queryPointer(value, pointerParts(pointer));
+    checkNativeCancellation(cancelled);
+    return selected;
+}
+
 JSONValue structuredDataOperation(string arguments, string workspace, NativeCancel cancelled = null)
 {
     auto args = parseJSON(arguments);

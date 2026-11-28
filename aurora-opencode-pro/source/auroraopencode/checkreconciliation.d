@@ -35,18 +35,46 @@ private bool inlineCommand(JSONValue command, string userRequest)
     return false;
 }
 
+private bool userSpecifiedAssertion(JSONValue assertion,string request,string workspace)
+{
+    import auroraopencode.nativeassertions : nativeAssertionIdentity;
+    const expected=nativeAssertionIdentity(assertion,workspace);
+    size_t[] starts;bool quoted,escaped;
+    foreach(index,ch;request)
+    {
+        if(quoted){if(escaped)escaped=false;else if(ch=='\\')escaped=true;else if(ch=='"')quoted=false;continue;}
+        if(ch=='"' && starts.length){quoted=true;continue;}
+        if(ch=='{')starts~=index;
+        else if(ch=='}' && starts.length)
+        {
+            const start=starts[$-1];starts.length--;
+            try { if(nativeAssertionIdentity(parseJSON(request[start..index+1]),workspace)==expected)return true; }
+            catch(Exception) {}
+        }
+    }
+    return false;
+}
+
 private bool adHocTests(const ref ChatMessage message, JSONValue arguments, string userRequest)
 {
     if (!message.failed || !message.verificationScope.length ||
-        message.verificationCheck.indexOf("test") < 0 || "recipe" in arguments.object) return false;
+        (message.verificationCheck.indexOf("test") < 0 && message.verificationCheck.indexOf("artifacts") < 0) || "recipe" in arguments.object) return false;
     if (message.toolName == "run") return inlineCommand(arguments, userRequest);
     if (message.toolName != "verify") return false;
+    const separator=message.verificationScope.indexOf('|');
+    const workspace=separator>0?message.verificationScope[0..separator]:".";
     bool tests;
     foreach (step; arguments["steps"].array)
         if (step["kind"].str == "tests")
         {
             if (!inlineCommand(step["command"], userRequest)) return false;
             tests = true;
+        }
+        else if(step["kind"].str=="artifacts")
+        {
+            foreach(assertion;step["assertions"].array)
+                if(userSpecifiedAssertion(assertion,userRequest,workspace))return false;
+            tests=true;
         }
     return tests;
 }
@@ -71,10 +99,14 @@ JSONValue validatedCheckRevisions(const ref ChatSession session, string argument
         if (revisions.type != JSONType.array || !revisions.array.length || revisions.array.length > 8)
             throw new Exception("check_revisions requires 1..8 corrections.");
         if (report["passed"].type != JSONType.true_) throw new Exception("A revision requires passing replacement checks.");
-        bool tests;
+        bool tests,artifacts;
         foreach (step; report["steps"].array)
-            if (step["kind"].str == "tests" && step["passed"].type == JSONType.true_) tests = true;
-        if (!tests) throw new Exception("A revision requires behavioral tests, not compilation alone.");
+            if(step["passed"].type==JSONType.true_)
+            {
+                if(step["kind"].str=="tests")tests=true;
+                if(step["kind"].str=="artifacts")artifacts=true;
+            }
+        if (!tests && !artifacts) throw new Exception("A revision requires passing checks, not compilation alone.");
         string[] inputs;
         foreach (input; report["inputs"].array)
             inputs ~= inputPath(workspace, input.str);
@@ -99,6 +131,29 @@ JSONValue validatedCheckRevisions(const ref ChatSession session, string argument
                 const original = parseJSON(old.toolArgs);
                 if (!adHocTests(old, original, userRequest))
                     throw new Exception("Only failed ad hoc inline tests in this request can be revised; rerun named tests and saved recipes.");
+                if(old.toolName=="run" && !tests)
+                    throw new Exception("Artifact assertions cannot replace failed behavioral tests.");
+                import auroraopencode.nativeassertions : nativeAssertionIdentity;
+                size_t[string] replacementTargets;
+                foreach(replacement;args["steps"].array)
+                    if(replacement["kind"].str=="artifacts")
+                        foreach(candidate;replacement["assertions"].array)
+                            ++replacementTargets[nativeAssertionIdentity(candidate,workspace,false)];
+                const originalSteps="steps" in original.object;
+                foreach(step;originalSteps is null?JSONValue.emptyArray.array:originalSteps.array)
+                {
+                    if(step["kind"].str=="tests" && !tests)
+                        throw new Exception("Artifact assertions cannot replace failed behavioral tests.");
+                    if(step["kind"].str!="artifacts")continue;
+                    if(!artifacts)throw new Exception("A native assertion correction must rerun the original assertion targets.");
+                    foreach(assertion;step["assertions"].array)
+                    {
+                        const target=nativeAssertionIdentity(assertion,workspace,false);
+                        auto count=target in replacementTargets;
+                        if(count is null || !*count)throw new Exception("A correction dropped an original native assertion target.");
+                        --*count;
+                    }
+                }
                 foreach (input; original["inputs"].array)
                 {
                     const path = inputPath(workspace, input.str);

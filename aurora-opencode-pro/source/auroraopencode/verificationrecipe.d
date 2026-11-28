@@ -16,6 +16,7 @@ import core.time : MonoTime;
 import std.json : JSONValue, JSONType, parseJSON;
 import std.path : absolutePath, buildPath;
 import std.string : startsWith, endsWith, toLower, indexOf;
+import auroraopencode.nativeassertions : validateNativeAssertions,runNativeAssertions;
 
 struct VerificationRun
 {
@@ -38,11 +39,16 @@ enum verificationInputMaxBytes = 8UL * 1024 * 1024 * 1024;
 
 OpenCodeToolDef verificationToolDefinition()
 {
-    return OpenCodeToolDef("verify",
+    auto definition = OpenCodeToolDef("verify",
         "Run final checks once and record their result against the actual inputs. Provide inputs and steps inline " ~
         "for one-off checks; recipe is an optional saved JSON path for reusable checks. " ~
         "Run the selected checker by program name without a preliminary executable inventory; commands resolve through PATH. " ~
         "Example: {\"inputs\":[\"handoff.zip\",\"model.glb\"],\"steps\":[{\"kind\":\"tests\",\"command\":{\"program\":\"python\",\"args\":[\"-B\",\"-c\",\"import zipfile; z=zipfile.ZipFile('handoff.zip'); assert z.testzip() is None\"]}}]}. " ~
+        "For artifact checks use {kind:artifacts,assertions:[{type:text_contains,path:notes.txt,expected:literal}]}. " ~
+        "Native types: text_equals/text_contains/text_not_contains, json_equals/csv_equals (RFC 6901 pointer), sha256, files_equal (otherPath), " ~
+        "sqlite_rows (one read-only SELECT, optional bound parameters, expected row arrays; use hex() for BLOBs). " ~
+        "Every inspected file, including SQLite WAL/journal files, must be covered by inputs. SQLite reads an isolated snapshot. " ~
+        "Artifact assertions establish file/data facts, not program execution, compile, render or interaction evidence. Keep required behavioral checks. " ~
         "Commands must exit nonzero on failed checks. Use compile/tests/interaction for relevant commands; prepare supplies no evidence. " ~
         "Render steps use reference, actual and referenceSource for independent pixel comparison. " ~
         "Inputs (up to 8 GiB, streamed) are hashed before and after; don't omit checked artifacts or put generated outputs in inputs. " ~
@@ -50,6 +56,18 @@ OpenCodeToolDef verificationToolDefinition()
         "passing corrected checks and check_revisions; named tests and saved recipes remain strict.",
         `{"type":"object","properties":{"check_revisions":{"type":"array","minItems":1,"maxItems":8,"description":"Only when correcting your earlier ad hoc inline check: explain its wrong expectation/comparison and rerun behavioral checks covering every original input. Original failure and reason remain logged.","items":{"type":"object","properties":{"failed_call_id":{"type":"string"},"reason":{"type":"string","minLength":32,"maxLength":2000}},"required":["failed_call_id","reason"]}},"recipe":{"type":"string","description":"Optional saved recipe path; use instead of inline inputs/steps"},"no_change_needed":{"type":"boolean","description":"Behavioral checks establish the current requested outcome already holds; compilation alone is insufficient"},"inputs":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":64,"description":"Actual deliverables and relevant source/checker paths"},"steps":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object"},"description":"Sequential {kind,command:{program,args,workdir,timeout}} or render steps"}},"anyOf":[{"required":["recipe"]},{"required":["inputs","steps"]}]}`);
 
+    auto schema=parseJSON(definition.parametersJson);
+    schema["properties"]["steps"]["description"]="Sequential command, render, or native artifacts assertion steps. Artifact assertions do not replace behavioral execution.";
+    auto item=JSONValue.emptyObject;
+    item["type"]="object";
+    item["properties"]=parseJSON(`{"kind":{"type":"string","enum":["compile","tests","render","interaction","prepare","artifacts"]},"assertions":{"type":"array","minItems":1,"items":{"type":"object","properties":{"type":{"type":"string","enum":["text_equals","text_contains","text_not_contains","json_equals","csv_equals","sha256","files_equal","sqlite_rows"]},"path":{"type":"string"},"expected":{},"pointer":{"type":"string"},"delimiter":{"type":"string"},"otherPath":{"type":"string"},"query":{"type":"string"},"parameters":{"type":"array"}},"required":["type","path"],"additionalProperties":false}}}`);
+    item["properties"]["command"]=parseJSON(`{"type":"object","properties":{"program":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"workdir":{"type":"string"},"timeout":{"type":"integer"}},"required":["program"]}`);
+    foreach(field;["reference","actual","referenceSource"])item["properties"][field]=parseJSON(`{"type":"string"}`);
+    foreach(field;["channelTolerance","maxDifferentPixels"])item["properties"][field]=parseJSON(`{"type":"integer"}`);
+    schema["properties"]["check_revisions"]["description"]="Explicit corrections to agent-authored inline checks; retain original inputs and native assertion targets. Artifact-only corrections cannot waive behavioral checks. Saved recipes and named tests remain strict.";
+    schema["properties"]["steps"]["items"]=item;
+    definition.parametersJson=schema.toString();
+    return definition;
 }
 
 /// A single command shares the tracked-input recipe engine.
@@ -260,8 +278,14 @@ RecipeResult runVerificationRecipe(string arguments, string workspace,
         foreach (step; steps.array)
         {
             const kind = step["kind"].str;
-            enforce(["compile", "tests", "render", "interaction", "prepare"].canFind(kind), "Unknown verification kind.");
-            if (kind == "render")
+            enforce(["compile", "tests", "render", "interaction", "prepare", "artifacts"].canFind(kind), "Unknown verification kind.");
+            if(kind!="artifacts")enforce(!("assertions" in step.object),"Native assertions must use kind artifacts.");
+            if(kind=="artifacts")
+            {
+                enforce(!("command" in step.object),"Native artifact assertions cannot contain a command.");
+                validateNativeAssertions(step["assertions"],workspace,inputs);
+            }
+            else if (kind == "render")
             {
                 const reference = absolutePath(step["reference"].str, workspace);
                 enforce(step["referenceSource"].str.length > 0, "Reference provenance is required.");
@@ -292,12 +316,21 @@ RecipeResult runVerificationRecipe(string arguments, string workspace,
             activeStep = step;
             enforce(cancelled is null || !cancelled(), "Verification cancelled.");
             const kind = step["kind"].str;
-            enforce(["compile", "tests", "render", "interaction", "prepare"].canFind(kind), "Unknown verification kind.");
+            enforce(["compile", "tests", "render", "interaction", "prepare", "artifacts"].canFind(kind), "Unknown verification kind.");
             if (progress !is null) progress("Verification " ~ to!string(index + 1) ~ "/" ~
                 to!string(steps.array.length) ~ ": " ~ kind);
             JSONValue row;
             row["kind"] = kind;
-            if (kind == "render")
+            if(kind=="artifacts")
+            {
+                const observed=runNativeAssertions(step["assertions"],workspace,inputs,cancelled);
+                row["assertions"]=observed["assertions"];
+                row["passed"]=observed["passed"];
+                row["evidenceLevel"]="artifact_assertions";
+                report["steps"].array~=row;
+                enforce(observed["passed"].type==JSONType.true_,"Native artifact assertion failed.");
+            }
+            else if (kind == "render")
             {
                 const reference = absolutePath(step["reference"].str, workspace);
                 const actual = absolutePath(step["actual"].str, workspace);
@@ -369,6 +402,8 @@ RecipeResult runVerificationRecipe(string arguments, string workspace,
             }
             if (kind != "prepare" && !kinds.canFind(kind)) kinds ~= kind;
         }
+        foreach(step;steps.array)
+            if(step["kind"].str=="artifacts")validateNativeAssertions(step["assertions"],workspace,inputs);
         enforce((!path.length || readText(path) == text) && fingerprint(workspace, inputs, cancelled) == before,
             "Source inputs or recipe changed during verification; results are stale.");
         foreach (reference, hash; references)

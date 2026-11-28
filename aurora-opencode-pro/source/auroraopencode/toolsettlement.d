@@ -31,6 +31,7 @@ private string establishedEvidence(string check)
     if (lower.canFind("test")) return "behavioral test execution on the current inputs";
     if (lower.canFind("compile") || lower.canFind("build") || lower == "cargo check")
         return "compilation of the current source only; it does not establish behavior or a user-visible result";
+    if (lower.canFind("artifacts")) return "native assertions on current artifact bytes/data; no project code or UI execution";
     return "the recorded check on the current source";
 }
 
@@ -109,6 +110,10 @@ ToolSettlement settleToolResult(const ref ChatSession session,
         JSONValue receipt;
         receipt["toolCallId"] = event.toolCallId;
         receipt["evidenceLevel"] = event.verificationCheck == "dmd compile" ? "compilation" : "executed_checker";
+        if(event.verificationCheck=="verify:artifacts")receipt["evidenceLevel"]="artifact_assertions";
+        else if(event.toolName=="verify")
+            try { if(parseJSON(event.text)["failedStep"]["kind"].str=="artifacts")receipt["evidenceLevel"]="artifact_assertions"; }
+            catch(Exception) {}
         receipt["check"] = event.verificationCheck;
         receipt["acceptedForCurrentSource"] = scopedVerification;
         receipt["coverageComplete"] = acceptedVerification;
@@ -118,7 +123,7 @@ ToolSettlement settleToolResult(const ref ChatSession session,
             if (!satisfiesEvidence(coverage, [kind])) remaining ~= kind;
         receipt["remaining"] = JSONValue(remaining);
         if (scopedVerification) receipt["establishes"] = establishedEvidence(event.verificationCheck);
-        if (acceptedVerification && event.toolName == "verify")
+        if (scopedVerification && event.toolName == "verify")
         {
             import auroraopencode.checkreconciliation : validatedCheckRevisions;
             try
