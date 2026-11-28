@@ -8,7 +8,7 @@ import std.file : exists, isDir;
 import std.path : buildPath, dirName, isAbsolute;
 import std.regex : matchAll;
 import std.string : strip, toLower, startsWith, split, join;
-import auroraopencode.taskflow : taskMessagePath;
+import auroraopencode.taskflow : taskMessagePath, turnHasArtifactEdit;
 import auroraopencode.requestintent : answerOnlyRequest, requestIntent, RequestIntent, reportedFailureRequest, artifactChangeRequested;
 
 /// Only real user messages can retarget a task. Tool output, summaries and
@@ -145,7 +145,8 @@ private string latestTaskRequestForEvidence(const ref ChatSession session)
 
 string[] requiredEvidence(const ref ChatSession session)
 {
-    if (session.contract.intent == "analysis" || session.contract.currentIntent == "analysis") return null;
+    const edited = turnHasArtifactEdit(session);
+    if (!edited && (session.contract.intent == "analysis" || session.contract.currentIntent == "analysis")) return null;
     const current = latestTaskRequestForEvidence(session);
     const outcome = session.contract.requestedOutcome.length ? session.contract.requestedOutcome : session.objective;
     // Repairs need behavioral evidence. Incidental prose such as "layout" or
@@ -155,8 +156,9 @@ string[] requiredEvidence(const ref ChatSession session)
     const operationOnly = cast(bool)matchFirst(outcome.toLower().strip(),
         `^(?:please )?(?:run|launch|open|build|compile|rebuild|publish|package)\b`);
     const implementation = session.contract.intent == "implementation" && !operationOnly;
-    return implementation || artifactChangeRequested(outcome) || artifactChangeRequested(current) ||
-        reportedFailureRequest(current) || session.verificationStatus == "required"
+    return edited || implementation || artifactChangeRequested(outcome) || artifactChangeRequested(current) ||
+        (reportedFailureRequest(current) && requestIntent(current) != RequestIntent.clarification) ||
+        session.verificationStatus == "required"
         ? ["tests"] : null;
 }
 

@@ -43,6 +43,7 @@ private bool leadingQuestion(const(string)[] words)
 /// question that leaves a failure unresolved.
 private bool explicitExplanationOnly(string text)
 {
+    text = requestInstructions(text);
     const normalized = text.toLower.split().join(" ");
     // "Don't just explain it, fix it" emphasizes action. Reading the negated
     // phrase as an explanation restriction inverted the user's emphasis and
@@ -52,7 +53,7 @@ private bool explicitExplanationOnly(string text)
             "not just explain", "not just tell", "not just answer"])
         if (normalized.canFind(phrase)) return false;
     foreach (phrase; ["answer only", "explain only", "explanation only",
-            "just explain", "only explain", "just answer", "just tell me",
+            "just explain", "only explain", "just answer", "only answer", "just tell me",
             "do not edit", "don't edit", "do not change", "don't change",
             "do not implement", "don't implement", "do not fix", "don't fix",
             "without changing", "no changes", "make no changes"])
@@ -66,6 +67,7 @@ private bool explicitExplanationOnly(string text)
 /// received, so this stays an answer-only question.
 bool processAccountabilityQuestion(string text)
 {
+    text = requestInstructions(text);
     import std.regex : matchFirst;
     const value = text.toLower.split().join(" ");
     if (matchFirst(value,
@@ -96,7 +98,7 @@ private bool requestedVerb(const(string)[] words, const(string)[] raw, size_t i)
     foreach (word; words[sentence .. i])
     {
         if (fields && word == "then") { fields = false; response = false; json = false; }
-        if (["return", "respond", "reply", "output"].canFind(word)) response = true;
+        if (["return", "respond", "reply", "output", "answer"].canFind(word)) response = true;
         if (response && word == "json") json = true;
         if (json && ["keys", "fields", "properties"].canFind(word)) fields = true;
     }
@@ -151,6 +153,173 @@ private bool requestedVerb(const(string)[] words, const(string)[] raw, size_t i)
     }
     if (i >= 3 && words[0] == "i" && words[1] == "said" && words[2] == "to") return true;
     return false;
+}
+
+/// Quoted text and code supplied to a request are data, not new directives.
+/// Keep offsets and line breaks so the surrounding instruction still parses.
+private string maskedRequestData(string text)
+{
+    auto result = text.dup;
+    foreach (i; 0 .. text.length)
+    {
+        if (result[i] != text[i]) continue;
+        const ch = text[i];
+        if (ch != '"' && ch != '\'' && ch != '`' && ch != '~') continue;
+        const wordQuote = ch == '\'' && i &&
+            ((text[i - 1] >= 'a' && text[i - 1] <= 'z') ||
+             (text[i - 1] >= 'A' && text[i - 1] <= 'Z'));
+        if (wordQuote) continue;
+        const fenced = (ch == '`' || ch == '~') && i + 2 < text.length &&
+            text[i + 1] == ch && text[i + 2] == ch;
+        if (ch == '~' && !fenced) continue;
+        const width = fenced ? 3 : 1;
+        size_t end = i + width;
+        bool found;
+        while (end < text.length)
+        {
+            if (text[end] == '\\' && end + 1 < text.length) { end += 2; continue; }
+            if (text[end] == ch && (!fenced ||
+                (end + 2 < text.length && text[end + 1] == ch && text[end + 2] == ch)))
+            { end += width; found = true; break; }
+            ++end;
+        }
+        if (!found && !fenced) continue;
+        foreach (j; i .. end)
+            if (result[j] != '\n' && result[j] != '\r') result[j] = ' ';
+    }
+    return result.idup;
+}
+
+/// Reuse each compiled expression on its policy thread.
+private auto requestPattern(string pattern)()
+{
+    import std.regex : regex;
+    static typeof(regex(pattern)) compiled;
+    static bool initialized;
+    if (!initialized) { compiled = regex(pattern); initialized = true; }
+    return compiled;
+}
+
+/// Interpret the deliverable before classifying imperative verbs. Producing a
+/// reply is not a workspace mutation merely because its verb is "write" or
+/// "create". Conversely a reply followed by a real action still owns that
+/// action. Both intent and artifact-evidence inference use this same scope.
+private string requestInstructions(string text)
+{
+    import std.regex : matchAll, matchFirst;
+    import std.array : appender;
+    // Policy helpers ask about the same instruction repeatedly. Cache its
+    // interpretation, including re-entry with the already interpreted text.
+    static string previousInput, previousOutput;
+    if (text == previousInput || text == previousOutput) return previousOutput;
+    const originalInput = text;
+    import std.string : replace;
+    text = text.replace("“", "\"").replace("”", "\"").replace("‘", "'").replace("’", "'");
+    auto masked = maskedRequestData(text);
+    auto data = masked.dup;
+    const words = requestWords(masked);
+    const raw = masked.toLower().split();
+    struct Replacement { size_t begin, end; string value; }
+    Replacement[] replacements;
+    size_t i;
+    foreach (token; matchAll(masked, requestPattern!`\S+`()))
+    {
+        const begin = token.pre.length;
+        const end = begin + token.hit.length;
+        const word = words[i];
+        if (!["answer", "explain", "describe", "summarize", "summarise", "recap", "say", "tell",
+            "suggest", "recommend", "propose", "list", "enumerate", "reply", "respond", "output",
+            "return", "repeat", "echo", "quote", "write", "create", "make", "generate", "compose", "draft", "give",
+            "translate", "paraphrase", "rephrase", "rewrite", "shorten", "lengthen", "capitalize",
+            "uppercase", "lowercase", "format", "sort", "convert", "display", "print"].canFind(word))
+        { ++i; continue; }
+        const requested = requestedVerb(words, raw, i++);
+        if (!requested || data[begin] == ' ') continue;
+        size_t scopeEnd = text.length;
+        foreach (boundary; matchAll(masked[end .. $], requestPattern!`[.!?](?=\s|$)|[;\n]`()))
+        { scopeEnd = end + boundary.pre.length; break; }
+        // A source-material colon binds its body to the response verb. An
+        // explicit later directive starts a new instruction, not more data.
+        size_t colon = scopeEnd;
+        foreach (j; end .. scopeEnd)
+            if (masked[j] == ':' && !(j + 1 < masked.length &&
+                (masked[j + 1] == '\\' || masked[j + 1] == '/')))
+            { colon = j; break; }
+        const prefix = masked[begin .. colon].toLower();
+        const rawPrefix = text[begin .. colon].toLower();
+        string target = rawPrefix;
+        foreach (sourceClause; matchAll(rawPrefix, requestPattern!`\b(?:of|from|about|using|for|based on)\b`()))
+        { target = rawPrefix[0 .. sourceClause.pre.length]; break; }
+        const literalBody = colon < scopeEnd &&
+            !prefix.canFind('{') && !prefix.canFind('[') &&
+            cast(bool)matchFirst(prefix,
+                requestPattern!`\b(?:this|these|following|exactly|command|instructions?|example|sentence|paragraph|text|json|yaml|csv)\b`());
+        const source = cast(bool)matchFirst(rawPrefix,
+            requestPattern!(`(?:[\\/]|\b[\w.-]+\.[a-z][a-z0-9]*\b|` ~
+            `\b(?:desktop|screen|directory|folder|files|logs?|repository|repo|processes|current|running)\b)`)());
+        const destination = cast(bool)matchFirst(rawPrefix,
+            requestPattern!(`\bin place\b|\b(?:to|into|in|at|as|inside|under|within)\s+(?:the\s+)?(?:an?\s+)?` ~
+            `(?:[\w:.-]*[\\/]|[\w.-]+\.[a-z][a-z0-9]*\b|` ~
+            `(?:file|directory|folder|repository|repo|project|package|module|app|application|database|printer)\b)`)());
+        const inlineOutput = cast(bool)matchFirst(prefix,
+            requestPattern!`\b(?:inline|in (?:this |the |your )?(?:chat|reply|response)|as an? example|code snippet)\b`());
+        const fileTarget = destination || cast(bool)matchFirst(target,
+            requestPattern!`(?:[\\/]|\b[\w.-]+\.[a-z][a-z0-9]*\b)`()) ||
+            (!inlineOutput && cast(bool)matchFirst(target,
+                requestPattern!(`\b(?:files?|documents?|directories|directory|folder|repository|repo|project|package|` ~
+                `module|app|application|database|printer|code|implementation|feature|service|widget|page|website|dashboard|game|` ~
+                `tests?|suite|fixture|script|archive|image|video|audio|screenshot|font|layout|panel|button|icon|categories|settings|` ~
+                `work|outcomes?|deliverables?|requirements|behaviou?r|improvements)\b|` ~
+                `\b(?:make|write|create|generate)\s+(?:it|this|that)\b`)()));
+        const chat = cast(bool)matchFirst(prefix,
+            requestPattern!(`\b(?:reply|chat|inline|poem|haiku|joke|greeting|story|letter|paragraph|sentence|word|synonym|` ~
+            `translation|explanation|answer|list|table|summary|outline|plan|example|snippet|query|` ~
+            `title|name|ideas?|bullets?|json|yaml|csv|markdown|text|note|function)\b`)());
+        const speech = ["answer", "explain", "describe", "summarize", "summarise", "recap",
+            "say", "quote", "suggest", "recommend", "propose", "list", "enumerate"].canFind(word) ||
+            (word == "tell" && i < words.length && ["me", "us"].canFind(words[i])) ||
+            (["reply", "respond", "output", "return", "repeat", "echo"].canFind(word) &&
+             !(word == "return" && i < words.length && words[i] == "to"));
+        const generator = ["write", "create", "make", "generate", "compose", "draft", "give"].canFind(word);
+        const generation = generator && !fileTarget &&
+            !(word == "make" && i < words.length && words[i] == "sure") &&
+            (word != "give" || chat || masked[begin .. colon] != text[begin .. colon]);
+        const transformer = ["translate", "paraphrase", "rephrase", "rewrite", "shorten", "lengthen",
+            "capitalize", "uppercase", "lowercase", "format", "sort", "convert"].canFind(word);
+        const transform = transformer &&
+            (chat || literalBody || masked[begin .. colon] != text[begin .. colon]) &&
+            (!fileTarget || (word == "translate" && !destination));
+        const display = ["display", "print"].canFind(word) &&
+            (source || chat || masked[begin .. colon] != text[begin .. colon]) &&
+            !prefix.canFind("printer") && !prefix.canFind(" app") && !prefix.canFind("application");
+        if (!speech && !generation && !transform && !display)
+        {
+            // These transformations explicitly target an artifact. Keep an
+            // edit requirement instead of accepting arbitrary command output.
+            if (transformer && fileTarget) replacements ~= Replacement(begin, end, "edit");
+            continue;
+        }
+        replacements ~= Replacement(begin, end, source ? "inspect" : "answer");
+        if (!literalBody) continue;
+        size_t payloadEnd = text.length;
+        foreach (boundary; matchAll(masked[colon + 1 .. $],
+            requestPattern!`(?i)\n\s*\n(?=(?:then|next|now|also|afterwards|please)\b)`()))
+        { payloadEnd = colon + 1 + boundary.pre.length; break; }
+        foreach (j; colon + 1 .. payloadEnd)
+            if (data[j] != '\n' && data[j] != '\r') data[j] = ' ';
+    }
+    auto result = appender!string();
+    size_t previous;
+    foreach (replacement; replacements)
+    {
+        result.put(data[previous .. replacement.begin]);
+        result.put(replacement.value);
+        previous = replacement.end;
+    }
+    result.put(data[previous .. $]);
+    previousInput = originalInput;
+    previousOutput = result.data;
+    return previousOutput;
 }
 
 /// A request for a computed value is evidence gathering, including arithmetic
@@ -316,10 +485,8 @@ private bool socialPhrase(string text)
     return false;
 }
 
-/// A bare imperative does not need to be in the verb list: sentence position
-/// already marks it as an instruction ("hide the empty categories"). Enumerating
-/// verbs made every unlisted one read as conversation, so 72 of 72 measured
-/// imperatives outside the list were dropped.
+/// An unfamiliar opening word can introduce an instruction, but does not by
+/// itself establish that an external change is requested.
 private bool leadingImperative(string text, const(string)[] words)
 {
     if (words.length < 2) return false;
@@ -350,6 +517,7 @@ private bool leadingImperative(string text, const(string)[] words)
 /// conversation and stop the turn before the correction was applied.
 bool correctiveFollowUpRequest(string text)
 {
+    text = requestInstructions(text);
     const normalized = " " ~ text.toLower.split().join(" ") ~ " ";
     foreach (phrase; [" i said ", " i meant ", " i told you ",
             " second time ", " third time ",
@@ -377,6 +545,7 @@ bool correctiveFollowUpRequest(string text)
 /// diagnosis and does not match these inaction phrases.
 bool inactionComplaint(string text)
 {
+    text = requestInstructions(text);
     const normalized = " " ~ text.toLower.split().join(" ") ~ " ";
     foreach (phrase; [" you are not fixing ", " you're not fixing ",
             " not fixing what ", " you are not doing ", " you're not doing ",
@@ -391,6 +560,7 @@ bool inactionComplaint(string text)
 /// than becoming a new request on its own. It inherits that message's intent.
 bool continuationFragment(string text)
 {
+    text = requestInstructions(text);
     const words = requestWords(text);
     if (!words.length || (text.length && text[$ - 1] == '?')) return false;
     const normalized = words.join(" ");
@@ -426,6 +596,7 @@ private RequestIntent restrictedResultIntent(string text)
 
 RequestIntent requestIntent(string text)
 {
+    text = requestInstructions(text);
     const restricted = restrictedResultIntent(text);
     if (restricted != RequestIntent.indeterminate) return restricted;
     if (calculationResultRequest(text)) return RequestIntent.analysis;
@@ -450,11 +621,15 @@ RequestIntent requestIntent(string text)
                 "start", "begin",
                 "select", "update", "build", "resolve", "improve", "make", "write", "rebuild", "test", "verify",
                 "redesign", "generate", "code", "rewrite", "integrate", "upgrade", "migrate", "enable", "disable",
-                "extract", "convert", "configure", "connect", "download", "open", "copy"].canFind(word))
+                "extract", "convert", "configure", "connect", "download", "open", "copy",
+                "ensure", "hide", "reorganize", "reorganise", "rearrange", "align", "resize", "adjust",
+                "tweak", "set", "click", "press", "scroll", "dismiss", "close", "restart", "merge",
+                "revert", "restore", "reset", "toggle", "stage", "squash", "undo"].canFind(word))
             return RequestIntent.implementation;
         if (["plan", "analyze", "analyse", "review", "inspect", "check", "compare", "evaluate", "diagnose",
                 "investigate", "research", "audit", "find", "look", "examine",
-                "list", "enumerate", "read", "search", "show"].canFind(word)) analysis = true;
+                "list", "enumerate", "read", "search", "show", "measure", "quantify", "count",
+                "identify", "locate"].canFind(word)) analysis = true;
     }
     if (continuation) return RequestIntent.continuation;
     if (continuesWork(text)) return RequestIntent.continuation;
@@ -476,7 +651,7 @@ RequestIntent requestIntent(string text)
     // it authorizes the same diagnosis and repair as a why-question. Reading it
     // as casual conversation settled the app into a prose-only answer, and the
     // agent then refused to continue the work.
-    import std.regex : matchFirst, regex;
+    import std.regex : matchFirst, matchAll, regex;
     if (matchFirst(text.toLower.split().join(" "),
         `\bwhat(?:'s| is| are| was| were)?\s+(?:producing|causing|triggering)\b|` ~
         `\bwhat causes\b|\bwhat is behind\b|` ~
@@ -496,7 +671,22 @@ RequestIntent requestIntent(string text)
     if (elidedRequest(text)) return RequestIntent.changeRequest;
     if (leadingQuestion(words) || words.canFind("explanation"))
         return RequestIntent.clarification;
-    if (leadingImperative(text, words)) return RequestIntent.changeRequest;
+    if (leadingImperative(text, words))
+    {
+        // Unknown verbs keep their tools; they do not invent a mutation/test
+        // obligation. A concrete work target or a reference to the work in
+        // flight still carries the generic action request used by terse edits.
+        string target = text.toLower();
+        foreach (sourceClause; matchAll(target, `\b(?:about|of|from|on|upon|using)\b`))
+        { target = target[0 .. sourceClause.pre.length]; break; }
+        if (matchFirst(target,
+            `(?:[\\/]|\b[\w.-]+\.[a-z][a-z0-9]*\b|` ~
+            `\b(?:file|directory|folder|repository|repo|project|package|module|app|application|code|parser|` ~
+            `database|printer|panel|widget|button|icon|categories|window|menu|layout|settings|elements|fps|` ~
+            `work|outcomes?|deliverables?|requirements)\b|` ~
+            `\b(?:it|this|that)\s*[.!?]*$)`)) return RequestIntent.changeRequest;
+        return RequestIntent.analysis;
+    }
     return RequestIntent.indeterminate;
 }
 
@@ -533,12 +723,27 @@ bool answerOnlyRequest(string text) { return requestIntent(text) == RequestInten
 /// log?" had no channel to read the log.
 bool stateQuestionRequest(string text)
 {
+    text = requestInstructions(text);
     const words = requestWords(text);
+    bool state;
     foreach (noun; ["left", "remaining", "status", "steps", "step", "plan", "goal",
             "progress", "queue", "next", "summary", "cost", "tokens", "turns",
-            "chats", "objective", "blocker"])
-        if (words.canFind(noun)) return true;
-    return false;
+            "chats", "objective", "blocker", "change", "changes", "result", "results"])
+        if (words.canFind(noun)) state = true;
+    if (!state) return false;
+    // Withholding tools is safe only for a question wholly about recorded task
+    // state. A state word inside an unrelated lookup does not establish that
+    // its source has been observed ("summarize the release status notes").
+    foreach (word; words)
+        if (!["what", "what's", "whats", "how", "is", "are", "was", "were", "the", "a", "an",
+            "it", "this", "that", "our", "my", "your", "we", "you", "of", "for", "in", "on",
+            "and", "to", "so", "now", "please", "just", "tell", "me", "us", "answer", "explain",
+            "current", "currently", "task", "work", "chat", "done", "complete", "completed", "all",
+            "change", "changes", "result", "results", "again", "once", "more", "previous", "last", "delivered",
+            "left", "remaining", "status", "steps", "step", "plan", "goal", "progress", "queue",
+            "next", "summary", "cost", "tokens", "turns", "chats", "objective", "blocker"].canFind(word))
+            return false;
+    return true;
 }
 
 /// Turn a parse into a turn intent using the session's work state. While work is
@@ -599,6 +804,7 @@ bool controlInstructionText(string text)
 /// literal `<tool_calls>` text and the turn ended with no result at all.
 bool directQuestionRequest(string text)
 {
+    text = requestInstructions(text);
     if (explicitExplanationOnly(text)) return true;
     const words = requestWords(text);
     size_t i;
@@ -607,7 +813,7 @@ bool directQuestionRequest(string text)
     if (i >= words.length) return false;
     return ["what", "how", "whether", "why", "when", "where", "who", "which",
         "is", "are", "was", "were", "does", "did", "do", "can", "could", "would",
-        "should", "will", "explain", "describe", "summarize", "summarise", "recap",
+        "should", "will", "answer", "explain", "describe", "summarize", "summarise", "recap",
         "status", "any", "anything"].canFind(words[i]) ||
         (text.length && text[$ - 1] == '?');
 }
@@ -626,6 +832,7 @@ bool workRestrictionRequest(string text)
 /// counted as restrictions.
 public bool holdRequest(string text)
 {
+    text = requestInstructions(text);
     const value = paddedLower(text);
     foreach (phrase; [" hold off ", " hold on ", " hold that ", " hold the work ",
             " not yet ", " not now ", " don't do anything ", " dont do anything ",
@@ -651,6 +858,7 @@ bool diagnosticFollowUpRequest(string text)
 /// would leave an unfinished task stalled after a needless confirmation.
 bool actionApprovalRequest(string text)
 {
+    text = requestInstructions(text);
     auto words = requestWords(text);
     if (!words.length) return false;
     size_t begin, end;
@@ -723,6 +931,7 @@ bool actionApprovalRequest(string text)
 /// stalled even though the user has clearly asked for a behavior change.
 bool correctiveActionRequest(string text)
 {
+    text = requestInstructions(text);
     const normalized = text.toLower.split().join(" ");
     foreach (phrase; ["be proactive", "stop asking", "stop clarifying",
             "don't ask", "dont ask", "instead of asking", "instead of clarifying",
@@ -757,6 +966,7 @@ bool permissionQuestionReply(string text)
 
 bool artifactChangeRequested(string text)
 {
+    text = requestInstructions(text);
     const restricted = restrictedResultIntent(text);
     if (restricted == RequestIntent.analysis) return false;
     if (restricted == RequestIntent.implementation || restricted == RequestIntent.changeRequest) return true;
@@ -773,6 +983,7 @@ bool artifactChangeRequested(string text)
 
 bool explicitlyNewTask(string text)
 {
+    text = requestInstructions(text);
     const value = text.toLower();
     return value.startsWith("new task") || value.startsWith("instead,") ||
         value.startsWith("instead ") || value.startsWith("forget that") ||
@@ -786,6 +997,7 @@ bool explicitlyNewTask(string text)
 /// action archived the page and started a task named after the refinement.
 private bool refinementRequest(string text)
 {
+    text = requestInstructions(text);
     const value = paddedLower(text);
     foreach (phrase; [" bigger ", " smaller ", " wider ", " narrower ", " faster ",
             " slower ", " taller ", " shorter ", " lighter ", " darker ", " dimmer ",
@@ -800,6 +1012,7 @@ private bool refinementRequest(string text)
 
 bool taskAmendmentRequest(string text)
 {
+    text = requestInstructions(text);
     const value = text.toLower().split().join(" ");
     const words = requestWords(text);
     if (words.canFind("remaining") || words.canFind("original") ||
@@ -811,6 +1024,7 @@ bool taskAmendmentRequest(string text)
 
 bool explicitPlanReplacementRequested(string text)
 {
+    text = requestInstructions(text);
     const words = requestWords(text);
     const raw = text.toLower().split();
     foreach (i, word; words)
@@ -827,6 +1041,7 @@ bool explicitPlanReplacementRequested(string text)
 /// separate from action intent: a complaint can also ask for an explanation.
 bool reportedFailureRequest(string text)
 {
+    text = requestInstructions(text);
     import std.regex : matchFirst;
     const value = text.toLower();
     return cast(bool)matchFirst(value, `\b(?:not fixed|not working|does not work|doesn't work|does nothing|no longer|still broken|still not|incorrect|bugged|regress\w*|speed(?:ed)? up|incredibly fast|selects? (?:the )?wrong)\b`);

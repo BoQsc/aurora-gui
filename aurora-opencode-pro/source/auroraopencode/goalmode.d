@@ -42,6 +42,8 @@ public bool goalIsAnswerOnly(string goal)
     const intent = requestIntent(goal);
     if (answerOnlyRequest(goal) || intent == RequestIntent.analysis ||
         intent == RequestIntent.diagnosis) return true;
+    // A conversational prefix cannot waive a later action in the same goal.
+    if (intent == RequestIntent.implementation || intent == RequestIntent.continuation) return false;
     const text = goal.strip.toLower;
     foreach (prefix; ["remember ", "note ", "keep in mind ", "bear in mind ",
             "keep this ", "acknowledge ", "reply with ", "just say ", "just reply ",

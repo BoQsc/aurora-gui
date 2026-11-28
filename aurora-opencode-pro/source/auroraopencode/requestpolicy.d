@@ -12,7 +12,7 @@ import auroraopencode.turnpolicy : hasIncompleteTaskSteps;
 import auroraopencode.taskflow : taskInvestigation, missingVerificationInput;
 import auroraopencode.taskcontext : taskExcerpt;
 import auroraopencode.requestintent : answerOnlyRequest, directQuestionRequest,
-    explanationOnlyRequest, requestIntent, stateQuestionRequest, RequestIntent;
+    requestIntent, stateQuestionRequest, RequestIntent;
 import auroraopencode.orchestrator : experimentalOrchestratorFilterTools;
 import std.json : JSONValue, JSONType, parseJSON;
 
@@ -99,19 +99,13 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
         !ready && observationRecovery(session).focused();
     bool trackedChecks;
     foreach (tool; policy.availableTools) if (tool.name == "verify") trackedChecks = true;
-    // Ready-to-answer means "produce the reply". Only an answer-only direct
-    // question gets the tool-less handoff; a review, inspection, diagnosis or
-    // repair still needs the tools to deliver a result, even when it is phrased
-    // as a question. Withholding them made the model print its lookup as XML
-    // call text, which the transcript then showed as the answer.
-    // Answer-only means "no code change", not "no tools". Only a question whose
-    // answer is recorded state, or an explicit explanation request, can be
-    // answered without a lookup; otherwise a completed task left "what's in the
-    // log?" with no channel to read the log.
+    // A completed earlier task does not ground a new explanation or source
+    // lookup. Keep its tools unless this is an explicit final handoff or a
+    // question wholly about already recorded task state.
     const finalAnswer = policy.finalAnswer || goalReply || (policy.toolsEnabled && !policy.diagnosticReview &&
         !policy.orchestratorEnabled && ready &&
         answerOnlyRequest(requestText) &&
-        (explanationOnlyRequest(requestText) || stateQuestionRequest(requestText)));
+        stateQuestionRequest(requestText));
     import auroraopencode.answercontract : answerContract;
     const responseContract = answerContract(requestText, policy.verbosity,
         policy.toolsEnabled && !policy.diagnosticReview && !policy.summaryOnly && !finalAnswer);

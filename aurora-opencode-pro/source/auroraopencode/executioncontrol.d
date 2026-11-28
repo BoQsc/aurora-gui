@@ -2,7 +2,7 @@ module auroraopencode.executioncontrol;
 
 import auroraopencode.core : ChatMessage, ChatSession, activeMessagePath;
 import auroraopencode.taskflow : executionDiagnosisMarker, taskEvidenceIndex, supportedStep,
-    taskHasActionEvidence, missingVerificationInput;
+    taskHasActionEvidence, missingVerificationInput, turnHasArtifactEdit;
 import auroraopencode.taskcontext : taskExcerpt;
 import auroraopencode.planmode : planModeBlockedTool, planModeProposalPending;
 import auroraopencode.tools : diagnosticRefusalPrefix;
@@ -406,9 +406,14 @@ ExecutionState executionState(const ref ChatSession session, bool strictPlan = f
     if (strictPlan && taskRequiresPlan(session, true) && !session.taskSteps.length)
         state.remaining ~= "Strict planning was explicitly enabled: record the requested outcomes before completing.\n";
     state.verified = session.verificationStatus == "passed";
-    state.verificationRequired = session.verificationStatus == "required" || session.verificationStatus == "failed";
+    const responseScope = !session.contract.id.length || session.contract.intent == "analysis" ||
+        session.contract.intent == "clarification" || session.contract.intent == "conversation" ||
+        session.contract.currentIntent == "analysis" || session.contract.currentIntent == "clarification";
+    state.verificationRequired = session.verificationStatus == "required" || session.verificationStatus == "failed" ||
+        (responseScope && turnHasArtifactEdit(session) && !state.verified);
     state.actionMissing = session.contract.id.length &&
-        session.contract.intent != "analysis" && !taskHasActionEvidence(session);
+        session.contract.intent != "analysis" && session.contract.intent != "clarification" &&
+        session.contract.intent != "conversation" && !taskHasActionEvidence(session);
     if (state.actionMissing) state.remaining ~= "Perform the requested action; source inspection or compilation alone does not establish the requested behavior.\n";
     if (state.verificationRequired && missingVerificationInput(session).length)
         state.remaining ~= "Restore the missing tracked verification input: " ~ missingVerificationInput(session) ~ "\n";
@@ -633,6 +638,7 @@ bool executionShouldContinue(const ref ChatSession session, bool toolsEnabled, c
     import auroraopencode.requestintent : answerOnlyRequest, requestIntent, RequestIntent, actionApprovalRequest;
     if (!toolsEnabled || planModeProposalPending(session) || taskAwaitingInput(session)) return false;
     if (state.numericalGroundingMissing) return true;
+    if (state.verificationRequired && turnHasArtifactEdit(session)) return true;
     if (taskInvestigation(session) ||
         (session.contract.currentIntent == "analysis" && session.contract.intent == "analysis")) return false;
     const request = latestActualUserRequest(session);

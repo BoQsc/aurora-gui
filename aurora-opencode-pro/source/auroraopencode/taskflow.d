@@ -74,14 +74,15 @@ size_t[] taskActionPath(const ref ChatSession session)
 }
 
 /// Older classifiers treated unknown read-only imperatives as implementation.
-/// Repair only an unamended observation anchored to its original user request;
+/// Repair only an unamended reply/observation anchored to its original request;
 /// never reinterpret later approvals, actions, verification or recorded work.
 private bool restoreObservationIntent(ref ChatSession session)
 {
     if (session.contract.intent != "implementation" ||
         session.verificationStatus == "required" || session.verificationStatus == "failed" ||
-        session.taskSteps.length || session.nestedPlans.length || session.contract.workItems.length ||
-        requestIntent(session.contract.requestedOutcome) != RequestIntent.analysis) return false;
+        session.taskSteps.length || session.nestedPlans.length || session.contract.workItems.length) return false;
+    const original = requestIntent(session.contract.requestedOutcome);
+    if (original != RequestIntent.analysis && original != RequestIntent.clarification) return false;
     bool anchored;
     auto latest = RequestIntent.analysis;
     foreach (index; activeMessagePath(session))
@@ -100,9 +101,24 @@ private bool restoreObservationIntent(ref ChatSession session)
         latest = parsed;
     }
     if (!anchored) return false;
-    session.contract.intent = "analysis";
+    session.contract.intent = requestIntentName(original);
     session.contract.currentIntent = requestIntentName(latest);
     return true;
+}
+
+/// Actual edits still need verification when an uncertain request was parsed
+/// as a reply. Old edits from a prior user request do not own this answer.
+bool turnHasArtifactEdit(const ref ChatSession session)
+{
+    foreach_reverse (index; activeMessagePath(session))
+    {
+        const ref message = session.messages[index];
+        if (taskInstruction(session, message)) break;
+        if (message.role != "tool") continue;
+        if ((!message.failed && evidenceKind(message) == "edit") ||
+            (message.workspaceChanged && !message.verificationCheck.length)) return true;
+    }
+    return false;
 }
 
 bool initializeLegacyTask(ref ChatSession session)
