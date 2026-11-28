@@ -1093,6 +1093,8 @@ public OpenCodeToolDef[] nativeOnlyToolDefinitions()
             "(for Python verification use python -u -B -m unittest, or pytest). " ~
             "Use finite test deadlines, retain relevant regression tests, and inspect quiet processes. " ~
             "A processId is not evidence that a check passed. Conventional direct test scripts and test executables produce receipts automatically. " ~
+            "Python check_*.py and verify_*.py acceptance scripts also produce receipts when the complete workspace is observed unchanged. " ~
+            "Explicit temporary exit-75 outages retry automatically while those bytes stay unchanged, retaining the original failure and actual result. " ~
             "For a custom final check, add check=tests (or interaction/compile) " ~
             "and inputs=[actual deliverables, source/checker paths]. This executes once with before/after input hashes and an accepted receipt; " ~
             "do not run it first and repeat it through verify. If behavioral checks prove the requested outcome already holds, " ~
@@ -2635,30 +2637,103 @@ private ToolExecution runProgramTool(string args, string workspace,
     // separate developer checkout conservative when this observation is local.
     import auroraopencode.workspacefingerprint : workspaceFingerprint;
     string observedRoot, beforeWorkspace;
-    if (effect == WorkspaceCommandEffect.unknown && check.length == 0)
+    const acceptanceCheck = check == "python acceptance tests";
+    import auroraopencode.verification : acceptanceCheckScript;
+    import auroraopencode.checkout : checkoutOwnsPath;
+    const checkerPath = acceptanceCheck ? resolveToolPath(acceptanceCheckScript(program, argv), resolvedWorkdir) : "";
+    const localAcceptance = acceptanceCheck && exists(checkerPath) && isFile(checkerPath) &&
+        checkoutOwnsPath(workspace, checkerPath) && checkoutIdentity(resolvedWorkdir) == checkoutIdentity(workspace);
+    if (effect == WorkspaceCommandEffect.unknown && (check.length == 0 || acceptanceCheck))
     {
         observedRoot = checkoutIdentity(workspace);
         beforeWorkspace = workspaceFingerprint(observedRoot,
             cancellation is null ? null : &cancellation.cancelled);
     }
     int exitCode = int.min;
-    auto result = runProcess(fullArgv, resolvedWorkdir, timeoutMs, verificationForeground ? "verify" : "run",
-        cancellation, observer, &exitCode);
+    auto result = Tuple!(string, bool)("", false);
+    JSONValue[] attempts;
+    size_t attemptCount;
+    const checkStarted = MonoTime.currTime;
+    const checkDeadline = checkStarted + timeoutMs.msecs;
+    bool acceptanceUnchanged;
+    bool executed;
+    while (true)
+    {
+        const remaining = (checkDeadline - MonoTime.currTime).total!"msecs";
+        if (remaining <= 0) break;
+        result = runProcess(fullArgv, resolvedWorkdir, cast(int)remaining, verificationForeground ? "verify" : "run",
+            cancellation, observer, &exitCode);
+        executed = true;
+        if (!acceptanceCheck) break;
+        acceptanceUnchanged = localAcceptance && beforeWorkspace.length &&
+            beforeWorkspace == workspaceFingerprint(observedRoot, cancellation is null ? null : &cancellation.cancelled);
+        JSONValue attempt;
+        attempt["command"] = value;
+        attempt["output"] = truncateOutput(result[0]);
+        attempt["exitCode"] = exitCode;
+        attempt["passed"] = !result[1] && exitCode == 0;
+        attempt["attempt"] = cast(long)++attemptCount;
+        // Keep the first failure and terminal result. Every intervening retry
+        // is logged; payload retention does not grow with the retry duration.
+        if (attempts.length < 2) attempts ~= attempt;
+        else attempts[1] = attempt;
+        const lower = result[0].toLower;
+        const temporary = exitCode == 75 && (lower.indexOf("temporary") >= 0 || lower.indexOf("transient") >= 0) &&
+            (lower.indexOf("retry") >= 0 || lower.indexOf("try again") >= 0) &&
+            lower.indexOf("assertionerror") < 0 && lower.indexOf("fail:") < 0;
+        if (!acceptanceCheck || !acceptanceUnchanged || !temporary ||
+            checkoutIdentity(resolvedWorkdir) != checkoutIdentity(workspace) ||
+            (cancellation !is null && cancellation.cancelled())) break;
+        import auroraopencode.lifecyclediagnostics : logAgentLifecycle;
+        JSONValue diagnostic;
+        diagnostic["tool"] = "run"; diagnostic["attempt"] = cast(long)attemptCount;
+        diagnostic["cause"] = "exit75"; diagnostic["failed"] = true;
+        diagnostic["elapsedMs"] = (MonoTime.currTime - checkStarted).total!"msecs";
+        diagnostic["errorCategory"] = "temporary_checker_failure";
+        collectException(logAgentLifecycle("", 0, "checker-temporary-retry", diagnostic));
+        const delay = (checkDeadline - MonoTime.currTime).total!"msecs";
+        if (delay <= 0) break;
+        Thread.sleep((delay < 120 ? delay : 120).msecs);
+    }
+    if (!executed) { result[0] = "Check deadline expired before execution."; result[1] = true; }
     auto execution = ToolExecution("run", truncateOutput(result[0]), result[1]);
+    if (attempts.length)
+    {
+        JSONValue recovery;
+        recovery["steps"] = attempts;
+        recovery["attemptCount"] = cast(long)attemptCount;
+        recovery["omittedAttempts"] = cast(long)(attemptCount > 2 ? attemptCount - 2 : 0);
+        recovery["passed"] = !result[1] && exitCode == 0;
+        recovery["workspaceUnchanged"] = acceptanceUnchanged;
+        execution.output = recovery.toPrettyString();
+    }
     execution.verification.check = check;
     import auroraopencode.taskpolicy : checkWorkspace;
     execution.verification.workspace = checkWorkspace(program, argv, resolvedWorkdir, workspace);
     execution.verification.exitCode = exitCode;
-    execution.verification.passed = !result[1] && exitCode == 0 && execution.verification.check.length > 0;
+    execution.verification.passed = !result[1] && exitCode == 0 && execution.verification.check.length > 0 &&
+        (!acceptanceCheck || acceptanceUnchanged);
     execution.workspaceUnchanged = effect == WorkspaceCommandEffect.readOnly;
     if (beforeFiles.length && exitCode != int.min)
         execution.workspaceUnchanged = beforeFiles ==
             repositoryFilesFingerprint(gitPrefix, repositoryRoot, resolvedWorkdir, cancellation);
-    if (beforeWorkspace.length && !result[1] && exitCode == 0)
+    if (acceptanceCheck)
+    {
+        execution.workspaceUnchanged = acceptanceUnchanged;
+        execution.workspaceObservationOnly = acceptanceUnchanged;
+    }
+    else if (beforeWorkspace.length && !result[1] && exitCode == 0)
     {
         execution.workspaceUnchanged = beforeWorkspace == workspaceFingerprint(observedRoot,
             cancellation is null ? null : &cancellation.cancelled);
         execution.workspaceObservationOnly = execution.workspaceUnchanged;
+    }
+    if (acceptanceCheck && !execution.verification.passed && !execution.failed)
+    {
+        auto report = parseJSON(execution.output);
+        report["scopeWarning"] = "Checker ran, but its complete workspace was changed or could not be observed. " ~
+            "Use verify with explicit deliverable/checker inputs for scoped evidence; this result supplies no accepted receipt.";
+        execution.output = report.toPrettyString();
     }
     return execution;
 }

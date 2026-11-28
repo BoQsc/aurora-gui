@@ -88,18 +88,7 @@ public string verificationCheck(string program, const(string)[] args)
     if (name == "ruff" && first == "check") return "ruff check";
     if (name == "python" || name == "python3" || name == "py")
     {
-        size_t cursor;
-        while (cursor < args.length)
-        {
-            const option = args[cursor];
-            if (option == "-u" || option == "-B" || option == "-E" ||
-                option == "-I" || option == "-s" || option == "-S" ||
-                option == "-O" || option == "-OO" || option == "-q")
-                ++cursor;
-            else if ((option == "-X" || option == "-W") && cursor + 1 < args.length)
-                cursor += 2;
-            else break;
-        }
+        const cursor = pythonEntryArgument(args);
         if (cursor + 1 < args.length && args[cursor] == "-m" &&
             (args[cursor + 1] == "pytest" || args[cursor + 1] == "unittest" ||
                 args[cursor + 1] == "mypy"))
@@ -110,6 +99,11 @@ public string verificationCheck(string program, const(string)[] args)
         if (cursor < args.length && !args[cursor].startsWith("-"))
         {
             const script = baseName(args[cursor]).toLower();
+            if (script.endsWith(".py") && (script.startsWith("check_") || script.startsWith("verify_")))
+            {
+                foreach (arg; args[cursor + 1 .. $]) if (arg == "--prune-only" || arg == "--dry-run") return "";
+                return "python acceptance tests";
+            }
             if (script.endsWith(".py") && (script.startsWith("test_") || script.endsWith("_test.py") ||
                 script == "run_tests.py" || script == "run_architecture_checks.py"))
             {
@@ -135,6 +129,26 @@ public string verificationCheck(string program, const(string)[] args)
         foreach (arg; args)
             if (arg.length > 2 && arg[$ - 2 .. $] == ".d") return name ~ " compile";
     return "";
+}
+
+private size_t pythonEntryArgument(const(string)[] args)
+{
+    size_t cursor;
+    while (cursor < args.length)
+    {
+        const option = args[cursor];
+        if (option == "-u" || option == "-B" || option == "-E" || option == "-I" ||
+            option == "-s" || option == "-S" || option == "-O" || option == "-OO" || option == "-q") ++cursor;
+        else if ((option == "-X" || option == "-W") && cursor + 1 < args.length) cursor += 2;
+        else break;
+    }
+    return cursor;
+}
+
+public string acceptanceCheckScript(string program, const(string)[] args)
+{
+    if (verificationCheck(program, args) != "python acceptance tests") return "";
+    return args[pythonEntryArgument(args)];
 }
 
 unittest

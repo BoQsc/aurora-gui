@@ -91,6 +91,15 @@ int main()
     assert(evidenceMatches(s, s.taskSteps[$ - 1], "call-tests"));
     assert(!evidenceMatches(s, s.taskSteps[$ - 1], "call-compile"));
     assert(taskContext(s, "", true).indexOf("call-render = verify:render") >= 0);
+    const receiptContext=taskContext(s,"",true,6000);
+    assert(receiptContext.indexOf("Current accepted check (reuse;") >= 0 &&
+        receiptContext.indexOf("Current accepted check (reuse;") < receiptContext.indexOf("Current plan (provisional"),
+        "A large plan hid the current receipt behind bookkeeping");
+    s.contract.blocker="A concrete failure must remain visible.";
+    const constrainedContext=taskContext(s,"",true,900);
+    assert(constrainedContext.indexOf("A concrete failure must remain visible.")>=0 &&
+        constrainedContext.indexOf("Keep user changes")>=0,"Receipt display displaced an authoritative constraint or blocker");
+    s.contract.blocker="";
     receipt(s, "interaction", "verify:interaction");
     assert(satisfiesEvidence(verificationCoverage(s), requiredEvidence(s)));
     auto complete = parseJSON(`{"plan":[{"id":"tests","step":"Verify tests","status":"completed","evidence":["call-tests"]}]}`);
@@ -104,6 +113,8 @@ int main()
     receipt(s, "tests-again", "verify:tests");
     assert(evidenceMatches(s, s.taskSteps[$ - 1], "call-tests-again"));
     s.verificationScope = "checkout|process|2";
+    assert(taskContext(s,"",true,6000).indexOf("Current accepted check (reuse;") < 0,
+        "Stale scope was promoted as current completion evidence");
     assert(!evidenceMatches(s, s.taskSteps[$ - 1], "call-tests-again"));
     assert(!satisfiesEvidence(verificationCoverage(s), requiredEvidence(s)));
     assert(supportedStep(s, checked));

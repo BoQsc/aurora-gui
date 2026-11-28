@@ -67,6 +67,8 @@ string taskContext(const ref ChatSession session, string request, bool nested,
     // later user replies, rather than asking the model to infer those facts
     // from a generated invoice or a lossy compaction summary.
     const path = taskMessagePath(session);
+    string[string] evidence;
+    if (includeRecentEvidence) evidence = taskEvidenceIndex(session);
     size_t[] updates;
     foreach (index; path)
     {
@@ -112,12 +114,28 @@ string taskContext(const ref ChatSession session, string request, bool nested,
     line("Status: ", session.taskStatus, 64);
     line("Turn: ", session.turnStatus, 64);
     line("Verification: ", session.verificationStatus, 64);
-    // Durable control state is stated before the variable-length sections.
-    // A long plan or a large constraint set must never starve the blocker out
-    // of the bounded prompt.
+    // Authoritative blockers and constraints keep priority over receipts.
     line("Blocker: ", session.contract.blocker, 320);
     const constraintLimit = max(cast(size_t) 64, min(cast(size_t) 800, budget / 4 / max(cast(size_t) 1, session.contract.constraints.length)));
     foreach (constraint; session.contract.constraints) line("Constraint: ", constraint, constraintLimit);
+    // Completion evidence must survive large plans and source excerpts. Render
+    // the newest current receipt before the variable-length bookkeeping.
+    if (includeRecentEvidence)
+    {
+        foreach_reverse (index; path)
+        {
+            const ref message = session.messages[index];
+            if (auto proof = message.id in evidence)
+                if ((*proof).startsWith("verify-current|"))
+                {
+                    import auroraopencode.executioncontrol : checkCommands;
+                    line("Current accepted check (reuse; no rerun for bookkeeping): ",
+                        (message.toolCallId.length ? message.toolCallId : message.id) ~ " = " ~
+                        message.verificationCheck ~ "; " ~ checkCommands(message).to!string, 640);
+                    break;
+                }
+        }
+    }
     size_t unfinished;
     foreach (step; session.taskSteps) if (step.status != "completed") ++unfinished;
     const perStep = max(cast(size_t) 64, min(cast(size_t) 900,
@@ -172,7 +190,6 @@ string taskContext(const ref ChatSession session, string request, bool nested,
     {
         const brief = recentWorkBrief(session, taskActionPath(session), min(cast(size_t)1400, budget / 5));
         line("Recent tool evidence (quoted data):\n", brief, brief.length);
-        const evidence = taskEvidenceIndex(session);
         size_t receipts;
         foreach_reverse (index; path)
         {

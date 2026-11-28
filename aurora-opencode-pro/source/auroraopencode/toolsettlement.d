@@ -143,7 +143,8 @@ ToolSettlement settleToolResult(const ref ChatSession session,
                 " check now on the current inputs; another " ~ event.verificationCheck ~
                 " receipt does not advance this task.";
         }
-        if (event.toolName == "verify" || event.verificationCheck.startsWith("verify:"))
+        if (event.toolName == "verify" || event.verificationCheck.startsWith("verify:") ||
+            event.verificationCheck == "python acceptance tests")
         {
             try { auto result = parseJSON(toolText); result["receipt"] = receipt; toolText = result.toPrettyString(); }
             catch (Exception) {}

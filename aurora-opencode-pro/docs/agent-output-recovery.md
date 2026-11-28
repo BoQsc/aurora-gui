@@ -343,3 +343,12 @@ again inside a receipt wrapper. Goal guidance now starts integration with the
 declared acceptance check, records custom checks on their first invocation,
 and uses current accepted receipts to finish. Additional tests still cover
 uncovered requirements; failed checks and stale inputs remain unresolved.
+
+Conventional Python `check_*.py` and `verify_*.py` acceptance commands now earn
+direct receipts only after their complete workspace is observed unchanged.
+An explicit temporary exit-75 outage retries within the original command
+deadline only while that observation remains unchanged. Assertions, partial
+writes, unknown snapshots and cancellation remain failures. The first failure
+and terminal output stay in the result; each intervening retry is logged and
+omitted payloads are counted. Current accepted command IDs appear before long
+plan projections, so completion can reuse actual receipts without another run.
