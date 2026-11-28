@@ -73,7 +73,7 @@ private string toolStatus()
 
 private bool controlTool(string name)
 {
-    return name == "calculate" || name == "process" || name == "tool_status" || name == "read_plan" || name == "read_history" || name == "update_plan" ||
+    return name == "screen" || name == "calculate" || name == "process" || name == "tool_status" || name == "read_plan" || name == "read_history" || name == "update_plan" ||
         name == "update_subplan" || name == "open" || name == "retire_images" ||
         name == "goal_complete" || name == "task_blocker" || name == "request_input" ||
         name == "assign" || name == "ask_user" || name == "finish";
@@ -305,7 +305,9 @@ private final class ToolJob : WorkItem
         // A failed exclusive effect may have changed files before reporting
         // failure. Keep earlier evidence invalidated in that case.
         changed = mutationCandidate();
-        auto previous = installComputerUseContext(batch.context.computer);
+        auto computerContext = batch.context.computer;
+        computerContext.cancelled = () => batch.cancellation !is null && batch.cancellation.cancelled();
+        auto previous = installComputerUseContext(computerContext);
         scope (exit) installComputerUseContext(previous);
         try
         {

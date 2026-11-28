@@ -5,7 +5,7 @@ import std.json : JSONType, parseJSON;
 
 bool nativeOperationReadOnly(string name, string arguments)
 {
-    if (name == "environment") return true;
+    if (name == "environment" || name == "screen") return true;
     if (name != "archive" && name != "data") return false;
     try
     {

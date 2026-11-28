@@ -1778,10 +1778,10 @@ public struct Settings
     // local desktop (screen/click/type/key/scroll). Off by default; the Settings
     // dialog owns this switch.
     bool experimentalComputerUse;
-    // Experimental sub-switch of computer use: drive a ghost "virtual pointer"
-    // that delivers input with posted window messages instead of moving the real
-    // pointer / stealing focus, so the person keeps using mouse and keyboard.
-    // Off by default; only meaningful while experimentalComputerUse is on.
+    // Independent read-only observation opt-in; never enables desktop input.
+    bool experimentalScreenCapture;
+    // Show the optional ghost-pointer overlay. Background input is enforced by
+    // the task route independently of this legacy persisted checkbox.
     bool experimentalComputerUseVirtualPointer;
     // Experimental: render a tool round as a continuation of the paragraph above
     // it (no fresh bubble inset) and report the loop's pace in the status row.
@@ -2310,6 +2310,9 @@ public Settings loadSettings()
                     if (found.type == JSONType.true_ || found.type == JSONType.false_)
                         settings.experimentalPlanMode =
                             found.type == JSONType.true_;
+                if (auto found = "experimentalScreenCapture" in value.object)
+                    if (found.type == JSONType.true_ || found.type == JSONType.false_)
+                        settings.experimentalScreenCapture = found.type == JSONType.true_;
                 if (auto found = "experimentalComputerUse" in value.object)
                     if (found.type == JSONType.true_ || found.type == JSONType.false_)
                         settings.experimentalComputerUse =
@@ -2674,6 +2677,7 @@ public void saveSettings(const ref Settings settings, bool strictIO = false)
     root["experimentalStrictPlan"] = settings.experimentalStrictPlan;
     root["experimentalPlanMode"] = settings.experimentalPlanMode;
     root["experimentalComputerUse"] = settings.experimentalComputerUse;
+    root["experimentalScreenCapture"] = settings.experimentalScreenCapture;
     root["experimentalComputerUseVirtualPointer"] =
         settings.experimentalComputerUseVirtualPointer;
     root["experimentalReactiveParagraph"] = settings.experimentalReactiveParagraph;

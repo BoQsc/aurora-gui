@@ -37,10 +37,10 @@ int main()
     require(disabled.indexOf(
         "other programs that control the computer") >= 0,
         "the prohibition must cover non-Python desktop-control programs");
-    require(disabled.indexOf("unless the user enables") >= 0,
-        "the prohibition must be conditional on the computer-use option");
-    require(disabled.indexOf("ask the user to enable it") >= 0,
-        "the prompt must route a genuine desktop need to the setting");
+    require(disabled.indexOf("enables desktop input in Settings") >= 0,
+        "the prohibition must be conditional on the desktop-input option");
+    require(disabled.indexOf("finish the answer with that limitation") >= 0,
+        "disabled capture must not produce a permission or continuation loop");
 
     // Enabled: the tool and its last-resort rule are the sanctioned route, and
     // the disabled-state prohibition is gone.

@@ -260,7 +260,7 @@ string verificationCoverage(const ref ChatSession session, string extraCheck = "
 
 bool diagnosticToolAllowed(string name)
 {
-    return ["calculate", "read", "read_plan", "read_history", "grep", "glob", "view_image", "checksum", "tool_status"].canFind(name);
+    return ["calculate", "read", "read_plan", "read_history", "grep", "glob", "view_image", "screen", "checksum", "tool_status"].canFind(name);
 }
 
 /// The primary rebuild owner gets its reason/diagnostics. Other chats resume

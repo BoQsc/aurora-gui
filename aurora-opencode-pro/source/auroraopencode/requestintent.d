@@ -10,6 +10,18 @@ import std.string : toLower, split, join, startsWith, strip;
 enum RequestIntent { conversation, clarification, diagnosis, analysis, implementation,
     continuation, changeRequest, indeterminate }
 
+/// Share directive parsing with capability routing. Quoted/source material and
+/// negated verbs must never grant desktop interaction.
+string instructionText(string text) { return requestInstructions(text); }
+bool requestsVerb(string text, const(string)[] verbs)
+{
+    text = requestInstructions(text);
+    const words = requestWords(text), raw = text.toLower().split();
+    foreach (i, word; words)
+        if (verbs.canFind(word) && requestedVerb(words, raw, i)) return true;
+    return false;
+}
+
 private string[] requestWords(string text)
 {
     auto words = text.toLower().split();

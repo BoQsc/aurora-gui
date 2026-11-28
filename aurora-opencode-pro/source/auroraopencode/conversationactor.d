@@ -1201,6 +1201,8 @@ public final class ConversationActor
         context.developerCaptured = true; context.developer = batchConfig.developer;
         context.computer = ComputerUseContext(true, sessionRoutingKey(session),
             batchConfig.baseUrl, batchConfig.apiKey, roundModel, false, cast(uint) id);
+        import auroraopencode.desktoproute : desktopRoute;
+        context.computer.desktop = desktopRoute(session);
         void launch()
         { if (!token.cancelled()) scheduleToolBatch(receiver, id, calls, workspace, token, context); }
         if (journal is null) launch();

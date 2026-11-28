@@ -25,7 +25,7 @@ import auroraopencode.websearch : experimentalWebSearchExecute,
     experimentalWebSearchTools;
 // experimental: computer use - delete with source/auroraopencode/computeruse.d
 import auroraopencode.computeruse : experimentalComputerUseExecute,
-    experimentalComputerUseTools, ComputerUseContext;
+    experimentalComputerUseTools, screenCaptureTools, screenCaptureExecute, ComputerUseContext;
 // experimental: orchestrator - delete with source/auroraopencode/orchestrator.d
 import auroraopencode.orchestrator : experimentalOrchestratorExecute,
     experimentalOrchestratorTools;
@@ -1061,6 +1061,7 @@ public OpenCodeToolDef[] builtinToolDefinitions()
         grepToolDefinition(),
     ];
     defs ~= experimentalWebSearchTools(); // experimental: websearch
+    defs ~= screenCaptureTools();
     defs ~= experimentalComputerUseTools(); // experimental: computer use
     defs ~= experimentalOrchestratorTools(); // experimental: orchestrator
     return replayToolDefinitions(defs);
@@ -1146,6 +1147,7 @@ public OpenCodeToolDef[] nativeOnlyToolDefinitions()
         grepToolDefinition(),
     ];
     defs ~= experimentalWebSearchTools(); // experimental: websearch
+    defs ~= screenCaptureTools();
     defs ~= experimentalComputerUseTools(); // experimental: computer use
     defs ~= experimentalOrchestratorTools(); // experimental: orchestrator
     return replayToolDefinitions(defs);
@@ -7519,6 +7521,13 @@ private ToolExecution dispatchTool(const OpenCodeToolCall call,
         }
         // experimental: computer use - delete with
         // source/auroraopencode/computeruse.d
+        case "screen":
+        {
+            auto capture = screenCaptureExecute(call.arguments, workspace);
+            auto result = ToolExecution("screen", capture.output, capture.failed);
+            result.images = capture.images;
+            return result;
+        }
         case "computer":
         {
             auto control = experimentalComputerUseExecute(call.arguments,

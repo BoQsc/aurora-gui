@@ -4,6 +4,7 @@ import auroraopencode.core : ChatSession, ChatRequestMessage, OpenCodeToolDef, a
 import auroraopencode.agentloop : observationRecovery;
 import auroraopencode.contextcheckpoint : requestMessageBytes;
 import auroraopencode.contextpolicy;
+import auroraopencode.desktoproute : desktopRoute, desktopRoutePrompt;
 import auroraopencode.projectioncache : projectContext, RequestProjectionCache, ProjectionRevision;
 import auroraopencode.goalmode : goalActive;
 import auroraopencode.taskpolicy : diagnosticToolAllowed;
@@ -172,10 +173,16 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
             "Use at most four focused tool rounds. Source and screenshots are evidence; prior claims are not proof.";
         result.messages ~= review;
     }
+    const desktop = desktopRoute(session);
+    ChatRequestMessage desktopPolicy;
+    desktopPolicy.role = "system"; desktopPolicy.content = desktopRoutePrompt(desktop);
+    result.messages ~= desktopPolicy;
     if (policy.toolsEnabled && !finalAnswer && !policy.summaryOnly)
         foreach (tool; policy.availableTools)
         {
             if (policy.diagnosticReview && !diagnosticToolAllowed(tool.name)) continue;
+            if (tool.name == "screen" && !desktop.observe) continue;
+            if (tool.name == "computer" && !desktop.input) continue;
             if (!policy.nestedPlans && tool.name == "update_subplan") continue;
             if (!goalActive(session) && tool.name == "goal_complete") continue;
             result.tools ~= compactContextTool(tool, policy.contextLimit);

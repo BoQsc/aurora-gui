@@ -6,6 +6,7 @@ import auroraopencode.taskflow : executionDiagnosisMarker, taskEvidenceIndex, su
 import auroraopencode.taskcontext : taskExcerpt;
 import auroraopencode.planmode : planModeBlockedTool, planModeProposalPending;
 import auroraopencode.tools : diagnosticRefusalPrefix;
+import auroraopencode.desktopaccess : desktopPolicyRefused;
 import std.algorithm : canFind, remove, sort;
 import std.conv : to;
 import std.json : JSONValue, JSONType, parseJSON;
@@ -98,7 +99,8 @@ public bool transientToolFailure(const ref ChatMessage message)
 private bool diagnosticBlockedTool(const ref ChatMessage message)
 {
     return message.role == "tool" && message.failed &&
-        message.content.startsWith(diagnosticRefusalPrefix);
+        (message.content.startsWith(diagnosticRefusalPrefix) ||
+         desktopPolicyRefused(message.toolName, message.content));
 }
 
 /// One outcome ledger for desktop and headless execution. Tool volume, novel

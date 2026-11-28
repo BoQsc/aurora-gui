@@ -79,7 +79,7 @@ import auroraopencode.systemprompt : promptVerbosityDirective,
 import auroraopencode.projectinstructions : projectInstructionsSignature;
 // experimental: computer use - delete with source/auroraopencode/computeruse.d
 import auroraopencode.computeruse :
-    experimentalComputerUseEnabled, experimentalImageHistoryLimit,
+    experimentalComputerUseEnabled, experimentalScreenCaptureEnabled, setScreenCaptureSetting, experimentalImageHistoryLimit,
     setComputerUseProvider, setComputerUseSetting, setComputerUseSession,
     startComputerUseKillSwitch,
     stopComputerUseKillSwitch, computerUseAbortActive,
@@ -15216,6 +15216,7 @@ private string _suggestExcludeId;
         // experimental: computer use - mirror the persisted switch into the
         // toolset/prompt gate before any request or toolset build.
         setComputerUseSetting(_settings.experimentalComputerUse);
+        setScreenCaptureSetting(_settings.experimentalScreenCapture);
         // experimental: streaming sentence loop
         setSentenceLoopSetting(_settings.experimentalReactiveParagraph);
         setComputerUseVirtualPointer(
@@ -15230,7 +15231,7 @@ private string _suggestExcludeId;
         // The subagent action needs the provider; hand it over with the switch.
         setComputerUseProvider(_settings.baseUrl, _settings.apiKey,
             _settings.model);
-        if (_settings.experimentalComputerUse) startComputerUseKillSwitch();
+        if (experimentalScreenCaptureEnabled()) startComputerUseKillSwitch();
         else stopComputerUseKillSwitch();
         _projectState = loadProjects();
         migrateWorkspaceIntoProjects();
@@ -24479,6 +24480,8 @@ private void pollButtonSuggestionRequest()
             sessionRoutingKey(*session), _client.baseUrl(), _client.apiKey(),
             session.model, false,
             cast(uint) requestId);
+        import auroraopencode.desktoproute : desktopRoute;
+        changeContext.computer.desktop = desktopRoute(*session);
         // Never reset a token held by an abandoned worker. Stop remains latched
         // for that batch even when the user immediately starts another turn.
         _toolCancellation = new ToolCancellation();
@@ -27414,6 +27417,7 @@ private void pollButtonSuggestionRequest()
         key.put(to!string(systemPromptGeneration()));
         key.put(experimentalWebSearchEnabled() ? "|web" : "|no-web");
         key.put(experimentalComputerUseEnabled() ? "|computer" : "|no-computer");
+        key.put(experimentalScreenCaptureEnabled() ? "|screen" : "|no-screen");
         key.put(experimentalStrictPlanEnabled() ? "|plan" : "|no-plan");
         // Project rules are files on disk: key on their size and modification
         // time so writing or editing AGENTS.md refreshes the cached prompt
@@ -30250,32 +30254,46 @@ private void pollButtonSuggestionRequest()
         planModeRow.add(planModeCheck);
         optionsBody.add(planModeRow);
 
-        // experimental: computer use - delete with
-        // source/auroraopencode/computeruse.d. Highly experimental and off by
-        // default: exposes a `computer` tool that drives the local desktop.
+        auto captureRow = new HBox(8);
+        captureRow.layoutHints().preferredHeight = 32;
+        auto captureCheck = new CheckBox("Allow screen capture without desktop input");
+        captureCheck.setId("oc-screencapture");
+        captureCheck.setChecked(_settings.experimentalScreenCapture, false);
+        captureCheck.onChanged = delegate(bool value)
+        {
+            _settings.experimentalScreenCapture = value;
+            setScreenCaptureSetting(value);
+            if (experimentalScreenCaptureEnabled()) startComputerUseKillSwitch();
+            else stopComputerUseKillSwitch();
+            saveSettingsNow();
+        };
+        captureRow.add(captureCheck);
+        optionsBody.add(captureRow);
+
+        // Settings opt-in is necessary but not sufficient: the conversation's
+        // current task and actual capability evidence gate desktop control.
         auto computerRow = new HBox(8);
         computerRow.layoutHints().preferredHeight = 32;
-        auto computerCheck = new CheckBox("Experimental computer use");
+        auto computerCheck = new CheckBox("Desktop input - programmatic fallback only");
         computerCheck.setId("oc-computeruse");
         computerCheck.setChecked(_settings.experimentalComputerUse, false);
         computerCheck.onChanged = delegate(bool value)
         {
             _settings.experimentalComputerUse = value;
             setComputerUseSetting(value);
-            if (value) startComputerUseKillSwitch();
+            if (experimentalScreenCaptureEnabled()) startComputerUseKillSwitch();
             else stopComputerUseKillSwitch();
             saveSettingsNow();
         };
         computerRow.add(computerCheck);
         optionsBody.add(computerRow);
 
-        // experimental: computer use without disturbing the user. The agent
-        // draws a ghost cursor and posts input messages instead of moving the
-        // real pointer or stealing focus. Off by default.
+        // Background input is enforced by routing. The optional overlay only
+        // makes its virtual pointer visible; it never selects native input.
         auto virtualPointerRow = new HBox(8);
         virtualPointerRow.layoutHints().preferredHeight = 32;
         auto virtualPointerCheck = new CheckBox(
-            "Virtual pointer - don't disturb me (computer use)");
+            "Show virtual pointer overlay (background input)");
         virtualPointerCheck.setId("oc-virtualpointer");
         virtualPointerCheck.setChecked(
             _settings.experimentalComputerUseVirtualPointer, false);
@@ -30289,9 +30307,9 @@ private void pollButtonSuggestionRequest()
         optionsBody.add(virtualPointerRow);
 
         // experimental: streaming sentence loop. ONE switch for the whole loop:
-        // it also turns on the `computer` tool, its kill switch and native
-        // input, because a game window reads raw device state and posted window
-        // messages never reach it. Turning it off puts all of that back.
+        // it also opts in to the `computer` tool and its kill switch. The
+        // current task policy still gates capture, targets and native input;
+        // enabling streaming does not override the programmatic-first route.
         auto reactiveRow = new HBox(8);
         reactiveRow.layoutHints().preferredHeight = 32;
         _computerLoopSwitchLabel =
@@ -30305,7 +30323,7 @@ private void pollButtonSuggestionRequest()
             setSentenceLoopSetting(value);
             _settings.experimentalComputerUse = value;
             setComputerUseSetting(value);
-            if (value) startComputerUseKillSwitch();
+            if (experimentalScreenCaptureEnabled()) startComputerUseKillSwitch();
             else stopComputerUseKillSwitch();
             computerCheck.setChecked(value, false);
             _settings.experimentalComputerUseVirtualPointer = false;

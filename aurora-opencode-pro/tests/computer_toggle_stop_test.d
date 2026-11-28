@@ -9,8 +9,10 @@ module computer_toggle_stop_test;
 
 import auroraopencode.computeruse : ComputerUseResult, clearComputerUseAbort,
     computerUseAbortActive, experimentalComputerUseEnabled,
-    experimentalComputerUseExecute, setComputerUseSetting;
+    experimentalComputerUseExecute, setComputerUseSetting, ComputerUseContext, installComputerUseContext;
+import auroraopencode.desktopaccess : DesktopRoute;
 import core.thread : Thread;
+import core.atomic : atomicLoad, atomicStore;
 import core.time : MonoTime, msecs;
 import std.conv : to;
 import std.file : mkdirRecurse, rmdirRecurse, tempDir, write;
@@ -24,8 +26,18 @@ private long elapsedSince(MonoTime started)
     return (MonoTime.currTime - started).total!"msecs";
 }
 
+private void waitOnlyContext(bool delegate() cancelled = null)
+{
+    ComputerUseContext context;
+    context.present = true;
+    context.desktop = DesktopRoute(true, true, false, false, "Isolated wait-only cancellation test");
+    context.cancelled = cancelled;
+    installComputerUseContext(context);
+}
+
 int main()
 {
+    waitOnlyContext();
     clearComputerUseAbort();
     setComputerUseSetting(true);
     scope (exit) setComputerUseSetting(false);
@@ -43,8 +55,9 @@ int main()
     ComputerUseResult running;
     Throwable workerError;
     auto worker = new Thread(delegate void() {
+        waitOnlyContext();
         try running = experimentalComputerUseExecute(
-            `{"action":"loop","name":"tick","seconds":5,"interval_ms":150,"screenshot":false}`,
+            `{"window":"Fixture","action":"loop","name":"tick","seconds":5,"interval_ms":150,"screenshot":false}`,
             workspace);
         catch (Throwable error) workerError = error;
     });
@@ -71,8 +84,9 @@ int main()
     setComputerUseSetting(true);
     ComputerUseResult batch;
     worker = new Thread(delegate void() {
+        waitOnlyContext();
         try batch = experimentalComputerUseExecute(
-            `{"steps":[{"action":"wait","duration_ms":3000},{"action":"wait","duration_ms":3000}],"screenshot":false}`,
+            `{"window":"Fixture","steps":[{"action":"wait","duration_ms":3000},{"action":"wait","duration_ms":3000}],"screenshot":false}`,
             workspace);
         catch (Throwable error) workerError = error;
     });
@@ -93,21 +107,38 @@ int main()
 
     // 3. A call emitted after the toggle off never reaches the desktop.
     auto afterOff = experimentalComputerUseExecute(
-        `{"action":"wait","duration_ms":10,"screenshot":false}`, workspace);
+        `{"window":"Fixture","action":"wait","duration_ms":10,"screenshot":false}`, workspace);
     assert(afterOff.failed, "computer use still drove the desktop while switched off");
-    assert(afterOff.output.indexOf("turned off in Settings") >= 0,
+    assert(afterOff.output.indexOf("disabled in Settings") >= 0,
         "the refusal did not name the Settings switch: " ~ afterOff.output);
-    assert(afterOff.output.indexOf("Nothing was sent") >= 0,
+    assert(afterOff.output.indexOf("No desktop action was performed") >= 0,
         "the refusal did not state that nothing was sent: " ~ afterOff.output);
 
     // 4. Turning the switch back on is enough; the stop is not a sticky latch.
     setComputerUseSetting(true);
     auto afterOn = experimentalComputerUseExecute(
-        `{"action":"wait","duration_ms":10,"screenshot":false}`, workspace);
+        `{"window":"Fixture","action":"wait","duration_ms":10,"screenshot":false}`, workspace);
     assert(!afterOn.failed,
         "re-enabling computer use did not restore it: " ~ afterOn.output);
 
+    // Cancellation from a new request/Stop reaches a running desktop worker;
+    // it must not wait for its entire duration or require a Continue message.
+    shared bool cancelled;
+    ComputerUseResult interrupted;
+    worker = new Thread(delegate void() {
+        waitOnlyContext(() => atomicLoad(cancelled));
+        try interrupted = experimentalComputerUseExecute(
+            `{"window":"Fixture","action":"wait","duration_ms":3000,"screenshot":false}`, workspace);
+        catch (Throwable error) workerError = error;
+    });
+    const cancelStarted = MonoTime.currTime;
+    worker.start(); Thread.sleep(msecs(250)); atomicStore(cancelled, true); worker.join();
+    assert(workerError is null);
+    assert(interrupted.failed && interrupted.output.indexOf("tool cancellation") >= 0,
+        "worker ignored scoped cancellation: " ~ interrupted.output);
+    assert(elapsedSince(cancelStarted) < 1500, "cancelled wait continued its full duration");
+
     writeln("PASS: switching computer use off stops a running loop and batch at " ~
-        "their next step, refuses later calls, and clears without a new message");
+        "their next step, refuses later calls, clears without a new message, and honors scoped cancellation");
     return 0;
 }

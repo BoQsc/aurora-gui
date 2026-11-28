@@ -4,7 +4,7 @@ import std.array : appender;
 // experimental: websearch - delete with source/auroraopencode/websearch.d
 import auroraopencode.websearch : experimentalWebSearchEnabled;
 // experimental: computer use - delete with source/auroraopencode/computeruse.d
-import auroraopencode.computeruse : experimentalComputerUseEnabled;
+import auroraopencode.computeruse : experimentalComputerUseEnabled, experimentalScreenCaptureEnabled;
 import auroraopencode.projectinstructions : projectInstructionsSection;
 
 /// Everything a module may need when rendering its own section. Values are
@@ -264,12 +264,16 @@ private string toolPolicySection(in SystemPromptContext ctx)
     text ~= "A directory listing does not show the visible desktop, open windows, icon positions or wallpaper. " ~
         "Use visual evidence for claims about what is currently on screen; distinguish it from filesystem contents.\n";
     if (experimentalComputerUseEnabled()) text ~= "Use computer tools when pixels, native interaction or a GUI-only workflow are required. " ~
-        "Screenshots suggest the target window by default; choose that window, another one, or the full screen according to what the task needs. " ~
+        "Prefer files, APIs, CLI and headless checks. The host gates desktop access by the current task and actual capability evidence. " ~
+        "Target the relevant window; background virtual input is the default. Native input requires a task requirement or capability failure. " ~
         "Ground actions in current screenshots, verify the application's response, and batch actions whose controls are established. " ~
         "Change the approach after repeated ineffective input. Chat text is not evidence that another application's UI changed.\n";
+    else if (experimentalScreenCaptureEnabled()) text ~= "Desktop input is disabled in Settings. " ~
+        "The read-only screen tool can observe pixels when the task needs them, without moving the pointer or changing focus. " ~
+        "This does not authorize clicking, typing or desktop-control scripts. Prefer programmatic evidence for code and research.\n";
     else text ~= "Computer use is disabled in Settings. Do not create or run custom Python scripts, " ~
         "automation helpers or other programs that control the computer or drive its desktop unless the user " ~
-        "enables \"Experimental computer use\"; keep work to files, programs and tests. " ~
+        "enables desktop input in Settings; keep work to files, programs and tests. " ~
         "For a visible-desktop observation, state that you cannot observe it and finish the answer with that limitation. " ~
         "Do not substitute unrequested folder listings or ask for permission to continue that answer. " ~
         "If a requested interaction requires the desktop, explain the required setting instead of building a workaround.\n";

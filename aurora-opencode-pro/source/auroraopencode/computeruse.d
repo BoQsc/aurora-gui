@@ -84,6 +84,14 @@ public bool experimentalComputerUseEnabled()
 /// Set by the host app from the persisted Settings checkbox. `__gshared` is
 /// required: the app writes it on the UI thread while tool workers read it.
 public __gshared bool computerUseEnabledBySetting = false;
+private __gshared bool screenCaptureEnabledBySetting;
+
+/// Independent opt-in: reading pixels never grants desktop input. Legacy
+/// computer-use opt-in continues to include capture.
+public bool experimentalScreenCaptureEnabled()
+{ return screenCaptureEnabledBySetting || experimentalComputerUseEnabled(); }
+public void setScreenCaptureSetting(bool value)
+{ screenCaptureEnabledBySetting = value; }
 
 /// Apply the Settings choice. Called on load and whenever the checkbox changes,
 /// so the next toolset/prompt build reflects the new value.
@@ -183,6 +191,7 @@ public void clearComputerUseAbort()
 /// message to recover: turning the switch back on is enough.
 private string computerUseStopReason()
 {
+    if (computerUseCancelled()) return "tool cancellation";
     if (computerUseAbortActive())
         return "the kill switch (" ~ computerUseKillSwitchChord ~ ")";
     if (!experimentalComputerUseEnabled())
@@ -242,8 +251,41 @@ public struct ComputerUseContext
     string route, baseUrl, apiKey, model;
     bool explanationOnly;
     uint generation;
+    import auroraopencode.desktopaccess : DesktopRoute;
+    DesktopRoute desktop;
+    bool delegate() cancelled;
 }
 private ComputerUseContext _threadComputerContext;
+private string _desktopInputWindow;
+private bool _releasingHeldInputs;
+private bool computerUseCancelled()
+{ return _threadComputerContext.cancelled !is null && _threadComputerContext.cancelled(); }
+import auroraopencode.desktopaccess : desktopCallError, desktopPolicyRefusalPrefix, desktopNativeInputAllowed, desktopPolicyRefused;
+
+/// Read-only arguments are whitelisted before entering any desktop machinery.
+public ComputerUseResult screenCaptureExecute(string args, string workspace)
+{
+    JSONValue value;
+    try value = parseJSON(args);
+    catch (Exception) return failedResult("Error: screen requires a JSON object.");
+    if (value.type != JSONType.object) return failedResult("Error: screen requires an object.");
+    foreach (key, item; value.object)
+        if (!["window", "title", "app", "full_screen", "list_windows", "region"].canFind(key))
+            return failedResult(desktopPolicyRefusalPrefix ~ "screen is read-only; unsupported field: " ~ key);
+    value["action"] = "screen";
+    return experimentalComputerUseExecute(value.toString(), workspace);
+}
+
+public OpenCodeToolDef[] screenCaptureTools()
+{
+    if (!experimentalScreenCaptureEnabled()) return null;
+    return [OpenCodeToolDef("screen",
+        "Read-only live screen observation when the task requires pixels. Prefer files, APIs, CLI and headless checks. " ~
+        "Capture the relevant window/title or app without moving the pointer, typing, activating windows or changing focus. " ~
+        "Default: one current window. full_screen or an unfiltered list_windows requires a whole-desktop request. " ~
+        "A disabled setting is not a capture failure. Images are evidence of appearance, not proof that an edit or test passed.",
+        `{"type":"object","additionalProperties":false,"properties":{"window":{"type":"string"},"title":{"type":"string"},"app":{"type":"string"},"full_screen":{"type":"boolean"},"list_windows":{"type":"boolean"},"region":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"w":{"type":"integer"},"h":{"type":"integer"}},"required":["x","y","w","h"]}}}`)];
+}
 
 public ComputerUseContext installComputerUseContext(ComputerUseContext context)
 {
@@ -403,10 +445,10 @@ public OpenCodeToolDef[] experimentalComputerUseTools()
             computerUseKillSwitchChord ~ ". Keep reasoning minimal; only stop " ~
             "to plan when genuinely stuck (an unexpected dialog, a choice that " ~
             "needs judgement). A posted virtual action only confirms queue delivery, " ~
-            "not an application response. Set `input_mode` to `native` for games or " ~
+            "not an application response. Background virtual input is the default. Use `input_mode:native` only with a task requirement or current capability failure, for games or " ~
             "shell controls that ignore virtual input. Verify progress in the latest " ~
             "screenshot; never treat an attempted action as proof of success. Windows only.",
-            `{"type":"object","properties":{"input_mode":{"type":"string","enum":["native","virtual"],"description":"Input mode for this call and its batch/nested actions. Native sends real OS input and is needed by games/shell controls that ignore posted messages. Virtual queues window messages with a ghost cursor; application response must be verified. Omit to use Settings. The streaming loop (action: \"subagent\") defaults to native; all its nested calls inherit the loop mode."},"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"],"description":"Action to perform; omit when using steps"},"x":{"type":"integer","description":"Screenshot x (click/double_click/right_click/mouse_move/drag/scroll)"},"y":{"type":"integer","description":"Screenshot y (click/double_click/right_click/mouse_move/drag/scroll)"},"x2":{"type":"integer","description":"Drag end x (screenshot pixels)"},"y2":{"type":"integer","description":"Drag end y (screenshot pixels)"},"text":{"type":"string","description":"Text to type (type); a newline presses Enter"},"name":{"type":"string","description":"Key for key/key_down/key_up (e.g. \"enter\", \"shift\", \"t\", \"ctrl+s\"; key_down key_up hold it until the matching key_up) OR the macro name for macro"},"amount":{"type":"integer","description":"Scroll wheel delta; negative scrolls down (default -120)"},"duration_ms":{"type":"integer","description":"wait: full dwell 1..10000 ms (default 1000); drag: movement duration (default 400)"},"button":{"type":"string","enum":["left","right","middle"],"description":"click/double_click/drag: mouse button (default left); right_click always uses right"},"title":{"type":"string","description":"focus: window title substring to bring to the front, e.g. \"Notepad\"; screen: same as window"},"window":{"type":"string","description":"Window title substring: input (type/key/click/drag) is focused there; screen captures that window, or filters the list_windows list by title; subagent binds the loop to it"},"app":{"type":"string","description":"screen: case-insensitive process/app name filter, e.g. notepad or chrome. With list_windows it filters the list; without it, the capture targets that app's topmost window"},"full_screen":{"type":"boolean","description":"screen: capture the whole desktop instead of one window. Window capture is only the default suggestion; choose the full screen whenever the task needs multiple windows or the desktop as a whole"},"list_windows":{"type":"boolean","description":"screen: return every visible window (title, app, size, minimized state) so you can choose one with window, without capturing an image; combine with app or window to filter"},"repeat":{"type":"integer","description":"macro: how many times to run the sequence (default 1, max 64)"},"delay_ms":{"type":"integer","description":"macro: pause between repeats, in ms"},"seconds":{"type":"integer","description":"loop/subagent: time budget in seconds (loop default 10; subagent default 60)"},"task":{"type":"string","description":"subagent: the goal for the nested computer-use loop"},"max_steps":{"type":"integer","description":"subagent: how many model steps the nested loop may take (default 4, max 16)"},"frame":{"type":"string","enum":["full","half","quarter","tiny","diff"],"description":"subagent: per-step view - full/half/quarter (downscaled) or diff (only changed tiles at native scale with origins, fastest + most accurate coordinates; default half)"},"model":{"type":"string","description":"subagent: explicit model override; omission uses the selected application model"},"reasoning":{"type":"string","enum":["none","default"],"description":"subagent: hidden thinking - none (fast, default) or default (slower, better spatial judgement)"},"region":{"type":"object","description":"screen: crop {x,y,w,h} in desktop pixels for a zoomed detail view of one area; add the reported frame offset to a point read in the crop","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"w":{"type":"integer"},"h":{"type":"integer"}}},"timeout_ms":{"type":"integer","description":"wait_for_change: how long to wait for the screen to change (default 5000)"},"interval_ms":{"type":"integer","description":"wait_for_change: how often to re-check, in ms (default 250)"},"screenshot":{"type":"boolean","description":"Return a fresh screenshot after the action(s) as an image"},"steps":{"type":"array","maxItems":32,"description":"Actions run in order in this one call, followed by a single screenshot","items":{"type":"object","properties":{"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"]},"x":{"type":"integer"},"y":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"text":{"type":"string"},"name":{"type":"string"},"amount":{"type":"integer"},"duration_ms":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"description":"Mouse button for click/double_click/drag (default left); right_click uses right"},"title":{"type":"string"},"window":{"type":"string"},"repeat":{"type":"integer"},"delay_ms":{"type":"integer"},"seconds":{"type":"integer"},"task":{"type":"string"},"max_steps":{"type":"integer"},"frame":{"type":"string"},"model":{"type":"string"},"region":{"type":"object"},"timeout_ms":{"type":"integer"},"interval_ms":{"type":"integer"}},"required":["action"]}}},"required":[]}`
+            `{"type":"object","properties":{"input_mode":{"type":"string","enum":["native","virtual"],"description":"Input mode for this call and its batch/nested actions. Native sends real OS input and is needed by games/shell controls that ignore posted messages. Virtual queues window messages with a ghost cursor; application response must be verified. Omit for virtual background input. Native input is allowed only when the current task or actual capability evidence requires it. Nested calls inherit the mode."},"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"],"description":"Action to perform; omit when using steps"},"x":{"type":"integer","description":"Screenshot x (click/double_click/right_click/mouse_move/drag/scroll)"},"y":{"type":"integer","description":"Screenshot y (click/double_click/right_click/mouse_move/drag/scroll)"},"x2":{"type":"integer","description":"Drag end x (screenshot pixels)"},"y2":{"type":"integer","description":"Drag end y (screenshot pixels)"},"text":{"type":"string","description":"Text to type (type); a newline presses Enter"},"name":{"type":"string","description":"Key for key/key_down/key_up (e.g. \"enter\", \"shift\", \"t\", \"ctrl+s\"; key_down key_up hold it until the matching key_up) OR the macro name for macro"},"amount":{"type":"integer","description":"Scroll wheel delta; negative scrolls down (default -120)"},"duration_ms":{"type":"integer","description":"wait: full dwell 1..10000 ms (default 1000); drag: movement duration (default 400)"},"button":{"type":"string","enum":["left","right","middle"],"description":"click/double_click/drag: mouse button (default left); right_click always uses right"},"title":{"type":"string","description":"focus: window title substring to bring to the front, e.g. \"Notepad\"; screen: same as window"},"window":{"type":"string","description":"Window title substring: input (type/key/click/drag) is focused there; screen captures that window, or filters the list_windows list by title; subagent binds the loop to it"},"app":{"type":"string","description":"screen: case-insensitive process/app name filter, e.g. notepad or chrome. With list_windows it filters the list; without it, the capture targets that app's topmost window"},"full_screen":{"type":"boolean","description":"screen: capture the whole desktop instead of one window. Window capture is only the default suggestion; choose the full screen whenever the task needs multiple windows or the desktop as a whole"},"list_windows":{"type":"boolean","description":"screen: return every visible window (title, app, size, minimized state) so you can choose one with window, without capturing an image; combine with app or window to filter"},"repeat":{"type":"integer","description":"macro: how many times to run the sequence (default 1, max 64)"},"delay_ms":{"type":"integer","description":"macro: pause between repeats, in ms"},"seconds":{"type":"integer","description":"loop/subagent: time budget in seconds (loop default 10; subagent default 60)"},"task":{"type":"string","description":"subagent: the goal for the nested computer-use loop"},"max_steps":{"type":"integer","description":"subagent: how many model steps the nested loop may take (default 4, max 16)"},"frame":{"type":"string","enum":["full","half","quarter","tiny","diff"],"description":"subagent: per-step view - full/half/quarter (downscaled) or diff (only changed tiles at native scale with origins, fastest + most accurate coordinates; default half)"},"model":{"type":"string","description":"subagent: explicit model override; omission uses the selected application model"},"reasoning":{"type":"string","enum":["none","default"],"description":"subagent: hidden thinking - none (fast, default) or default (slower, better spatial judgement)"},"region":{"type":"object","description":"screen: crop {x,y,w,h} in desktop pixels for a zoomed detail view of one area; add the reported frame offset to a point read in the crop","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"w":{"type":"integer"},"h":{"type":"integer"}}},"timeout_ms":{"type":"integer","description":"wait_for_change: how long to wait for the screen to change (default 5000)"},"interval_ms":{"type":"integer","description":"wait_for_change: how often to re-check, in ms (default 250)"},"screenshot":{"type":"boolean","description":"Return a fresh screenshot after the action(s) as an image"},"steps":{"type":"array","maxItems":32,"description":"Actions run in order in this one call, followed by a single screenshot","items":{"type":"object","properties":{"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"]},"x":{"type":"integer"},"y":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"text":{"type":"string"},"name":{"type":"string"},"amount":{"type":"integer"},"duration_ms":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"description":"Mouse button for click/double_click/drag (default left); right_click uses right"},"title":{"type":"string"},"window":{"type":"string"},"repeat":{"type":"integer"},"delay_ms":{"type":"integer"},"seconds":{"type":"integer"},"task":{"type":"string"},"max_steps":{"type":"integer"},"frame":{"type":"string"},"model":{"type":"string"},"region":{"type":"object"},"timeout_ms":{"type":"integer"},"interval_ms":{"type":"integer"}},"required":["action"]}}},"required":[]}`
         ),
     ];
 }
@@ -496,6 +538,16 @@ public ComputerUseResult experimentalComputerUseExecute(string args,
         if (computerUseObservedGeneration != effectiveComputerGeneration() ||
             computerUseProgressSession != computerUseRoutingSession())
         {
+            if (computerUseProgressSession != computerUseRoutingSession())
+            {
+                // Desktop state belongs to the observing chat. Another chat
+                // cannot inherit its committed target or screenshot geometry.
+                computerUseFocusTarget = computerUseNestedTarget = virtualTargetHwnd = null;
+                computerUseTargetSource = null;
+                computerUseFrameOriginX = computerUseFrameOriginY = 0;
+                computerUseFrameWidth = computerUseFrameHeight = 0;
+                computerUseHasLastFrame = false;
+            }
             desktopClickProgress.reset();
             desktopDragProgress.reset();
             computerUseObservedGeneration = effectiveComputerGeneration();
@@ -512,16 +564,10 @@ private ComputerUseResult experimentalComputerUseExecuteLocked(string args,
     // every computer call until a new user message clears the latch
     // (clearComputerUseAbort). The in-flight call is aborted between its steps;
     // this guard stops the calls that a resumed chat would otherwise issue.
+    if (computerUseCancelled()) return failedResult("Stopped by tool cancellation. No desktop action was performed.");
     if (computerUseAbortActive())
         return failedResult("Error: computer use was stopped by the kill switch (" ~
             computerUseKillSwitchChord ~ "). Send a new message to re-enable it.");
-
-    // The switch gates every call, not only the tool list: a turn that already
-    // holds the `computer` tool can still emit calls after the human turned it
-    // off, and those must never reach the desktop.
-    if (!experimentalComputerUseEnabled())
-        return failedResult("Error: computer use is turned off in Settings " ~
-            "(\"Experimental computer use\"). Nothing was sent to the desktop.");
 
     JSONValue value;
     try value = parseJSON(args);
@@ -544,8 +590,28 @@ private ComputerUseResult experimentalComputerUseExecuteLocked(string args,
             "key, key_down, key_up, type, scroll, wait, wait_for_change) or a " ~
             "`steps` batch.");
 
+    // Recheck settings and the immutable owner policy at execution time, even
+    // for hidden/stale tool calls. Pure capture never enters input cleanup.
+    const captureOnly = action == "screen" && steps.length == 0;
+    if (captureOnly ? !experimentalScreenCaptureEnabled() : !experimentalComputerUseEnabled())
+        return failedResult("Error: " ~ (captureOnly ? "Screen capture" : "Desktop input") ~
+            " is disabled in Settings. No desktop action was performed.");
+    const routeError = desktopCallError(_threadComputerContext.desktop, value, _desktopInputWindow);
+    if (routeError.length) return failedResult(routeError);
+    const previousTarget = _desktopInputWindow;
+    scope (exit) _desktopInputWindow = previousTarget;
+    auto target = jsonString(value, "window");
+    if (!target.length) target = jsonString(value, "title");
+    if (target.length) _desktopInputWindow = target;
+
     version (Windows)
     {
+        if (captureOnly)
+        {
+            auto capture = runWindowsAction(value, false);
+            if (!capture.failed) capture.output ~= " Route: " ~ _threadComputerContext.desktop.reason;
+            return capture;
+        }
         // Restore the input mode only after releasing any held input.
         // Any key/button still held when the call ends is released here, so a
         // model that forgets `key_up` cannot leave an input stuck down.
@@ -560,7 +626,7 @@ private ComputerUseResult experimentalComputerUseExecuteLocked(string args,
         scope (exit) virtualPointerActive = previousMode;
         virtualPointerActive = inputMode == "native" ? false :
             inputMode == "virtual" ? true : computerUseMutexDepth > 1
-                ? previousMode : action == "subagent" ? false : computerUseVirtualPointerBySetting;
+                ? previousMode : true; // background by default, independently of legacy settings
         computerUseInputError = "";
         scope (exit) releaseHeldInputs();
         ComputerUseResult result;
@@ -575,13 +641,15 @@ private ComputerUseResult experimentalComputerUseExecuteLocked(string args,
                     action != "wait_for_change" && action != "mouse_move" &&
                     action != "subagent"));
         // Failed input is precisely when the next decision needs fresh evidence.
-        if (result.failed && result.images.length == 0 && screenshotFlag != 0 &&
+        if (result.failed && !desktopPolicyRefused("computer", result.output) &&
+            result.images.length == 0 && screenshotFlag != 0 &&
             computerUseStopReason() is null)
         {
             auto shot = screenshotResult("Screen after the failed action");
             result.output ~= " " ~ shot.output;
             result.images = shot.images;
         }
+        if (!result.failed) result.output ~= " Route: " ~ _threadComputerContext.desktop.reason;
         result.output = withElapsed(result.output, started);
         return result;
     }
@@ -1667,7 +1735,8 @@ version (Windows)
     /// clamping as the real `moveCursor`), never touching the system pointer.
     private void virtualMoveTo(int x, int y)
     {
-        if (overlayThread is null) startVirtualOverlay();
+        if (computerUseCancelled()) return;
+        if (computerUseVirtualPointerBySetting && overlayThread is null) startVirtualOverlay();
         const point = screenPointFor(x, y);
         virtualX = point[0];
         virtualY = point[1];
@@ -1709,6 +1778,8 @@ version (Windows)
     /// Posting acknowledges queue delivery only; applications may ignore it.
     private bool virtualPostMouse(uint msg, ushort buttonFlags, void* receiver = null)
     {
+        if (computerUseCancelled() && msg != WM_LBUTTONUP && msg != WM_RBUTTONUP && msg != WM_MBUTTONUP)
+            return false;
         auto hwnd = receiver is null ? virtualTargetWindow() : receiver;
         if (!targetUsable(hwnd))
         {
@@ -1809,6 +1880,7 @@ version (Windows)
 
     private bool virtualWheel(int amount)
     {
+        if (computerUseCancelled()) return false;
         auto hwnd = virtualTargetWindow();
         if (hwnd is null) return false;
         const lp = cast(LPARAM)
@@ -1817,49 +1889,55 @@ version (Windows)
         return PostMessageW(hwnd, WM_MOUSEWHEEL, wp, lp) != 0;
     }
 
-    private void virtualChar(ushort unit)
+    private bool virtualChar(ushort unit)
     {
+        if (computerUseCancelled()) return false;
         auto hwnd = virtualTargetWindow();
-        if (hwnd is null) return;
-        PostMessageW(hwnd, WM_CHAR, cast(WPARAM) unit, 1);
+        const accepted = hwnd !is null && PostMessageW(hwnd, WM_CHAR, cast(WPARAM) unit, 1) != 0;
+        if (!accepted) computerUseInputError = "Error: background text was not completely queued. No native fallback was attempted.";
+        return accepted;
     }
 
-    private void virtualKeyEvent(int vk, bool up)
+    private bool virtualKeyEvent(int vk, bool up)
     {
+        if (!up && computerUseCancelled()) return false;
         auto hwnd = virtualTargetWindow();
-        if (hwnd is null) return;
         const lp = up ? cast(LPARAM) 0xC0000001 : cast(LPARAM) 1;
-        PostMessageW(hwnd, up ? WM_KEYUP : WM_KEYDOWN,
-            cast(WPARAM) (vk & 0xFF), lp);
+        const accepted = hwnd !is null && PostMessageW(hwnd, up ? WM_KEYUP : WM_KEYDOWN,
+            cast(WPARAM) (vk & 0xFF), lp) != 0;
+        if (!accepted) computerUseInputError = "Error: background key events were not completely queued. No native fallback was attempted.";
+        return accepted;
     }
 
-    private void virtualTypeText(string text)
+    private bool virtualTypeText(string text)
     {
         foreach (dchar c; text)
         {
             if (c == '\n')
             {
-                virtualKeyEvent(0x0D, false);
-                virtualKeyEvent(0x0D, true);
+                if (!virtualKeyEvent(0x0D, false) || !virtualKeyEvent(0x0D, true)) return false;
                 continue;
             }
             if (c == '\r') continue;
             if (c == '\t')
             {
-                virtualKeyEvent(0x09, false);
-                virtualKeyEvent(0x09, true);
+                if (!virtualKeyEvent(0x09, false) || !virtualKeyEvent(0x09, true)) return false;
                 continue;
             }
-            foreach (unit; utf16Units(c)) virtualChar(unit);
+            foreach (unit; utf16Units(c)) if (!virtualChar(unit)) return false;
         }
+        return true;
     }
 
-    private void virtualChord(ushort[] modifiers, ushort vk)
+    private bool virtualChord(ushort[] modifiers, ushort vk)
     {
-        foreach (modifier; modifiers) virtualKeyEvent(modifier, false);
-        virtualKeyEvent(vk, false);
-        virtualKeyEvent(vk, true);
-        foreach_reverse (modifier; modifiers) virtualKeyEvent(modifier, true);
+        bool accepted = true;
+        foreach (modifier; modifiers) if (!virtualKeyEvent(modifier, false)) accepted = false;
+        if (accepted && !virtualKeyEvent(vk, false)) accepted = false;
+        // Always release successfully queued modifiers, including on failure.
+        if (!virtualKeyEvent(vk, true)) accepted = false;
+        foreach_reverse (modifier; modifiers) if (!virtualKeyEvent(modifier, true)) accepted = false;
+        return accepted;
     }
 
     /// One downscaled, top-down RGB frame plus its pixel dimensions. `ok` is
@@ -2463,15 +2541,21 @@ version (Windows)
     {
         FrameView view;
         string problem;
-        resolveFrameWindow("", "", view, problem);
+        if (!resolveFrameWindow(_desktopInputWindow, "", view, problem)) return failedResult(problem);
         return screenshotResult(prefix, view, false);
     }
 
     private ComputerUseResult screenshotResult(string prefix, FrameView view,
         bool fullScreen, int rx = -1, int ry = -1, int rw = 0, int rh = 0)
     {
+        if (!experimentalScreenCaptureEnabled() || computerUseAbortActive() || computerUseCancelled())
+            return failedResult("Error: screen capture was disabled or stopped before capture.");
+        if ((fullScreen || view.window is null) && !_threadComputerContext.desktop.fullDesktop)
+            return failedResult(desktopPolicyRefusalPrefix ~ "No scoped window is available; do not fall back to the whole desktop.");
         auto capture = captureFrameView(view, fullScreen, rx, ry, rw, rh);
         if (!capture.ok) return failedResult(capture.error);
+        if (!experimentalScreenCaptureEnabled() || computerUseAbortActive() || computerUseCancelled())
+            return failedResult("Error: screen capture was disabled or stopped during capture.");
         if (rw > 0 && rh > 0 && capture.width >= 32 && capture.height >= 32)
         {
             desktopClickProgress.reset();
@@ -2543,6 +2627,21 @@ version (Windows)
         return result;
     }
 
+    /// Every SendInput call passes this boundary, including old helpers.
+    private uint sendNativeInput(uint count, INPUT* inputs, int size)
+    {
+        // The kill-switch thread has no conversation context. It must still
+        // release input already held by the agent, even after cancellation.
+        // This exception is private to releaseHeldInputs, never a new gesture.
+        if (!_releasingHeldInputs && (computerUseCancelled() ||
+            !desktopNativeInputAllowed(_threadComputerContext.desktop, virtualPointerActive)))
+        {
+            computerUseInputError = desktopPolicyRefusalPrefix ~ "Native input is not authorized for this route/mode.";
+            return 0;
+        }
+        return SendInput(count, inputs, size);
+    }
+
     private bool sendMouse(DWORD flags, int data = 0)
     {
         INPUT[1] inputs;
@@ -2554,7 +2653,7 @@ version (Windows)
         inputs[0].mi.mouseData = flags == MOUSEEVENTF_WHEEL
             ? cast(DWORD) (cast(ushort) (cast(short) data)) << 16
             : cast(DWORD) data;
-        const accepted = SendInput(1, inputs.ptr, INPUT.sizeof) == 1;
+        const accepted = sendNativeInput(1, inputs.ptr, INPUT.sizeof) == 1;
         if (!accepted) computerUseInputError = "Error: Windows refused native mouse input. The action is unverified.";
         return accepted;
     }
@@ -2666,6 +2765,11 @@ version (Windows)
     private void forceForeground(void* hwnd)
     {
         if (hwnd is null) return;
+        if (computerUseCancelled() || !desktopNativeInputAllowed(_threadComputerContext.desktop, virtualPointerActive))
+        {
+            computerUseInputError = desktopPolicyRefusalPrefix ~ "Foreground activation is not authorized for this route/mode.";
+            return;
+        }
         if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
         if (GetForegroundWindow() is hwnd) return;
         auto fg = GetForegroundWindow();
@@ -2692,11 +2796,12 @@ version (Windows)
     /// then refuse the action instead of typing into an arbitrary window.
     private void* ensureInputTarget(string explicitTitle = "")
     {
-        // Keyboard input is native in both modes. Resolve the same target used
-        // by clicks, honor explicit overrides, and verify activation first.
+        // Background keyboard input must never activate a foreground window.
+        // Resolve the explicit target, then keep its posted-message route.
         string why;
         auto hwnd = resolveInputTarget(explicitTitle, why);
         if (hwnd is null) return null;
+        if (virtualPointerActive) return hwnd;
         if (GetForegroundWindow() !is hwnd)
         {
             forceForeground(hwnd);
@@ -2738,6 +2843,7 @@ version (Windows)
     /// target, so hovering can never silently re-aim later input.
     private bool moveCursor(int x, int y)
     {
+        if (computerUseCancelled()) return false;
         if (virtualPointerActive)
         {
             virtualMoveTo(x, y);
@@ -2760,6 +2866,7 @@ version (Windows)
     /// restored to the same pixel so the reported coordinate stays authoritative.
     private void injectRelativeMove(int x, int y)
     {
+        if (computerUseCancelled() || !desktopNativeInputAllowed(_threadComputerContext.desktop, virtualPointerActive)) return;
         INPUT[2] inputs;
         inputs[0].type = INPUT_MOUSE;
         inputs[0].mi.dx = -4000;
@@ -2769,7 +2876,7 @@ version (Windows)
         inputs[1].mi.dx = x;
         inputs[1].mi.dy = y;
         inputs[1].mi.dwFlags = MOUSEEVENTF_MOVE;
-        SendInput(2, inputs.ptr, INPUT.sizeof);
+        sendNativeInput(2, inputs.ptr, INPUT.sizeof);
         SetCursorPos(x, y);
     }
 
@@ -2828,17 +2935,17 @@ version (Windows)
         inputs[0].ki.wVk = vk;
         inputs[0].ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0) |
             (isExtendedKey(vk) ? KEYEVENTF_EXTENDEDKEY : 0);
-        const accepted = SendInput(1, inputs.ptr, INPUT.sizeof) == 1;
+        const accepted = sendNativeInput(1, inputs.ptr, INPUT.sizeof) == 1;
         if (!accepted) computerUseInputError = "Error: Windows refused native keyboard input.";
         return accepted;
     }
 
-    /// Deliver a lone key press/release. In virtual mode the keys are still
-    /// injected for real (posted messages are ignored by real apps), after
-    /// raising the intended target so they land in it.
+    /// Virtual input stays posted; unsupported applications never silently
+    /// promote a background key to real keyboard input.
     private void sendKeyEvent(ushort vk, bool up)
     {
-        injectKeyEvent(vk, up);
+        if (virtualPointerActive) virtualKeyEvent(vk, up);
+        else injectKeyEvent(vk, up);
     }
 
     /// Release every key and mouse button the agent is holding. Called by the
@@ -2846,6 +2953,9 @@ version (Windows)
     /// ever left stuck down.
     private void releaseHeldInputs()
     {
+        const previous = _releasingHeldInputs;
+        _releasingHeldInputs = true;
+        scope(exit) _releasingHeldInputs = previous;
         foreach (vk; 0 .. 256)
             if (heldKeys[vk])
             {
@@ -3079,6 +3189,7 @@ version (Windows)
     private bool typeText(string text, string explicitWindow = "")
     {
         if (ensureInputTarget(explicitWindow) is null) return false;
+        if (virtualPointerActive) return virtualTypeText(text);
         foreach (dchar c; text)
         {
             // Control characters go through virtual keys: a lone Unicode
@@ -3095,7 +3206,7 @@ version (Windows)
                 inputs[1].type = INPUT_KEYBOARD;
                 inputs[1].ki.wScan = unit;
                 inputs[1].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-                if (SendInput(2, inputs.ptr, INPUT.sizeof) != 2)
+                if (sendNativeInput(2, inputs.ptr, INPUT.sizeof) != 2)
                 {
                     computerUseInputError = "Error: Windows refused keyboard events; text may be partially sent. Inspect the latest screen.";
                     return false;
@@ -3109,6 +3220,7 @@ version (Windows)
     /// `typeText` for embedded newlines/tabs.
     private bool injectChord(ushort[] modifiers, ushort vk)
     {
+        if (virtualPointerActive) return virtualChord(modifiers, vk);
         auto builder = appender!(INPUT[])();
         void put(ushort key, DWORD flags)
         {
@@ -3123,7 +3235,7 @@ version (Windows)
         put(vk, KEYEVENTF_KEYUP);
         foreach_reverse (modifier; modifiers) put(modifier, KEYEVENTF_KEYUP);
         auto inputs = builder.data;
-        const accepted = SendInput(cast(UINT) inputs.length, inputs.ptr, INPUT.sizeof) == inputs.length;
+        const accepted = sendNativeInput(cast(UINT) inputs.length, inputs.ptr, INPUT.sizeof) == inputs.length;
         if (!accepted) computerUseInputError = "Error: Windows did not accept the complete keyboard chord; inspect the latest screen.";
         return accepted;
     }
@@ -3273,6 +3385,13 @@ version (Windows)
 
     private ComputerUseResult runWindowsAction(JSONValue value, bool screenshot)
     {
+        if (computerUseCancelled() || computerUseAbortActive()) return failedResult("Stopped before the desktop action.");
+        // Loaded macros and nested model calls pass this guard too. Supply the
+        // batch target explicitly so primitives never drift to ambient focus.
+        if (!jsonString(value, "window").length && !jsonString(value, "title").length && _desktopInputWindow.length)
+            value["window"] = _desktopInputWindow;
+        const routeError = desktopCallError(_threadComputerContext.desktop, value, _desktopInputWindow);
+        if (routeError.length) return failedResult(routeError);
         const action = strip(toLower(jsonString(value, "action")));
         const x = cast(int) jsonInt(value, "x", 0);
         const y = cast(int) jsonInt(value, "y", 0);
@@ -3341,7 +3460,7 @@ version (Windows)
                 // The default is a suggestion, not a constraint: show every
                 // candidate once here, where the model decides what to look at.
                 if (!fullScreen && !windowTitle.length && !appName.length &&
-                    rw == 0 && rh == 0)
+                    rw == 0 && rh == 0 && _threadComputerContext.desktop.fullDesktop)
                     result.output ~= " " ~ windowListText(view.window);
                 return result;
             }
@@ -3651,7 +3770,7 @@ version (Windows)
     private ComputerUseResult withFinalScreenshot(ComputerUseResult result,
         bool screenshot)
     {
-        if (result.failed && result.images.length > 0) return result;
+        if (result.failed && (result.images.length > 0 || desktopPolicyRefused("computer", result.output))) return result;
         if (!screenshot) return result;
         auto shot = screenshotResult("Screen after the action");
         if (shot.failed)
