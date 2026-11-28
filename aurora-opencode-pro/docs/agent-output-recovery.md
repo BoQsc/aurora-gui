@@ -295,3 +295,11 @@ For goal-duration measurements, `AURORA_MATRIX_WAIT_FOR_GOAL=1` retains the
 existing time target as an explicit overrun flag and keeps observing until
 native completion. It sends no Continue or extra prompt and does not waive loop
 detection, user-input detection or the independent final checks.
+
+# Failure evidence during recovery
+
+Pending checks carry their latest actual failing output in ordinary requests as
+well as completion recovery. Recipe output is decoded before excerpting so
+metadata and long lists of passing tests cannot displace the decisive error.
+Repeated named failures share one diagnostic while retaining every original
+call ID. Exact invocations and current-source passing receipts remain required.

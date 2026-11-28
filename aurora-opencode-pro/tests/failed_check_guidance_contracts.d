@@ -3,6 +3,8 @@ import auroraopencode.core;
 import auroraopencode.executioncontrol;
 import auroraopencode.requestpolicy;
 import std.string : indexOf, split;
+import std.array : replicate;
+import std.json : JSONValue;
 import std.stdio : writeln;
 
 int main()
@@ -25,6 +27,41 @@ int main()
     foreach(message;prepareAgentRequest(s,policy).messages)
         if(message.content.indexOf("# Pending failed checks")>=0 && message.content.indexOf("tests.test_routes.CliTests.test_atomic")>=0)live=true;
     assert(live,"Pending exact check invocations were hidden until an attempted final reply");
+    auto verbose = failed;
+    verbose.content = "test_success ... ok\n".replicate(180) ~
+        "ERROR: test_atomic\nTraceback (most recent call last):\n  File tests/test_routes.py, line 125, in tearDown\n" ~
+        "PermissionError: [WinError 32] database remains open\nFAILED (errors=1)\n";
+    auto diagnosticSession = s; diagnosticSession.messages = [user, verbose];
+    auto diagnosticVisible = false;
+    foreach(message;prepareAgentRequest(diagnosticSession,policy).messages)
+        if(message.content.indexOf("# Pending failed checks")>=0 &&
+            message.content.indexOf("PermissionError: [WinError 32]")>=0 &&
+            message.content.indexOf("tests.test_routes.CliTests.test_atomic")>=0) diagnosticVisible = true;
+    assert(diagnosticVisible,"Normal requests lost the decisive error behind verbose passing output");
+    auto diagnosticRetry = verbose; diagnosticRetry.id = diagnosticRetry.toolCallId = "latest-failure";
+    diagnosticRetry.parentId = verbose.id;
+    JSONValue report, step;
+    step["passed"] = false; step["output"] = "AssertionError: latest failure evidence";
+    report["steps"] = [step];
+    diagnosticRetry.content = report.toString() ~ "\nAssistant check-recovery guidance (not program output): Retry.";
+    diagnosticSession.messages ~= diagnosticRetry; diagnosticSession.activeLeafId = diagnosticRetry.id;
+    const diagnosticState = executionState(diagnosticSession);
+    const diagnostics = pendingCheckPrompt(diagnosticState,8000);
+    assert(diagnostics.indexOf("latest failure evidence")>=0 && diagnostics.indexOf("database remains open")<0,
+        "Coalesced failures retained stale diagnostics instead of the latest actual output");
+    assert(diagnostics.indexOf("named-failure")>=0 && diagnostics.indexOf("latest-failure")>=0,
+        "Diagnostic reduction removed original failure IDs");
+    auto largeInvocation = verbose;
+    JSONValue largeArgs;
+    largeArgs["program"] = "python";
+    largeArgs["args"] = ["-c", "# large original script\n".replicate(300)];
+    largeInvocation.toolArgs = largeArgs.toString();
+    diagnosticSession.messages = [user,largeInvocation]; diagnosticSession.activeLeafId = largeInvocation.id;
+    const largeState = executionState(diagnosticSession);
+    const constrained = pendingCheckPrompt(largeState,1400);
+    assert(constrained.indexOf("named-failure")>=0 && constrained.indexOf("PermissionError: [WinError 32]")>=0 &&
+        constrained.indexOf("never execute a shortened script")>=0 && constrained.indexOf("# large original script")<0,
+        "Constrained recovery hid actual failure evidence or presented a shortened command as executable");
     ChatMessage passing = failed; passing.id = "unrelated"; passing.parentId = failed.id;
     passing.toolCallId = passing.id; passing.failed = false; passing.content = "Passed";
     passing.toolArgs = `{"program":"python","args":["-B","-m","unittest","discover","-v"]}`;

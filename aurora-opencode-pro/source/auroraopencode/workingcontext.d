@@ -147,9 +147,8 @@ ChatRequestMessage[] workingSetTaskContext(const ref ChatSession session,
             (message.toolName!="run"&&message.toolName!="verify"&&message.toolName!="bash"))continue;
         JSONValue failure;failure["message_id"]=message.id;failure["call_id"]=message.toolCallId;
         failure["arguments"]=message.toolArgs;failure["failed"]=true;
-        auto begin=message.content.length>1400 ? message.content.length-1400 : 0;
-        while(begin<message.content.length&&(cast(ubyte)message.content[begin]&0xC0)==0x80)++begin;
-        failure["output_excerpt"]=taskExcerpt(message.content,350)~"\n[Earlier output omitted; exact original is saved.]\n"~message.content[begin..$];
+        import auroraopencode.executioncontrol : failureExcerpt;
+        failure["output_excerpt"]=failureExcerpt(message,1800);
         ChatRequestMessage observed;observed.role="system";
         observed.content="Most recent failed execution (historical observation; current native verification state above decides what is still pending):\n"~failure.toString();
         result~=observed;break;

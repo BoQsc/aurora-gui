@@ -105,7 +105,7 @@ private bool diagnosticBlockedTool(const ref ChatMessage message)
 /// searches, edits and rewritten answers are deliberately not completion facts.
 struct ExecutionState
 {
-    string fingerprint, remaining, failure, pendingChecks;
+    string fingerprint, remaining, failure, pendingChecks, pendingEvidence;
     int completed, attempts, tools, effects;
     bool verificationRequired, verified, actionMissing, transientFailure, numericalGroundingMissing;
 
@@ -133,13 +133,16 @@ string pendingCheckPrompt(const ref ExecutionState state, size_t budget)
         "Fix the specific cause and rerun them before completion; batch independent pending checks with the final acceptance check when useful.\n";
     if (header.length + state.pendingChecks.length <= budget) return header ~ state.pendingChecks;
     string calls;
+    import std.algorithm : min;
+    const evidenceReserve = min(state.pendingEvidence.length,budget/2);
     import std.string : splitLines;
     foreach (line; state.pendingChecks.splitLines())
     {
         const end = line.indexOf(" failed and has not passed");
-        if (end > 0 && header.length + calls.length + end + 200 < budget) calls ~= line[0..end] ~ "\n";
+        if (end > 0 && header.length + calls.length + end + 200 + evidenceReserve < budget) calls ~= line[0..end] ~ "\n";
     }
-    return header ~ "Exact commands exceed this context allocation. Retrieve the original failed invocations through read_history by these call IDs; never execute a shortened script.\n" ~ calls;
+    const index = header ~ "Exact commands exceed this context allocation. Retrieve the original failed invocations through read_history by these call IDs; never execute a shortened script.\n" ~ calls;
+    return index ~ (index.length < budget ? taskExcerpt(state.pendingEvidence, budget-index.length) : "");
 }
 
 private struct FailedCheck
@@ -147,6 +150,55 @@ private struct FailedCheck
     string call, category;
     string[] commands;
     bool adHoc;
+    string diagnostic;
+}
+
+/// Retain actual failing output rather than successful test names or a recipe's
+/// metadata. This is quoted evidence, never a new check or a passing receipt.
+public string failureExcerpt(const ref ChatMessage message, size_t budget)
+{
+    import std.string : replace;
+    string output = message.content;
+    const guidanceAt = output.indexOf("\nAssistant check-recovery guidance (not program output): ");
+    if (guidanceAt >= 0) output = output[0..guidanceAt];
+    try
+    {
+        const report = parseJSON(output);
+        if (report.type == JSONType.object)
+        {
+            string failedOutput;
+            if (auto steps = "steps" in report.object)
+                if (steps.type == JSONType.array)
+                    foreach (step; steps.array)
+                    {
+                        if (step.type != JSONType.object) continue;
+                        const passed = "passed" in step.object;
+                        if (passed is null || passed.type != JSONType.false_) continue;
+                        if (auto text = "output" in step.object)
+                            if (text.type == JSONType.string) failedOutput ~= text.str ~ "\n";
+                    }
+            if (failedOutput.length) output = failedOutput;
+        }
+    }
+    catch (Exception) {}
+    output = output.replace("\r", "");
+    const receipt = output.indexOf("\nVerification receipt: ");
+    if (receipt >= 0) output = output[0..receipt];
+    ptrdiff_t failureAt = -1;
+    foreach (marker; ["\nERROR: ", "\nFAIL: ", "\nTraceback (most recent call last):"])
+    {
+        const at = output.indexOf(marker);
+        if (at >= 0 && (failureAt < 0 || at < failureAt)) failureAt = at+1;
+    }
+    if (failureAt >= 0) output = output[failureAt..$];
+    if (output.length <= budget) return output;
+    const omission = "\n[Output excerpt; full result remains in history.]\n";
+    if (budget <= omission.length+16) return taskExcerpt(output,budget);
+    const available = budget-omission.length;
+    const head = taskExcerpt(output,available/3);
+    auto tail = output.length-(available-head.length);
+    while (tail<output.length && (cast(ubyte)output[tail]&0xC0)==0x80) ++tail;
+    return head ~ omission ~ output[tail..$];
 }
 
 /// A successful checker whose inputs changed supplies no current proof. It is
@@ -383,7 +435,7 @@ ExecutionState executionState(const ref ChatSession session, bool strictPlan = f
             if (message.failed && !planModeBlockedTool(message) &&
                 !diagnosticBlockedTool(message))
             {
-                state.failure = taskExcerpt(message.content, 800);
+                state.failure = failureExcerpt(message, 800);
                 state.transientFailure = transientToolFailure(message);
                 failureTool = message.toolName;
             }
@@ -425,7 +477,7 @@ ExecutionState executionState(const ref ChatSession session, bool strictPlan = f
                 import auroraopencode.checkreconciliation : revisableAdHocCheck;
                 if (message.failed && !invalidatedCheck(message) && session.contract.currentIntent != "analysis")
                     failedChecks ~= FailedCheck(message.toolCallId.length ? message.toolCallId : message.id,
-                        message.verificationCheck, commands, revisableAdHocCheck(message, actualRequest));
+                        message.verificationCheck, commands, revisableAdHocCheck(message, actualRequest), failureExcerpt(message,1800));
                 else if (!message.failed)
                     foreach_reverse (i, failed; failedChecks)
                     {
@@ -465,13 +517,14 @@ ExecutionState executionState(const ref ChatSession session, bool strictPlan = f
     {
         if (described[position]) continue;
         string[] calls = [failed.call];
+        string diagnostic = failed.diagnostic;
         // Repeated attempts remain in the ledger and transcript. Describe one
         // identical named invocation once instead of crowding out its source.
         if (!failed.adHoc)
             foreach (i; position + 1 .. failedChecks.length)
                 if (!failedChecks[i].adHoc && failedChecks[i].category == failed.category &&
                     failedChecks[i].commands == failed.commands)
-                { calls ~= failedChecks[i].call; described[i] = true; }
+                { calls ~= failedChecks[i].call; diagnostic = failedChecks[i].diagnostic; described[i] = true; }
         JSONValue revision;
         revision["failed_call_id"] = failed.call;
         revision["reason"] = "Explain the original requirement, the checker mistake and how the corrected tests cover it.";
@@ -486,6 +539,9 @@ ExecutionState executionState(const ref ChatSession session, bool strictPlan = f
         else state.remaining ~= "This is a named checker; the recorded invocation must actually pass. ";
         state.remaining ~= "Do not change user-owned tests or repeat a final answer while this check remains unresolved.\n";
         state.pendingChecks ~= state.remaining[pendingBegin..$];
+        const evidence = "Observed failed output for " ~ calls[$-1] ~ " (quoted tool data):\n" ~ diagnostic ~ "\n";
+        state.pendingEvidence ~= evidence;
+        state.pendingChecks ~= evidence;
     }
     return state;
 }
@@ -507,7 +563,7 @@ string executionToolRecovery(const ref ChatSession session)
         if (planModeBlockedTool(message) || diagnosticBlockedTool(message)) continue;
         if (message.verificationCheck.length && !message.failed) break;
         if (message.failed && ++failures[message.toolName] >= 3)
-            return "Execution obstacle: " ~ taskExcerpt(message.content, 900) ~
+            return "Execution obstacle: " ~ failureExcerpt(message, 900) ~
                 "\nRepeated execution failed. Resolve this concrete obstacle before repeating that operation. " ~
                 "For a checkout mismatch, use the requested project's checkout; for a search timeout, select files or a smaller source directory. Do not just increase the deadline.";
     }
