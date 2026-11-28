@@ -262,6 +262,11 @@ public string goalPromptBlock(const ref ChatSession session)
                 "are evidence of earlier work, not the whole goal. Do the work the request asks for before " ~
                 "calling goal_complete. " ~
                 "Never call goal_complete to record a failure, a blocker or a failed audit. " ~
+                "Use the user's declared acceptance check as the first integration check once its required artifacts exist. " ~
+                "Add focused tests for uncovered requirements, using the documented interface and independently derived expectations. " ~
+                "Run a custom acceptance command through verify with its real inputs, or run with check and inputs, on its first invocation. " ~
+                "Keep current accepted receipts: a successful check needs no second execution inside another verification wrapper. " ~
+                "After acceptance passes, inspect only a concrete uncovered requirement or contradiction, reconcile the plan, and complete. " ~
                 "Don't add hypothetical future work or repeat passing checks for completion bookkeeping.\n");
             break;
         case "paused":

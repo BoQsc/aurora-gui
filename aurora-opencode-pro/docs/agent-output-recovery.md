@@ -336,3 +336,10 @@ Availability discovery follows an actual launch failure or a required
 version/location question. All tools remain available, and source grounding,
 behavioral execution, tracked-input signatures and acceptance checks retain
 their existing requirements.
+
+The same campaign also exposed a long goal that ran successful tests and its
+acceptance command, inspected already checked artifacts, then ran both checks
+again inside a receipt wrapper. Goal guidance now starts integration with the
+declared acceptance check, records custom checks on their first invocation,
+and uses current accepted receipts to finish. Additional tests still cover
+uncovered requirements; failed checks and stale inputs remain unresolved.
