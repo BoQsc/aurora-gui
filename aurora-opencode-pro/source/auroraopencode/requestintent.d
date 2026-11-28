@@ -453,7 +453,8 @@ RequestIntent requestIntent(string text)
                 "extract", "convert", "configure", "connect", "download", "open", "copy"].canFind(word))
             return RequestIntent.implementation;
         if (["plan", "analyze", "analyse", "review", "inspect", "check", "compare", "evaluate", "diagnose",
-                "investigate", "research", "audit", "find", "look", "examine"].canFind(word)) analysis = true;
+                "investigate", "research", "audit", "find", "look", "examine",
+                "list", "enumerate", "read", "search", "show"].canFind(word)) analysis = true;
     }
     if (continuation) return RequestIntent.continuation;
     if (continuesWork(text)) return RequestIntent.continuation;

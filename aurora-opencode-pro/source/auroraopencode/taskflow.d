@@ -73,9 +73,42 @@ size_t[] taskActionPath(const ref ChatSession session)
     return path[begin .. $];
 }
 
+/// Older classifiers treated unknown read-only imperatives as implementation.
+/// Repair only an unamended observation anchored to its original user request;
+/// never reinterpret later approvals, actions, verification or recorded work.
+private bool restoreObservationIntent(ref ChatSession session)
+{
+    if (session.contract.intent != "implementation" ||
+        session.verificationStatus == "required" || session.verificationStatus == "failed" ||
+        session.taskSteps.length || session.nestedPlans.length || session.contract.workItems.length ||
+        requestIntent(session.contract.requestedOutcome) != RequestIntent.analysis) return false;
+    bool anchored;
+    auto latest = RequestIntent.analysis;
+    foreach (index; activeMessagePath(session))
+    {
+        const ref message = session.messages[index];
+        if (message.id == session.contract.startMessageId && taskInstruction(session, message))
+        {
+            if (message.content.strip() != session.contract.requestedOutcome.strip()) return false;
+            anchored = true;
+        }
+        if (!anchored || !taskInstruction(session, message)) continue;
+        const parsed = requestIntent(message.content);
+        if (actionApprovalRequest(message.content) ||
+            (parsed != RequestIntent.analysis && parsed != RequestIntent.clarification &&
+             parsed != RequestIntent.conversation)) return false;
+        latest = parsed;
+    }
+    if (!anchored) return false;
+    session.contract.intent = "analysis";
+    session.contract.currentIntent = requestIntentName(latest);
+    return true;
+}
+
 bool initializeLegacyTask(ref ChatSession session)
 {
-    if (session.contract.id.length || !session.objective.length || !session.messages.length) return false;
+    if (session.contract.id.length) return restoreObservationIntent(session);
+    if (!session.objective.length || !session.messages.length) return false;
     const path = activeMessagePath(session);
     size_t boundary = path.length;
     bool snapshot;

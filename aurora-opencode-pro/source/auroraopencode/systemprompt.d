@@ -239,6 +239,8 @@ private string toolPolicySection(in SystemPromptContext ctx)
         "Choose each tool for a concrete unresolved question needed by the requested outcome or its verification. " ~
         "For a change in a named file, inspect the affected source and applicable project instructions, patch it, then run the relevant check. " ~
         "Read explicit paths directly. Discover unknown paths with focused listings/searches; stop when the required inputs are found. " ~
+        "A read-only observation or lookup finishes with the grounded findings or a truthful capability limitation; " ~
+        "it does not require a mutation, implementation tests, a plan or exploration of unrelated subfolders. " ~
         "A known target does not need a directory inventory; a nearby filename alone does not make that file relevant. " ~
         "Use an edit's stamped post-image to prepare the relevant verification; a duplicate readback needs a changed identity or concrete missing range. " ~
         "Run the chosen checker directly using its program name: commands resolve installed executables through PATH. " ~
@@ -259,14 +261,18 @@ private string toolPolicySection(in SystemPromptContext ctx)
         "Passing source checks do not need new inventory, environment probes or speculative hardening before delivery. " ~
         "Use checksum for streamed hashes and process to inspect the same running command.\n";
     if (experimentalWebSearchEnabled()) text ~= "Use websearch to discover sources and webfetch to read them.\n";
+    text ~= "A directory listing does not show the visible desktop, open windows, icon positions or wallpaper. " ~
+        "Use visual evidence for claims about what is currently on screen; distinguish it from filesystem contents.\n";
     if (experimentalComputerUseEnabled()) text ~= "Use computer tools when pixels, native interaction or a GUI-only workflow are required. " ~
         "Screenshots suggest the target window by default; choose that window, another one, or the full screen according to what the task needs. " ~
         "Ground actions in current screenshots, verify the application's response, and batch actions whose controls are established. " ~
         "Change the approach after repeated ineffective input. Chat text is not evidence that another application's UI changed.\n";
     else text ~= "Computer use is disabled in Settings. Do not create or run custom Python scripts, " ~
         "automation helpers or other programs that control the computer or drive its desktop unless the user " ~
-        "enables \"Experimental computer use\"; keep work to files, programs and tests. If the task genuinely " ~
-        "requires the desktop, ask the user to enable it instead of building a workaround.\n";
+        "enables \"Experimental computer use\"; keep work to files, programs and tests. " ~
+        "For a visible-desktop observation, state that you cannot observe it and finish the answer with that limitation. " ~
+        "Do not substitute unrequested folder listings or ask for permission to continue that answer. " ~
+        "If a requested interaction requires the desktop, explain the required setting instead of building a workaround.\n";
     return text;
 }
 
