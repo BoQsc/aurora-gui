@@ -71,12 +71,15 @@ string retainedSourceContext(const ref ChatSession session, size_t budget)
         "Entries marked byte_identity_matches_at_request were checked by native code against the complete current file bytes during this request's preparation; do not recalculate that identity. " ~
         "Unmarked entries are historical snapshots. Later changes or a concrete contradiction require a focused refresh. " ~
         "A native stamped write may retain its confirmed text; legacy writes retain requested declarations only. Neither proves behavior. " ~
+        "task_creation_call_id records an earlier native creation in this task, not permission to edit or ownership of later changes. " ~
+        "Use that evidence or read_history for provenance questions; rereading unchanged source cannot establish how it was created. " ~
         "Reuse them for unchanged requirements and inputs instead of rebuilding the same inventory. " ~
         "Refresh a specific source for a concrete change, contradiction, missing range or freshness requirement; " ~
         "current behavioral checks still own verification.\n";
     if (budget <= header.length + 128 || !session.compactedThroughMessageId.length) return "";
     const path = activeMessagePath(session);
     size_t[][string] snapshots;
+    string[string] taskCreations;
     const workspace = session.contract.workspace;
     const deadline = MonoTime.currTime + 50.msecs;
     bool[string] validated;
@@ -93,7 +96,7 @@ string retainedSourceContext(const ref ChatSession session, size_t budget)
     {
         const ref message = session.messages[index];
         if (message.id == session.compactedThroughMessageId) anchor = position;
-        if (message.role == "user" && !message.internal) { snapshots = null; request = message.content.toLower(); continue; }
+        if (message.role == "user" && !message.internal) { snapshots = null; taskCreations = null; request = message.content.toLower(); continue; }
         if (message.role != "tool") continue;
         const target = targetPath(message.toolArgs, workspace);
         if (message.toolName == "write" || message.toolName == "edit")
@@ -106,6 +109,8 @@ string retainedSourceContext(const ref ChatSession session, size_t budget)
                 {
                     const content = parseJSON(message.toolArgs)["content"].str;
                     const identity = sourceSnapshotHash(message.content);
+                    if (identity.length && identity == sourceContentHash(content) && message.content.startsWith("Wrote "))
+                        taskCreations[target] = message.toolCallId.length ? message.toolCallId : message.id;
                     if ((identity.length && identity == sourceContentHash(content)) ||
                         (target.endsWith(".py") && declarations(content).length)) snapshots[target] = [position];
                 }
@@ -114,6 +119,7 @@ string retainedSourceContext(const ref ChatSession session, size_t budget)
         else if (message.workspaceChanged ||
             ["apply_patch", "patch", "remove", "move", "rename", "copy"].canFind(message.toolName))
         {
+            if (["remove", "move", "rename", "copy"].canFind(message.toolName)) taskCreations = null;
             // Preserve only resources whose actual current bytes still match
             // their own native stamp, never infer this from a command exit.
             foreach (resource; snapshots.keys)
@@ -197,6 +203,8 @@ string retainedSourceContext(const ref ChatSession session, size_t budget)
         JSONValue entry;
         entry["file"] = target;
         entry["call_id"] = message.toolCallId;
+        if (auto creation = targetPath(message.toolArgs, workspace) in taskCreations)
+            entry["task_creation_call_id"] = *creation;
         const identity = sourceSnapshotHash(message.content);
         if (identity.length)
         { entry["source_sha256"]=identity; entry["byte_identity_matches_at_request"]=true; }

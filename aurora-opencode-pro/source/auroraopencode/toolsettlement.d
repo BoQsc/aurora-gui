@@ -158,6 +158,8 @@ ToolSettlement settleToolResult(const ref ChatSession session,
             "Recover the original requirement, identify exact inputs and units, and compute the expected result independently " ~
             "with calculator or a small standard-library calculation before editing. Compare that result with the observed implementation. " ~
             "Generated test expectations can be wrong: correct them when the original rule and independent calculation justify it. " ~
+            "Use recorded task_creation_call_id or read_history of the original write for test provenance; rereading unchanged source cannot establish ownership. " ~
+            "For tests created in this task, repair demonstrated setup or expectation errors while preserving coverage and assertions. " ~
             "Preserve user-owned tests unless changing them is authorized. Do not infer stale code or a runtime defect solely from a bad expectation. " ~
             "For an analysis-only request, explain the evidence without starting a repair.";
     ChatMessage toolMessage;

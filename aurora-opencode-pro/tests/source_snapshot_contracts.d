@@ -39,6 +39,17 @@ int main()
         "A byte-confirmed native write retained only declarations");
     assert(s.verificationStatus=="required");
     auto written=s;
+    auto authored=written;authored.messages=written.messages.dup;
+    JSONValue fullArgs;fullArgs["filePath"]="source.py";
+    const reread=executeTool(OpenCodeToolCall("authored-read","read",fullArgs.toString()),workspace);
+    add(authored,"read",fullArgs.toString(),reread.output);authored.compactedThroughMessageId=authored.activeLeafId;
+    const authoredMemory=retainedSourceContext(authored,12000);
+    assert(authoredMemory.indexOf(`"task_creation_call_id":"callm1"`)>=0 && authoredMemory.count("actual written body")==1,
+        "A complete read lost native file-creation provenance or duplicated its body");
+    auto existing=authored;existing.messages=authored.messages.dup;
+    existing.messages[1].content=existing.messages[1].content.replace("Wrote ","Updated ");
+    assert(retainedSourceContext(existing,12000).indexOf(`"task_creation_call_id":`)<0,
+        "Updating an existing file invented creation provenance");
     foreach(name;["README.md","vehicle.gd","module.ts","style.css","empty.txt"])
     {
         auto generic=written;generic.messages=written.messages[0..1].dup;generic.activeLeafId=human.id;

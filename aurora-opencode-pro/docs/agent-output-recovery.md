@@ -303,3 +303,8 @@ well as completion recovery. Recipe output is decoded before excerpting so
 metadata and long lists of passing tests cannot displace the decisive error.
 Repeated named failures share one diagnostic while retaining every original
 call ID. Exact invocations and current-source passing receipts remain required.
+
+Source observations retain native task-creation call IDs even when a later
+complete read replaces the original write body. Updating an existing file does
+not establish creation. These are provenance facts, never edit authorization
+or verification credit; ownership questions use the original call history.
