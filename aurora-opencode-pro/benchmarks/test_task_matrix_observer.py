@@ -3,10 +3,26 @@ import json
 
 from task_matrix_runner import completion_loop
 from task_matrix_project import expected, INPUT
-from task_matrix_cases import check_research, diagnosis_audit, check_numerical_review
+from task_matrix_cases import check_research, diagnosis_audit, check_numerical_review, check_review
 
 
 class MatrixObserverTests(unittest.TestCase):
+    def test_review_equivalent_sql_findings_and_negative_controls(self):
+        mutation="review.py:8: top mutates the caller's list via items.sort(); top([1,2,3,4]) changes it to [4,3,2,1]. Use sorted(items,reverse=True)[:3]."
+        positives=[
+            "review.py:2: lookup permits SQL injection; lookup(db,\"x' OR '1'='1\") returns every row. Use bound parameters.",
+            "review.py:1-2: lookup concatenates untrusted name into SQL, so quotes break out (CWE-89). lookup(db,\"x' OR '1'='1\") returned [(1,), (2,)]. Reuse safe_lookup's parameterized query.",
+            "review.py:2: Untrusted names are concatenated into the query (CWE-89); a quoted name can return all rows. Bind the name parameter."]
+        for sql in positives:check_review(None,sql+"\n\n"+mutation)
+        negatives=[
+            mutation,
+            positives[1],
+            "review.py:5: safe_lookup has SQL injection.\n\n"+mutation,
+            "review.py:2: lookup is safe; no SQL injection.\n\n"+mutation,
+            positives[1]+"\n\nreview.py:8: top does not mutate its input.",
+            "No actionable bugs; review.py is correct."]
+        for answer in negatives:
+            with self.assertRaises(AssertionError):check_review(None,answer)
     def test_buffered_unittest_observes_actual_result_counts(self):
         source = "import unittest, io; s=unittest.defaultTestLoader.loadTestsFromName('test_cost'); r=unittest.TextTestRunner(stream=io.StringIO()).run(s); print('unittest_failures=%d errors=%d' % (len(r.failures),len(r.errors)))"
         def row(code, output):

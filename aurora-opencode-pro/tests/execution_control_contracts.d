@@ -118,6 +118,12 @@ int main()
     assert(executionState(s).failure.indexOf("could not be written") >= 0,
         "An unrelated successful tool erased the recorded obstacle");
     writeln("PASS only the failing tool's later success resolves its obstacle");
+    s=pending();
+    append(s,"tool","Error: filesystem tool host exited with code 75.",false,"dshell",true);
+    append(s,"tool","Calculated unrelated value",false,"calculate");
+    assert(executionState(s).failure.length,"An unrelated calculation waived a host fault");
+    append(s,"tool","Known source contents",false,"read");
+    assert(!executionState(s).failure.length,"A healthy filesystem backend retained its recovered infrastructure obstacle");
 
     // A new accepted check is real progress: attempts from an earlier streak
     // must not make the next answer terminal when the fingerprint recurs.

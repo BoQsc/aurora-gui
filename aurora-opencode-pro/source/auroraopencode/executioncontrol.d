@@ -453,7 +453,8 @@ ExecutionState executionState(const ref ChatSession session, bool strictPlan = f
             // the ledger after the next execution succeeded, two recovery
             // rounds expired, and an already delivered answer was marked
             // failed. A success of a different tool cannot erase the failure.
-            else if (!message.failed && failureTool.length && message.toolName == failureTool)
+            else if (!message.failed && failureTool.length && (message.toolName == failureTool ||
+                (state.transientFailure && ["read","grep","glob","dshell","view_image"].canFind(message.toolName))))
             {
                 state.failure = "";
                 state.transientFailure = false;

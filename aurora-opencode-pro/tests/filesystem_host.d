@@ -14,6 +14,15 @@ int main(string[] args)
     {
         auto request = parseJSON(readText(args[2]));
         auto fields = parseJSON(request["arguments"].str);
+        if(auto dropCount="_fixtureDropCount" in fields.object)
+        {
+            import std.file : exists;
+            foreach(number;0..dropCount.integer)
+            {
+                const marker=buildPath(request["workspace"].str,".fixture-host-drop-"~to!string(number));
+                if(!exists(marker)) { write(marker,"dropped");return 75; }
+            }
+        }
         // Simulate a host that exits before delivering a result. The first
         // attempt leaves a marker; the retried attempt runs normally.
         if (auto drop = "_fixtureDropOnce" in fields.object)

@@ -42,6 +42,8 @@ enum numericalGroundingInstruction =
 
 private bool callsModule(string source, string moduleName)
 {
+    import auroraopencode.pythonimportprobe : dynamicModuleCall;
+    if(dynamicModuleCall(source,moduleName))return true;
     // Python's built-in dynamic import is also a real call into the named
     // implementation. Loading the module alone supplies no numerical result.
     if (matchFirst(source, `\b__import__\s*\(\s*["']` ~ moduleName ~

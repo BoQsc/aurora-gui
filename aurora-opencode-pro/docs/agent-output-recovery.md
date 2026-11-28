@@ -312,3 +312,10 @@ or verification credit; ownership questions use the original call history.
 User-named sources take priority over traceback context. When document excerpts
 are necessary, retain exact numbered lines from both ends with explicit gaps,
 so final acceptance instructions remain visible alongside the initial rules.
+
+Filesystem-host startup failures retry within the original call deadline and
+remain visible in lifecycle logs. An actual file error is returned unchanged;
+cancellation stops recovery. Successful filesystem reads clear recovered host
+obstacles without clearing any unresolved behavioral checks. Numerical probes
+recognize straight-line importlib module calls while rejecting copied results,
+quoted examples, inactive bodies and overwritten module bindings.

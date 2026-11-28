@@ -61,6 +61,34 @@ int main()
             `{"program":"python","args":["-B","-c",` ~ JSONValue(probe).toString() ~ `]}`);
         assert(numericalProbeMissing(notInvoked), "Loading a module or calling another source satisfied numerical grounding");
     }
+    foreach(probe; [
+        `import importlib; m=importlib.import_module('invoice'); print(m.total(49,True))`,
+        `import importlib as loader; m=loader.import_module('invoice'); print(m.total(49,True))`,
+        `from importlib import import_module as load; m=load('invoice'); print(m.total(49,True))`,
+        `import importlib; print(importlib.import_module('invoice').total(49,True))`,
+        `import importlib; importlib=importlib.import_module('invoice'); print(importlib.total(49,True))`])
+    {
+        ChatSession imported;add(imported,"user",question);
+        add(imported,"tool","44.10 49.10","run",`{"program":"python","args":["-B","-c",`~JSONValue(probe).toString()~`]}`);
+        assert(!numericalProbeMissing(imported),"A genuine importlib invocation was rejected: "~probe);
+        assert(numericalProbeContext(imported).indexOf("44.10")>=0);
+        assert(imported.verificationStatus=="not_required");
+    }
+    foreach(probe; [
+        `import importlib; m=importlib.import_module('invoice'); print('44.10')`,
+        `import importlib; importlib=importlib.import_module('invoice'); print('44.10')`,
+        `import importlib; m=importlib.import_module('other'); print(m.total(49,True))`,
+        `import importlib; m=importlib.import_module('invoice'); m=other; print(m.total(49,True))`,
+        `import importlib; importlib=other; m=importlib.import_module('invoice'); print(m.total(49,True))`,
+        `from importlib import import_module as load; load=other; m=load('invoice'); print(m.total(49,True))`,
+        `print("import importlib; m=importlib.import_module('invoice'); print(m.total(49,True))")`,
+        "# import importlib; m=importlib.import_module('invoice'); print(m.total(49,True))\nprint('44.10')",
+        "import importlib\nif False:\n    m=importlib.import_module('invoice')\n    print(m.total(49,True))"])
+    {
+        ChatSession unproven;add(unproven,"user",question);
+        add(unproven,"tool","44.10","run",`{"program":"python","args":["-B","-c",`~JSONValue(probe).toString()~`]}`);
+        assert(numericalProbeMissing(unproven),"An unexecuted or overwritten module binding established grounding: "~probe);
+    }
     ChatSession revised; add(revised, "user", question);
     add(revised, "tool", "44.10 48.60", "run",
         `{"program":"python","args":["-B","-c","from invoice import total; print(total(49, True)); print((49 + 5) * .9)"]}`);

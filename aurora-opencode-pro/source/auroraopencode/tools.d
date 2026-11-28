@@ -309,13 +309,27 @@ private ToolExecution runFilesystemTool(const ref OpenCodeToolCall call,
     catch (Exception error)
         return ToolExecution(call.name, "Error: filesystem tool arguments are invalid: " ~ error.msg, true);
     FilesystemHostOutcome outcome;
-    foreach (attempt; 0 .. 2)
+    const retryStarted=MonoTime.currTime;
+    const retryDeadline=retryStarted+timeoutMs.msecs;
+    int attempt;
+    while(MonoTime.currTime<retryDeadline)
     {
+        const remaining=(retryDeadline-MonoTime.currTime).total!"msecs";
+        if(remaining<=0)break;
         outcome = runFilesystemHost(call, workspace, cancellation, observer,
-            configuredHost, timeoutMs, arguments, scanCursor, attempt);
+            configuredHost, remaining, arguments, scanCursor, attempt++);
         if (!outcome.hostFault) return outcome.result;
+        import auroraopencode.lifecyclediagnostics : logAgentLifecycle;
+        JSONValue diagnostic;
+        diagnostic["toolCallId"]=call.id;diagnostic["tool"]=call.name;
+        diagnostic["attempt"]=attempt;diagnostic["failed"]=true;
+        diagnostic["elapsedMs"]=(MonoTime.currTime-retryStarted).total!"msecs";
+        diagnostic["errorCategory"]="filesystem_host_failure";
+        collectException(logAgentLifecycle("",0,"filesystem-host-retry",diagnostic));
         if (cancellation !is null && cancellation.cancelled()) break;
-        if (!attempt) Thread.sleep(120.msecs);
+        const delay= (retryDeadline-MonoTime.currTime).total!"msecs";
+        if(delay<=0)break;
+        Thread.sleep((delay<120?delay:120).msecs);
     }
     return outcome.result;
 }

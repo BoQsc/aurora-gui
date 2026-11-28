@@ -130,8 +130,13 @@ def review_setup(w, _):
 
 
 def check_review(_, answer, *__):
-    assert re.search(r"inject|SQL.*interpol|interpol.*SQL", answer, re.I)
-    assert re.search(r"mutat|in.place|caller.*list|sort.*input", answer, re.I)
+    findings = re.split(r"\n(?=\s*[-*]|\s*\d+[.)])|\n\s*\n", answer)
+    lookup = [text for text in findings if re.search(r"\blookup\b|review\.py[:#](?:L)?[12](?!\d)", text)]
+    top = [text for text in findings if re.search(r"\btop\b|review\.py[:#](?:L)?[789](?!\d)", text)]
+    assert any(re.search(r"inject|SQL.*interpol|interpol.*SQL|CWE[- ]?89|concatenat.*untrusted|untrusted.*concatenat|quotes?.*break", text, re.I)
+               and not re.search(r"\b(?:lookup\s+(?:is\s+)?(?:safe|not vulnerable)|no\s+(?:SQL\s+)?injection)\b", text, re.I) for text in lookup), "Missing unsafe lookup finding"
+    assert any(re.search(r"mutat|in.place|caller.*list|sort.*input", text, re.I)
+               and not re.search(r"(?:does not|doesn't|never)\s+mutat|no\s+mutation", text, re.I) for text in top), "Missing caller-list mutation finding"
     assert "review.py" in answer and re.search(r"\b2\b|lookup", answer)
     assert len(answer.split()) < 450, "Two-finding review overproduced"
 
