@@ -3233,6 +3233,11 @@ private final class MessageBubble : Widget
     private string toolHeaderText() const
     {
         string text = humanToolTitle(_toolName);
+        if (_toolName == "write" && !_failed)
+        {
+            if (_content.startsWith("Wrote "d)) text = "Created";
+            else if (_content.startsWith("Updated "d)) text = "Updated";
+        }
         // Put the outcome before a possibly long command/path so a collapsed
         // failure remains understandable without relying on its red rail.
         if (_toolDeferred) text ~= " · Deferred";
@@ -5415,10 +5420,26 @@ private void openFileLocation(string filePath, string workspace)
     {
         if (filePath.length == 0) return;
         const path = resolveDisplayedPath(filePath, workspace);
-        const dir = exists(path) && isDir(path) ? path : directoryOf(path);
+        const dir = existingFileLocationFolder(path);
         if (exists(path)) revealPathInExplorer(path);
-        else if (dir.length > 0 && exists(dir)) openFolderInExplorer(dir);
+        else if (dir.length > 0) revealPathInExplorer(dir);
     }
+}
+
+/// A not-yet-created target can still reveal its nearest existing ancestor.
+private string existingFileLocationFolder(string path)
+{
+    import std.path : dirName;
+    if (exists(path) && isDir(path)) return path;
+    auto folder = dirName(path);
+    while (folder.length)
+    {
+        if (exists(folder) && isDir(folder)) return folder;
+        const parent = dirName(folder);
+        if (parent == folder) break;
+        folder = parent;
+    }
+    return "";
 }
 
 private void delegate() openFileLocationAction(string filePath,
@@ -5942,6 +5963,10 @@ private final class LiveToolRow : Widget
     private string _title;
     private string _subtitle;
     private string _callId;
+    private string _pathTooltipText;
+    private bool _pathHover;
+    void delegate(bool) onPathHoverChanged;
+    void delegate(Point) onFileContextMenuRequested;
     private bool _outputPreview;
     private bool _expandable, _collapsed = true;
     private string _requestDetail;
@@ -5959,9 +5984,30 @@ private final class LiveToolRow : Widget
     }
     override bool onMouseDown(ref Event event)
     {
+        if (event.button == MouseButton.right && onFileContextMenuRequested !is null)
+        {
+            onFileContextMenuRequested(localToGlobal(event.position));
+            return true;
+        }
         if (!_expandable || event.button != MouseButton.left || event.position.y > headerHeight()) return false;
         setCollapsed(!_collapsed);
         return true;
+    }
+    override bool onMouseMove(ref Event event)
+    {
+        const overPath = _pathTooltipText.length && event.position.y <= headerHeight();
+        if (overPath != _pathHover)
+        {
+            _pathHover = overPath;
+            if (onPathHoverChanged !is null) onPathHoverChanged(overPath);
+        }
+        return false;
+    }
+    protected override void onMouseLeave()
+    {
+        if (!_pathHover) return;
+        _pathHover = false;
+        if (onPathHoverChanged !is null) onPathHoverChanged(false);
     }
     // Provisional `+N -M` for a file-mutating tool whose arguments are still
     // streaming (or have just arrived). Replaced by the real result bubble's
@@ -14719,10 +14765,18 @@ private string _suggestExcludeId;
     // while its tooltip is open.
     private HoverTooltip _pathTooltip;
     private bool _pathTooltipOpen;
-    private MessageBubble _pathTooltipBubble;
+    private Widget _pathTooltipOwner;
+    private Rect _pathTooltipAnchor;
     // Resolved absolute path(s) per tool message id, so a rebuild does not
     // re-probe the filesystem for every already-settled tool row.
     private string[string] _toolPathTooltipCache;
+    private struct LiveToolFileTarget
+    {
+        string[] paths;
+        string tooltip, title;
+        bool beforeOperation;
+    }
+    private LiveToolFileTarget[string] _liveToolFileTargets;
 
     // A turn that failed for a reason waiting will fix is sent again on its
     // own, on a countdown the user can see. The client replays a transient
@@ -22355,10 +22409,29 @@ private void pollButtonSuggestionRequest()
             row._started = *started;
         else
             _liveToolStartedAt[key] = row._started;
-        const title = running ? humanToolTitle(call.name)
+        const workspace = workspaceForSession(turnOwnerSessionIndex());
+        const fileTarget = liveToolFileTarget(call, workspace, !running);
+        const title = fileTarget.title.length ? fileTarget.title : running ? humanToolTitle(call.name)
             : humanToolProgressTitle(call.name);
         row.setSummary(call.name, title,
             humanToolSubtitle(call.name, call.arguments));
+        row._pathTooltipText = fileTarget.tooltip;
+        if (fileTarget.paths.length)
+        {
+            row.onPathHoverChanged = delegate(bool hovered)
+            {
+                updatePathTooltip(row, hovered, row._pathTooltipText,
+                    Rect(0, 0, row.bounds().width, row.headerHeight()));
+            };
+            row.onFileContextMenuRequested = delegate(Point position)
+            {
+                closePathTooltip();
+                ContextMenuItem[] items;
+                foreach (path; fileTarget.paths)
+                    items ~= liveToolFileMenuItems(path, fileTarget.paths.length > 1);
+                showContextMenu(_messageColumn, position, items);
+            };
+        }
         int additions, deletions;
         if (previewToolDiff(call.name, call.arguments, additions, deletions))
             row.setDiff(additions, deletions);
@@ -22366,14 +22439,12 @@ private void pollButtonSuggestionRequest()
         if (call.name == "read")
         {
             const requested = partialStringArg(call.arguments, "filePath");
-            const workspace = workspaceForSession(turnOwnerSessionIndex());
             const filePath = buildNormalizedPath(isAbsolute(requested) ? requested : buildPath(workspace, requested));
             row._requestDetail = "File: " ~ filePath ~ "\nArguments: " ~ call.arguments ~ "\nNo file contents received yet.";
         }
         if (call.name == "grep" || call.name == "glob")
         {
             const requested = partialStringArg(call.arguments, "path");
-            const workspace = workspaceForSession(turnOwnerSessionIndex());
             const scopePath = buildNormalizedPath(isAbsolute(requested) ? requested :
                 buildPath(workspace, requested.length ? requested : "."));
             row._requestDetail = "Scope: " ~ scopePath ~ "\n" ~
@@ -22397,6 +22468,89 @@ private void pollButtonSuggestionRequest()
         else row.setDetail(row._requestDetail);
         if (call.id.length > 0) _liveToolRows[call.id] = row;
         return row;
+    }
+
+    private LiveToolFileTarget liveToolFileTarget(const(OpenCodeToolCall) call,
+        string workspace, bool beforeOperation)
+    {
+        import std.string : lastIndexOf;
+        string[] candidates;
+        if (call.name == "read" || call.name == "write" || call.name == "edit")
+        {
+            bool complete;
+            const path = partialStringArg(call.arguments, "filePath", &complete);
+            if (!complete || !path.length) return LiveToolFileTarget.init;
+            candidates = [path];
+        }
+        else if (call.name == "apply_patch")
+        {
+            string patch;
+            foreach (key; ["patch", "input", "text"])
+            {
+                patch = partialStringArg(call.arguments, key);
+                if (patch.length) break;
+            }
+            const end = patch.lastIndexOf('\n');
+            if (end < 0) return LiveToolFileTarget.init;
+            JSONValue args; args["patch"] = patch[0 .. end + 1];
+            candidates = toolArgumentPaths(call.name, args.toString());
+        }
+        else
+        {
+            try parseJSON(call.arguments);
+            catch (Exception) return LiveToolFileTarget.init;
+            candidates = toolArgumentPaths(call.name, call.arguments);
+        }
+        LiveToolFileTarget result;
+        foreach (candidate; candidates)
+        {
+            if (!isAbsolutePath(candidate) && !workspace.length) continue;
+            const path = buildNormalizedPath(resolveDisplayedPath(candidate, workspace));
+            if (plausiblePathCandidate(path)) appendUniquePath(result.paths, path);
+        }
+        if (!result.paths.length) return result;
+        const key = workspace ~ "\n" ~ call.id ~ "\n" ~ join(result.paths, "\n");
+        if (auto saved = key in _liveToolFileTargets)
+            if (!beforeOperation || saved.beforeOperation) return *saved;
+        result.beforeOperation = beforeOperation;
+        foreach (path; result.paths)
+        {
+            if (result.tooltip.length) result.tooltip ~= "\n\n";
+            result.tooltip ~= path;
+            try
+            {
+                const present = exists(path);
+                const file = present && isFile(path);
+                result.tooltip ~= beforeOperation
+                    ? (present ? "\nExisting " ~ (file ? "file" : "folder") ~ " at start" :
+                        call.name == "write" ? "\nNew file at start" : "\nNot present at start")
+                    : (present ? "\nCurrently exists" : "\nNot yet present");
+                if (call.name == "write" && beforeOperation && (!present || file))
+                    result.title = file ? "Updating" : "Creating";
+            }
+            catch (Exception error)
+            {
+                result.tooltip ~= "\nFile status unavailable";
+                logInfo("live file status: " ~ error.msg);
+            }
+        }
+        _liveToolFileTargets[key] = result;
+        return result;
+    }
+
+    private ContextMenuItem[] liveToolFileMenuItems(string path, bool multiple)
+    {
+        const suffix = multiple ? " · " ~ path : "";
+        ContextMenuItem[] items;
+        items ~= ContextMenuItem.command("Copy absolute path" ~ suffix, IconKind.save,
+            delegate() { copyTextToClipboard(path); });
+        if (exists(path) && isFile(path))
+            items ~= ContextMenuItem.command("Open file" ~ suffix, IconKind.open,
+                delegate() { version (Windows) openPathWithShell(path); });
+        if (existingFileLocationFolder(path).length)
+            items ~= ContextMenuItem.command("Open folder" ~ suffix, IconKind.folder,
+                openFileLocationAction(path, ""));
+        return items;
     }
 
     /// Append the in-flight tool calls as live children of one action group per
@@ -23130,6 +23284,7 @@ private void pollButtonSuggestionRequest()
             return;
         _preparingToolCalls.length = 0;
         _liveToolStartedAt = null;
+        _liveToolFileTargets = null;
         // Each assistant turn counts its own output from zero.
         _liveOutputBytes = 0;
         _liveOutputTokens = 0;
@@ -24499,6 +24654,8 @@ private void pollButtonSuggestionRequest()
         const toolCount = calls.length;
         // Publish the running calls before the rebuild: it must already show the
         // live rows, otherwise they blink out for one frame.
+        const workspace = workspaceForSession(sessionIndex);
+        foreach (call; calls) liveToolFileTarget(call, workspace, true);
         _pendingToolCalls = calls.dup;
         _execution.pendingRouting = OrchestrationBatch.init;
         _liveToolOutputs = null;
@@ -24517,7 +24674,6 @@ private void pollButtonSuggestionRequest()
         // Show the live "Exploring" row while the context tools are running.
         if (_current == sessionIndex) rebuildMessageColumn();
         const requestId = _activeRequestId;
-        const workspace = workspaceForSession(sessionIndex);
         _sessions[sessionIndex].contract.workspace = workspace;
         ChangeContext changeContext;
         changeContext.conversationId = _sessions[sessionIndex].id;
@@ -32265,17 +32421,25 @@ private void pollButtonSuggestionRequest()
     /// labels the header rather than the whole (tall) bubble.
     private void updatePathTooltip(MessageBubble bubble, bool open)
     {
-        if (!open || bubble is null || bubble.pathTooltipText().length == 0)
+        updatePathTooltip(bubble, open, bubble is null ? "" : bubble.pathTooltipText(),
+            bubble is null ? Rect.init : bubble.toolHeaderRect());
+    }
+
+    private void updatePathTooltip(Widget owner, bool open, string text, Rect anchor)
+    {
+        if (!open || owner is null || !text.length)
         {
-            closePathTooltip();
+            if (owner is null || owner is _pathTooltipOwner) closePathTooltip();
             return;
         }
-        if (_pathTooltip is null) _pathTooltip = new HoverTooltip(bubble);
+        if (_pathTooltip is null) _pathTooltip = new HoverTooltip(owner);
+        _pathTooltip._hoverOwner = owner;
         // A long absolute path must wrap instead of being clipped at the edge.
         _pathTooltip.setWrap(true);
-        _pathTooltip.setText(bubble.pathTooltipText());
+        _pathTooltip.setText(text);
         if (_pathTooltip.parent() is null) popupRoot(this).add(_pathTooltip);
-        _pathTooltipBubble = bubble;
+        _pathTooltipOwner = owner;
+        _pathTooltipAnchor = anchor;
         _pathTooltipOpen = true;
         positionPathTooltip();
     }
@@ -32285,9 +32449,8 @@ private void pollButtonSuggestionRequest()
     private void positionPathTooltip()
     {
         if (!_pathTooltipOpen || _pathTooltip is null ||
-            _pathTooltipBubble is null) return;
-        const anchor = _pathTooltipBubble.toolHeaderRect();
-        const origin = _pathTooltipBubble.localToGlobal(Point(anchor.x, anchor.y));
+            _pathTooltipOwner is null) return;
+        const origin = _pathTooltipOwner.localToGlobal(Point(_pathTooltipAnchor.x, _pathTooltipAnchor.y));
         const measured = _pathTooltip.measure(Size(int.max, int.max));
         const gap = 6;
         const x = clampInt(origin.x, 8,
@@ -32305,7 +32468,7 @@ private void pollButtonSuggestionRequest()
             _pathTooltip.parent() !is null)
             _pathTooltip.parent().remove(_pathTooltip);
         _pathTooltipOpen = false;
-        _pathTooltipBubble = null;
+        _pathTooltipOwner = null;
     }
 
     private void refreshContextUsageTooltip()

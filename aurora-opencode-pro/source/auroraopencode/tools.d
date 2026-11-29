@@ -7671,11 +7671,41 @@ private int countBodyLines(string text)
 /// streamed yet, so the UI can show a live `+N -M` while a file body is still
 /// arriving. Escapes (`\n`, `\t`, `\"`, `\\`, `\/`, `\uXXXX`) are decoded;
 /// an incomplete `\u` escape is dropped.
-private string extractPartialJsonString(string body, string key)
+private string extractPartialJsonString(string body, string key, bool* complete = null)
 {
+    if (complete !is null) *complete = false;
     import std.string : indexOf;
     const needle = "\"" ~ key ~ "\"";
-    auto at = body.indexOf(needle);
+    // A streamed content string can itself contain JSON with the requested
+    // key. Only a real top-level argument names the tool's target.
+    ptrdiff_t at = -1;
+    size_t depth, scan;
+    while (scan < body.length)
+    {
+        const ch = body[scan];
+        if (ch == '"')
+        {
+            const start = scan++;
+            while (scan < body.length && body[scan] != '"')
+                scan += body[scan] == '\\' && scan + 1 < body.length ? 2 : 1;
+            if (scan >= body.length) break;
+            ++scan;
+            if (depth == 1 && body[start .. scan] == needle)
+            {
+                auto colon = scan;
+                while (colon < body.length && canFind(" \t\r\n", body[colon])) ++colon;
+                if (colon < body.length && body[colon] == ':')
+                {
+                    at = cast(ptrdiff_t) start;
+                    break;
+                }
+            }
+            continue;
+        }
+        if (ch == '{' || ch == '[') ++depth;
+        else if ((ch == '}' || ch == ']') && depth) --depth;
+        ++scan;
+    }
     if (at < 0) return "";
     size_t cursor = cast(size_t) at + needle.length;
 
@@ -7697,7 +7727,11 @@ private string extractPartialJsonString(string body, string key)
     while (cursor < body.length)
     {
         const ch = body[cursor];
-        if (ch == '"') break;
+        if (ch == '"')
+        {
+            if (complete !is null) *complete = true;
+            break;
+        }
         if (ch != '\\')
         {
             builder.put(ch);
@@ -7752,16 +7786,22 @@ private string extractPartialJsonString(string body, string key)
 /// The value of a string argument, preferring an exact `parseJSON` (the whole
 /// tool call has arrived) and falling back to the tolerant partial extractor
 /// (still streaming).
-public string partialStringArg(string argsJson, string key)
+/// Optional `complete` distinguishes a closed value from an unfinished path
+/// while a later argument (such as file content) is still being streamed.
+public string partialStringArg(string argsJson, string key, bool* complete = null)
 {
+    if (complete !is null) *complete = false;
     JSONValue value;
     try value = parseJSON(argsJson);
     catch (Exception) value = JSONValue.init;
     if (value.type == JSONType.object)
         if (auto field = key in value.object)
             if (field.type == JSONType.string)
+            {
+                if (complete !is null) *complete = true;
                 return field.str;
-    return extractPartialJsonString(argsJson, key);
+            }
+    return extractPartialJsonString(argsJson, key, complete);
 }
 
 /// The `patch` argument of an `apply_patch` call with the Codex
