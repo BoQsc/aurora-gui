@@ -41,6 +41,12 @@ the pending message's explicit Send now action remains an interruption.
   confidence or to restate what is already known.
 - Complete the requested outcome and its relevant verification. Do not finish
   on unapplied edits, an unverified mutation, or a bookkeeping-only remainder.
+- A request such as "resolve these problems" retains the findings it refers
+  to through compaction and reload. Agent-written expectations, non-goals and
+  passing checks cannot silently narrow the user's requested outcomes. Keep
+  qualifications in the findings; do not invent extra requirements. A user
+  disputing completion corrects the existing task; a status question or an
+  explicit explanation-only/hold request does not authorize renewed edits.
 - Ordinary direct test commands produce verification receipts. Use a tracked
   custom check once when needed; do not rerun passing commands through another
   framework solely to make their results count.

@@ -30,6 +30,42 @@ string latestTaskRequest(const ref ChatSession session)
     return "";
 }
 
+struct TaskScopeReference
+{
+    string userId, sourceId, content;
+}
+
+/// "Resolve these problems" adopts context from the preceding finding. Its
+/// existing branch anchor survives snapshots; no copied transcript is stored.
+TaskScopeReference referencedTaskScope(const ref ChatSession session)
+{
+    const outcome = session.contract.requestedOutcome.length
+        ? session.contract.requestedOutcome : session.objective;
+    const reference = cast(bool) matchFirst(outcome.toLower, `\b(?:these|those|that|them|it)\b`);
+    const intent = requestIntent(outcome);
+    if ((!reference && !actionApprovalRequest(outcome)) ||
+        (![RequestIntent.implementation, RequestIntent.continuation, RequestIntent.changeRequest].canFind(intent) &&
+         !actionApprovalRequest(outcome))) return TaskScopeReference.init;
+    const anchor = session.contract.startMessageId;
+    if (!anchor.length) return TaskScopeReference.init;
+    const path = activeMessagePath(session);
+    foreach (i, index; path)
+    {
+        if (session.messages[index].id != anchor) continue;
+        auto before = i;
+        while (before > 0)
+        {
+            const ref message = session.messages[path[--before]];
+            if (message.internal) continue;
+            if (message.role == "user") break;
+            if (message.role == "assistant" && !message.failed && !message.toolCalls.length && message.content.strip.length)
+                return TaskScopeReference(anchor, message.id, message.content);
+        }
+        break;
+    }
+    return TaskScopeReference.init;
+}
+
 string missingVerificationInput(const ref ChatSession session)
 {
     import auroraopencode.effectfacts : effectFact;

@@ -529,6 +529,34 @@ private bool leadingImperative(string text, const(string)[] words)
 /// Feedback that the work in progress is still wrong. It often has no action
 /// verb of its own, so the generic parser would classify it as casual
 /// conversation and stop the turn before the correction was applied.
+bool completionDisputeRequest(string text)
+{
+    text = requestInstructions(text);
+    const words = requestWords(text);
+    if (!words.length || leadingQuestion(words) || explicitExplanationOnly(text)) return false;
+    size_t first;
+    while (first < words.length && ["please", "now", "just", "so"].canFind(words[first])) ++first;
+    if (first < words.length && ["answer", "inspect", "define", "translate", "quote", "suppose",
+        "hypothetically"].canFind(words[first])) return false;
+    const value = text.toLower.split().join(" ");
+    foreach (prefix; ["answer ", "inspect ", "explain ", "describe ", "define ", "translate ", "quote ",
+        "what if ", "suppose ", "hypothetically ", "different topic", "new topic"])
+        if (value.startsWith(prefix)) return false;
+    bool outcome, owner;
+    foreach (word; words)
+    {
+        if (["expectations", "requirements", "scope", "completeness", "deliverable", "deliverables",
+            "complete", "completed", "finished", "fulfilled", "implemented", "incomplete",
+            "unfinished", "unfulfilled", "unmet"].canFind(word)) outcome = true;
+        if (["you", "your", "we", "this", "that", "program", "app", "project", "implementation"].canFind(word)) owner = true;
+    }
+    if (value.startsWith("not all requirements") || value.startsWith("not all expectations")) owner = true;
+    if (!outcome || !owner) return false;
+    import std.regex : matchFirst;
+    return cast(bool) matchFirst(value,
+        `\b(?:not|never|incomplete|unfinished|unfulfilled|unmet|missing|skipped|omitted|ignored|excluded|narrowed|downgraded|didn't|haven't|hasn't|isn't|aren't|wasn't|weren't)\b`);
+}
+
 bool correctiveFollowUpRequest(string text)
 {
     text = requestInstructions(text);
@@ -550,7 +578,7 @@ bool correctiveFollowUpRequest(string text)
             " impossible to move ",
             " testing things that are already known ", " you keep testing "])
         if (normalized.canFind(phrase)) return true;
-    return false;
+    return completionDisputeRequest(text);
 }
 
 /// A complaint that the agent is not acting is a demand to continue the work,

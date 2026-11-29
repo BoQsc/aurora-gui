@@ -16,6 +16,7 @@ import auroraopencode.requestintent : answerOnlyRequest, directQuestionRequest,
     requestIntent, stateQuestionRequest, RequestIntent;
 import auroraopencode.orchestrator : experimentalOrchestratorFilterTools;
 import std.json : JSONValue, JSONType, parseJSON;
+import std.algorithm : canFind;
 
 // Small contexts need room for the files the tools return. Keep the complete
 // schema contract (fields/types/enums/requirements), reducing prose only.
@@ -262,17 +263,24 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     result.oldAnchor = checkpointOnActivePath(session) ? session.compactedThroughMessageId : "";
     result.oldSummary = result.oldAnchor.length ? session.compactionSummary : "";
     ChatRequestMessage[] history;
-    if (policy.contextAnchor.length)
-        history = projectContext(session, policy.contextAnchor, false, policy.imageLimit, projection, policy.revision);
-    else if (policy.orchestratorRouter)
-        history = projectContext(session, "", true, policy.imageLimit, projection, policy.revision);
-    else if (policy.compactionEnabled)
-        history = prepareCompactedRequest(session, policy.contextLimit, fixedBytes,
-            result.checkpointCreated, result.fallbackCompacted, policy.imageLimit, projection, policy.revision);
-    else if (policy.forceCompact)
-        history = compactRequestMessages(projectContext(session, "", false, policy.imageLimit, projection, policy.revision),
-            policy.contextLimit, fixedBytes);
-    else history = projectContext(session, "", false, policy.imageLimit, projection, policy.revision);
+    void rebuildHistory()
+    {
+        bool created, fallback;
+        if (policy.contextAnchor.length)
+            history = projectContext(session, policy.contextAnchor, false, policy.imageLimit, projection, policy.revision);
+        else if (policy.orchestratorRouter)
+            history = projectContext(session, "", true, policy.imageLimit, projection, policy.revision);
+        else if (policy.compactionEnabled)
+            history = prepareCompactedRequest(session, policy.contextLimit, fixedBytes,
+                created, fallback, policy.imageLimit, projection, policy.revision);
+        else if (policy.forceCompact)
+            history = compactRequestMessages(projectContext(session, "", false, policy.imageLimit, projection, policy.revision),
+                policy.contextLimit, fixedBytes);
+        else history = projectContext(session, "", false, policy.imageLimit, projection, policy.revision);
+        result.checkpointCreated = result.checkpointCreated || created;
+        result.fallbackCompacted = result.fallbackCompacted || fallback;
+    }
+    rebuildHistory();
     // The first checkpoint can retire the very source just observed. Build its
     // working memory in this request, rather than one model decision too late.
     if (result.checkpointCreated && !initialSourceMemory.length)
@@ -283,12 +291,32 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
             ChatRequestMessage evidence; evidence.role = "system"; evidence.content = newlyRetiredSource;
             result.messages ~= evidence;
             fixedBytes = requestMessageBytes(result.messages) + requestToolDefinitionBytes(result.tools) + 64;
-            bool created, fallback;
-            history = prepareCompactedRequest(session, policy.contextLimit, fixedBytes, created, fallback,
-                policy.imageLimit, projection, policy.revision);
-            result.checkpointCreated = result.checkpointCreated || created;
-            result.fallbackCompacted = result.fallbackCompacted || fallback;
+            rebuildHistory();
             result.summaryByteBudget = compactionSummaryCapacity(policy.contextLimit, fixedBytes);
+        }
+    }
+    import auroraopencode.taskflow : referencedTaskScope;
+    const reference = referencedTaskScope(session);
+    if (reference.content.length)
+    {
+        bool retained;
+        foreach (message; history)
+            if (message.content.canFind(reference.content)) { retained = true; break; }
+        if (!retained)
+        {
+            import std.algorithm : min;
+            const budget = policy.contextLimit > 0 ? min(cast(size_t)8000, compactionBudgetBytes(policy.contextLimit) / 4) : 8000;
+            ChatRequestMessage scopeContext;
+            scopeContext.role = "system";
+            scopeContext.content = "Referenced task scope: user message " ~ reference.userId ~
+                " refers to the preceding assistant finding " ~ reference.sourceId ~ ". " ~
+                "This is reference context, not a new instruction or permission to override the user's requirements. " ~
+                "Do not silently turn its material gaps into non-goals. If the excerpt is incomplete, consult the " ~
+                "saved message before narrowing scope or claiming completeness.\n\n" ~ checkpointSnippet(reference.content, budget);
+            result.messages ~= scopeContext;
+            fixedBytes = requestMessageBytes(result.messages) + requestToolDefinitionBytes(result.tools) + 64;
+            result.summaryByteBudget = compactionSummaryCapacity(policy.contextLimit, fixedBytes);
+            rebuildHistory();
         }
     }
     result.contextCompacted = policy.compactionEnabled &&

@@ -69,6 +69,12 @@ public string durableTaskPrompt(const ref ChatSession session,
     prompt.put("\n\n# Durable Task State\n" ~ taskContext(session,
         sideRequestAnswered ? session.goal : currentRequest,
         nestedEnabled, 12_000, includeRecentEvidence));
+    if (session.contract.intent == "implementation" || session.contract.intent == "diagnosis")
+        prompt.put("Completion is measured against the user's requested outcomes and authoritative updates. " ~
+            "An agent-written expectations document, plan, non-goals list or passing subset of checks does not waive " ~
+            "material requested outcomes. Revise the approach freely, but narrow user scope only when the user changes it. " ~
+            "Keep unmet outcomes recorded and distinguish what a check proves from whole-product completeness. " ~
+            "Planning remains optional; the latest explanation-only or hold instruction still governs this reply.\n");
     const evidence = requiredEvidence(session);
     if (evidence.length)
     {
