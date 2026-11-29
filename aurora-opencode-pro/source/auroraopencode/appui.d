@@ -32886,6 +32886,11 @@ private void pollButtonSuggestionRequest()
                 copyTextToClipboard(payload);
                 _lastMessageCopy = payload;
             }, "Ctrl+C"),
+            ContextMenuItem.command("Copy message ID", IconKind.save, delegate()
+            {
+                copyTextToClipboard(message.id);
+                _lastMessageCopy = message.id;
+            }, "", message.id.length > 0),
         ];
         if (sourceBubble !is null)
         {

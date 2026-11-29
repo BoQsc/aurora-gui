@@ -158,6 +158,7 @@ void main()
     options.renderer = RendererPreference.software;
     auto window = new GuiWindow(options, opencodeTheme());
     auto root = new OpenCodeRoot(window);
+    root.isolateClipboardForTesting(true);
     window.setRoot(root);
     scope(exit) root.shutdownClient();
     auto driver = new UiTestDriver(window);
