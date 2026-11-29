@@ -16,6 +16,7 @@ ChatSession grow(int count)
         "research", "Inputs understood", ["read-input"])];
     session.nestedPlans = [NestedPlan(1, [TaskStep("Read parser", "pending",
         "parser", "research")])];
+    session.nestedPlans[0].parentId=session.taskSteps[0].id;
     foreach (i; 0 .. count)
     {
         session.taskSteps[0].status = i % 2 ? "in_progress" : "pending";
@@ -61,6 +62,7 @@ int main()
     // Subplans are snapshotted as part of the same revision stream.
     session.nestedPlans = [NestedPlan(2, [TaskStep("Add fixture", "pending",
         "fixture", "edit", "Fixture exists")])];
+    session.nestedPlans[0].parentId=session.taskSteps[1].id;
     recordPlanHistory(session, "subplan",
         parseJSON(`{"reason":"Detail the edit"}`), 103);
     assert(session.planHistory.length == 3);

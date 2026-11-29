@@ -44,7 +44,7 @@ private bool sameNestedPlans(const(NestedPlan)[] a, const(NestedPlan)[] b)
 {
     if (a.length != b.length) return false;
     foreach (i; 0 .. a.length)
-        if (a[i].parentStep != b[i].parentStep ||
+        if (a[i].parentId != b[i].parentId || a[i].parentStep != b[i].parentStep ||
             !sameSteps(a[i].steps, b[i].steps))
             return false;
     return true;

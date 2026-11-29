@@ -737,16 +737,13 @@ private OpenCodeToolDef updatePlanToolDefinition()
 {
     if (!experimentalStrictPlanEnabled())
         return OpenCodeToolDef("update_plan",
-            // Kept under 500 characters: the compact default schema is a
-            // contract (tests/agent_baseline_contracts.d), so added guidance
-            // replaces wording instead of extending the description.
-            "Maintain a short live outcome plan for substantial work. Update finished and next active outcomes together; " ~
-        "revise or prune when evidence changes. Additions and reordering are normal; explain a dropped unfinished outcome or changed acceptance. " ~
-        "For a large objective, record the general approach and whole scope before local steps and plan the class of fix rather than one-off patches. " ~
-        "Checks are tracked separately; no evidence-ID bookkeeping. " ~
-        "Send the current list; small requests need no plan.",
-        `{"type":"object","properties":{"explanation":{"type":"string"},"plan":{"type":"array","items":{"type":"object","properties":{"step":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]}},"required":["step","status"],"additionalProperties":false}}},"required":["plan"],"additionalProperties":false}`);
-    return OpenCodeToolDef(
+            "Maintain one advisory plan for substantial work. Main steps are stable user-visible outcomes; " ~
+            "detail belongs under their parent_id. Small requests need no plan. Omitted rows/fields persist; " ~
+            "update by returned stable IDs, adding a new outcome with step and status. " ~
+            "Change the main structure for changed scope or material findings, not routine retries. " ~
+            "Checks and task completion remain independent of checkboxes.",
+            `{"type":"object","properties":{"parent_id":{"type":"string","description":"Omit for main outcomes; use an existing main-step ID to update only its subplan"},"objective":{"type":"string"},"explanation":{"type":"string"},"plan_mode":{"type":"string","enum":["merge","full","patch"],"description":"Defaults merge: preserve omitted work; full supplies an ordered snapshot"},"replace_entire_plan":{"type":"boolean","description":"Explicit replacement for changed scope; explain why"},"plan":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"step":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]},"done":{"type":"string"},"kind":{"type":"string","enum":["research","edit","verify","answer","other"]},"evidence":{"type":"array","items":{"type":"string"}},"blocker":{"type":"string"}},"anyOf":[{"required":["id"]},{"required":["step","status"]}],"additionalProperties":false}}},"anyOf":[{"required":["plan"]},{"required":["objective"]}],"additionalProperties":false}`);
+    auto definition = OpenCodeToolDef(
         "update_plan",
         "Strict tracked planning: keep stable outcome IDs, observable done criteria and compatible successful evidence. " ~
         "For a large objective, record the general approach and whole scope before local steps, and plan the class of fix " ~
@@ -756,6 +753,12 @@ private OpenCodeToolDef updatePlanToolDefinition()
         "for a real detour or useful detail, not mandatory bookkeeping. Preserve the user's acceptance and current scope.",
         `{"type":"object","properties":{"objective":{"type":"string","description":"A concise, rewritten statement of the task's goal in your own words, not a copy of the user's message or the chat title"},"explanation":{"type":"string","description":"Why a dropped unfinished outcome, changed acceptance, pause, skip or reopening is needed for the requested goal or a concrete finding."},"reopen_steps":{"type":"array","items":{"type":"string"},"description":"Stable IDs of completed outcomes deliberately reopened; explanation must name the defect or changed requirement."},"replace_entire_plan":{"type":"boolean","description":"True only when replacing the whole plan after an explicit user scope change or a concrete explanation"},"plan_mode":{"type":"string","enum":["full","patch"],"description":"Defaults full. Prefer patch for atomic updates of existing outcomes by stable id; omitted rows and fields persist."},"plan":{"type":"array","items":{"type":"object","properties":{"step":{"type":"string","description":"Task step text"},"status":{"type":"string","enum":["pending","in_progress","completed"],"description":"Step status"},"kind":{"type":"string","enum":["research","edit","verify","answer","other"],"description":"Optional evidence category; omitted infers the action. Verification needs a current accepted check."},"done":{"type":"string","description":"Concrete acceptance condition; preserved on later updates when omitted."},"id":{"type":"string","description":"Stable outcome ID; reuse it when updating this step. Omission reuses the matching existing step or assigns an ID."},"evidence":{"type":"array","items":{"type":"string"},"description":"Optional tool-call IDs. Required only by explicit strict planning mode; ordinary progress updates need no receipt citations."},"blocker":{"type":"string","description":"Specific remaining blocker, when any."}},"anyOf":[{"required":["step","status"]},{"required":["id"]}]},"description":"Full checklist, or changed outcome records in patch mode. Omit for small work records, detours or metadata updates; existing outcomes remain unchanged."},"constraints":{"type":"array","items":{"type":"string"},"description":"Current user constraints, retained when omitted."},"decisions":{"type":"array","items":{"type":"string"},"description":"Established decisions and rejected hypotheses needed after compaction; retained when omitted."},"work_context":{"type":["object","null"],"description":"Durable work position under the current outcome. Omitted fields persist; null clears detour context. Current step is bound automatically.","properties":{"step_id":{"type":"string"},"action":{"type":"string"},"next_action":{"type":"string"},"detour_reason":{"type":"string"},"done_when":{"type":"string"},"return_to":{"type":"string"}}},"work_items":{"type":"array","items":{"type":"object","properties":{"step":{"type":"string","description":"Task step text"},"status":{"type":"string","enum":["pending","in_progress","completed","deferred"],"description":"Step status"},"kind":{"type":"string","enum":["research","edit","verify","answer","other"],"description":"Optional evidence category; omitted infers the action. Verification needs a current accepted check."},"done":{"type":"string","description":"Concrete acceptance condition; preserved on later updates when omitted."},"id":{"type":"string","description":"Stable outcome ID; reuse it when updating this step. Omission reuses the matching existing step or assigns an ID."},"evidence":{"type":"array","items":{"type":"string"},"description":"Optional tool-call IDs. Required only by explicit strict planning mode; ordinary progress updates need no receipt citations."},"blocker":{"type":"string","description":"Specific remaining blocker, when any."},"parent_id":{"type":"string","description":"Stable parent outcome ID. Omit to use the active outcome; empty attaches to the objective."},"origin":{"type":"string","enum":["planned","discovery","recovery"]},"reason":{"type":"string","description":"Why unexpected work is needed, or why a follow-up is outside the current objective."},"required":{"type":"boolean","description":"Defaults true: relevant to the current work. Advisory unless strict planning is enabled; user scope and delivery are assessed separately. False records an optional follow-up."}}},"description":"Incremental small actions/discoveries/recovery work. Existing IDs update in place; new records append; omitted records persist. New records need step text; existing records can be updated by id alone."}},"anyOf":[{"required":["plan"]},{"required":["work_items"]},{"required":["work_context"]},{"required":["objective"]},{"required":["constraints"]},{"required":["decisions"]}]}`
     );
+    auto schema = parseJSON(definition.parametersJson);
+    schema["properties"]["parent_id"] = parseJSON(`{"type":"string","description":"Stable main-step ID; omit for main outcomes"}`);
+    schema["properties"]["plan_mode"]["enum"] = JSONValue(["merge","full","patch"]);
+    schema["properties"]["plan_mode"]["description"] = "Defaults merge; preserve omitted rows and fields. Use full for an explicit ordered snapshot.";
+    definition.parametersJson = schema.toString();
+    return definition;
 }
 
 /// The D-native `move` tool, shared by both tool sets. One operation handles
@@ -813,18 +816,20 @@ private OpenCodeToolDef createFolderToolDefinition()
     );
 }
 
-/// Experimental: one level of optional detail under an existing plan step.
+/// Compatibility alias for updating the second level of the current plan.
 private OpenCodeToolDef updateSubplanToolDefinition()
 {
-    return OpenCodeToolDef(
-        "update_subplan",
-        "Create or update temporary substeps under one existing top-level " ~
-        "plan step without replacing the main checklist. parent_step is the " ~
-        "1-based number of that step. The plan array replaces only that " ~
-        "step's substeps. Use this only when the user enabled experimental " ~
-        "nested plans and a real step needs more detail. Explain structural changes and unfinished focus switches; reopen_steps explicitly identifies reopened completed outcomes. One level only.",
-        `{"type":"object","properties":{"parent_step":{"type":"integer","minimum":1,"description":"1-based top-level step number"},"explanation":{"type":"string","description":"Reason for additions, reordering, changed acceptance, pauses, skips or reopening."},"reopen_steps":{"type":"array","items":{"type":"string"}},"plan":{"type":"array","items":{"type":"object","properties":{"step":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]},"kind":{"type":"string","enum":["research","edit","verify","answer","other"]},"done":{"type":"string","description":"Concrete acceptance condition; preserved on later updates when omitted."},"id":{"type":"string","description":"Stable outcome ID; reuse it when updating this step. Omission reuses the matching existing step or assigns an ID."},"evidence":{"type":"array","items":{"type":"string"},"description":"Optional tool-call IDs. Required only by explicit strict planning mode; ordinary progress updates need no receipt citations."},"blocker":{"type":"string","description":"Specific remaining blocker, when any."}},"required":["step","status"]}}},"required":["parent_step","plan"]}`
-    );
+    auto definition = updatePlanToolDefinition();
+    definition.name = "update_subplan";
+    definition.description = "Update detail under one existing main-plan outcome. Prefer parent_id (stable ID); parent_step is a legacy row number. Omitted children persist. This updates the same current plan and never replaces its main outcomes or completes the task.";
+    auto schema = parseJSON(definition.parametersJson);
+    foreach(key;["objective","constraints","decisions","work_context","work_items"])
+        schema["properties"].object.remove(key);
+    schema["properties"]["parent_step"] = parseJSON(`{"type":"integer","minimum":1,"description":"Legacy 1-based main-step row; prefer parent_id"}`);
+    schema["required"] = JSONValue(["plan"]);
+    schema["anyOf"] = parseJSON(`[{"required":["parent_id"]},{"required":["parent_step"]}]`);
+    definition.parametersJson = schema.toString();
+    return definition;
 }
 
 /// Open a local file/directory or web URL with the operating system's default
@@ -5980,16 +5985,16 @@ private ToolExecution runUpdateSubplan(string args, string workspace)
     if (root.type != JSONType.object)
         return ToolExecution("update_subplan",
             "Error: update_subplan requires parent_step and plan.", true);
-    auto parent = "parent_step" in root.object;
-    if (parent is null || parent.type != JSONType.integer ||
-        parent.integer < 1)
-        return ToolExecution("update_subplan",
-            "Error: parent_step must be a 1-based step number.", true);
-    auto result = runUpdatePlan(args, workspace);
+    string parent;
+    if (auto id = "parent_id" in root.object)
+        if (id.type == JSONType.string && id.str.length) parent = " [parent_id: " ~ id.str ~ "]";
+    if (!parent.length)
+        if (auto row = "parent_step" in root.object)
+            if (row.type == JSONType.integer && row.integer >= 1) parent = " for step " ~ to!string(row.integer);
+    if (!parent.length) return ToolExecution("update_subplan","Error: supply a stable parent_id (or legacy parent_step).",true);
+    auto result = runUpdatePlan(args,workspace);
     result.name = "update_subplan";
-    if (!result.failed)
-        result.output = "Subplan for step " ~ to!string(parent.integer) ~
-            ":\n" ~ result.output;
+    if (!result.failed) result.output = "Subplan" ~ parent ~ ":\n" ~ result.output;
     return result;
 }
 

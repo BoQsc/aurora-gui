@@ -1140,8 +1140,9 @@ public void readTaskContract(ref ChatSession session, JSONValue root)
                 if (entry.type == JSONType.string) session.taskArchive ~= entry.str;
         }
     if (auto value = "taskSteps" in root.object) session.taskSteps = taskStepsFromJson(*value);
+    ensurePlanStepIds(session.taskSteps, session.contract.id.length ? session.contract.id : session.objective);
     if (auto value = "nestedPlans" in root.object)
-        session.nestedPlans = nestedPlansFromJson(*value, session.taskSteps.length);
+        session.nestedPlans = nestedPlansFromJson(*value, session.taskSteps);
     if (auto value = "planHistory" in root.object)
         session.planHistory = planHistoryFromJson(*value);
 }
@@ -1186,12 +1187,56 @@ public void restoreActiveTaskState(ref ChatSession session, string text)
     catch (Exception) {}
 }
 
-/// Experimental one-level detail for a single top-level checklist step.
+/// Detail owned by a stable top-level outcome. parentStep is a legacy/cache
+/// index; parentId is authoritative once present.
 public struct NestedPlan
 {
     size_t parentStep; // 1-based index in taskSteps
     TaskStep[] steps;
     bool expanded = true;
+    string parentId;
+}
+
+public void ensurePlanStepIds(ref TaskStep[] steps, string owner)
+{
+    import std.digest.sha : sha256Of;
+    import std.digest : toHexString;
+    foreach (i, ref step; steps)
+        if (!step.id.length)
+            step.id = "step-" ~ sha256Of(owner ~ "\n" ~ to!string(i) ~ "\n" ~ step.text).toHexString()[0 .. 16].idup;
+}
+
+public size_t nestedPlanParentIndex(const ref NestedPlan plan, const(TaskStep)[] parents)
+{
+    if (plan.parentId.length)
+    {
+        foreach (i, step; parents) if (step.id == plan.parentId) return i;
+        return size_t.max;
+    }
+    return plan.parentStep >= 1 && plan.parentStep <= parents.length ? plan.parentStep - 1 : size_t.max;
+}
+
+public NestedPlan[] nestedPlansFromJson(JSONValue value, const(TaskStep)[] parents)
+{
+    auto plans = nestedPlansFromJson(value, parents.length);
+    NestedPlan[] result;
+    foreach (plan; plans)
+    {
+        const legacy = !plan.parentId.length;
+        const parent = nestedPlanParentIndex(plan, parents);
+        if (parent == size_t.max) continue;
+        plan.parentStep = parent + 1;
+        plan.parentId = parents[parent].id;
+        ensurePlanStepIds(plan.steps, plan.parentId);
+        if (legacy && plan.steps.length)
+        {
+            bool complete = true;
+            foreach (step; plan.steps) complete = complete && step.status == "completed";
+            if (complete) plan.expanded = false;
+        }
+        result ~= plan;
+    }
+    return result;
 }
 
 /// Optional nested-plan data is kept separate from the stable top-level steps.
@@ -1202,6 +1247,7 @@ public JSONValue nestedPlansToJson(const(NestedPlan)[] plans)
     {
         JSONValue item;
         item["parentStep"] = cast(long) plan.parentStep;
+        item["parentId"] = plan.parentId;
         item["expanded"] = plan.expanded;
         item["steps"] = taskStepsToJson(plan.steps);
         result.array ~= item;
@@ -1218,11 +1264,14 @@ public NestedPlan[] nestedPlansFromJson(JSONValue value, size_t parentCount)
         if (item.type != JSONType.object) continue;
         auto parent = "parentStep" in item.object;
         auto children = "steps" in item.object;
-        if (parent is null || parent.type != JSONType.integer ||
-            parent.integer < 1 || parent.integer > parentCount ||
+        auto parentId = "parentId" in item.object;
+        const hasId = parentId !is null && parentId.type == JSONType.string && parentId.str.length;
+        if ((!hasId && (parent is null || parent.type != JSONType.integer ||
+            parent.integer < 1 || parent.integer > parentCount)) ||
             children is null || children.type != JSONType.array) continue;
         NestedPlan plan;
-        plan.parentStep = cast(size_t) parent.integer;
+        if (hasId) plan.parentId = parentId.str;
+        if (parent !is null && parent.type == JSONType.integer && parent.integer > 0) plan.parentStep = cast(size_t) parent.integer;
         if (auto expanded = "expanded" in item.object)
             if (expanded.type == JSONType.false_) plan.expanded = false;
         plan.steps = taskStepsFromJson(*children);
@@ -1273,8 +1322,9 @@ public PlanHistoryEntry[] planHistoryFromJson(JSONValue value)
         entry.objective = field("objective");
         entry.status = field("status");
         if (auto f = "steps" in item.object) entry.steps = taskStepsFromJson(*f);
+        ensurePlanStepIds(entry.steps, entry.objective);
         if (auto f = "nestedPlans" in item.object)
-            entry.nestedPlans = nestedPlansFromJson(*f, entry.steps.length);
+            entry.nestedPlans = nestedPlansFromJson(*f, entry.steps);
         if (entry.steps.length || entry.nestedPlans.length || entry.objective.length)
             result ~= entry;
     }
@@ -1794,7 +1844,7 @@ public struct Settings
     bool planHistoryStrip = true;
     bool experimentalChatRedesign; // highly experimental presentation, off by default
     bool experimentalFollowUpDivider = true; // collapsible automatic follow-up UI, on by default
-    bool experimentalNestedPlans; // opt-in one-level substeps in the plan panel
+    bool experimentalNestedPlans = true; // legacy setting; two-level planning is now standard
     // experimental: planmode - stricter, non-templating plan upkeep. Off by
     // default; the Settings dialog owns this switch.
     bool experimentalStrictPlan; // opt-in tracked-plan checklists

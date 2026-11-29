@@ -104,6 +104,7 @@ int main()
             `"plan":[{"step":"Inspect inputs","id":"inspect","status":"pending"},` ~
             `{"step":"Patch parser","id":"patch","status":"pending"}]}`;
         root.injectToolResultForTesting("update_plan", "", false, initial);
+        root.projectTranscriptForTesting();
         auto headers = root.toolGroupHeaderTextsForTesting();
         assert(headers.length == 1 &&
             headers[0].indexOf("Updated the plan") >= 0 &&
@@ -120,6 +121,7 @@ int main()
         // current checklist and name the step whose status changed.
         const patched = `{"plan_mode":"patch","plan":[{"id":"inspect","status":"in_progress"}]}`;
         root.injectToolResultForTesting("update_plan", "", false, patched);
+        root.projectTranscriptForTesting();
         headers = root.toolGroupHeaderTextsForTesting();
         assert(headers.length == 1 &&
             headers[0].indexOf("Updated the plan") >= 0 &&
@@ -137,6 +139,7 @@ int main()
             `{"step":"Inspect inputs","id":"inspect","status":"completed"},` ~
             `{"step":"Patch parser","id":"patch","status":"in_progress"}]}`;
         root.injectToolResultForTesting("update_plan", "", false, progressed);
+        root.projectTranscriptForTesting();
         headers = root.toolGroupHeaderTextsForTesting();
         assert(headers.length == 1 &&
             headers[0].indexOf("Updated the plan") >= 0 &&

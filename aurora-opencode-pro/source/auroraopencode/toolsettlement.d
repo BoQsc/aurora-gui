@@ -6,7 +6,7 @@ import auroraopencode.toolstate : terminalToolState;
 import auroraopencode.orchestrator : OrchestratorDirective, parseOrchestratorDirective,
     orchestratorDirectiveError, experimentalOrchestratorIsRoutingTool;
 import auroraopencode.taskflow : planUpdateText;
-import auroraopencode.taskmutation : nestedPlanError, planReplacementError;
+import auroraopencode.taskmutation : nestedPlanError, planReplacementError, subplanUpdateText;
 import auroraopencode.imagecontext : retireImagesSessionError;
 import auroraopencode.worktracking : readPlanText;
 import auroraopencode.historyrecall : readHistory;
@@ -91,6 +91,7 @@ ToolSettlement settleToolResult(const ref ChatSession session,
         blockerError.length > 0 ? blockerError :
         goalError.length > 0 ? goalError :
         !toolFailed && event.toolName == "update_plan" ? planUpdateText(session, toolArgs) :
+        !toolFailed && event.toolName == "update_subplan" ? subplanUpdateText(session, toolArgs) :
         !toolFailed && (event.toolName == "read_plan" || event.toolName == "read_history") ? planView : event.text;
     // A checked `run` reports no revision of its own: its recipe hashes the
     // declared inputs before and after the steps and fails as stale when they

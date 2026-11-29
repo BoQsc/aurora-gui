@@ -72,12 +72,16 @@ int main(string[] args)
     root.addConversationForTesting(["user"], ["First request"]);
     root.applyPlanForTesting(`{"objective":"Earlier plan","plan":[` ~
         `{"step":"Earlier A","status":"completed"}]}`);
-    root.applyPlanForTesting(`{"objective":"Current plan","plan":[` ~
+    root.applyPlanForTesting(`{"objective":"Current plan","replace_entire_plan":true,"plan":[` ~
         `{"step":"Current A","status":"in_progress"},` ~
         `{"step":"Current B","status":"pending"}]}`);
     root.setArchivedPlansForTesting([planSnapshot("Earlier plan",
         ["Earlier A"])]);
     assert(paint(root, driver), "plan strip baseline did not paint");
+    assert(root.detachedPlanStripCountForTesting()==0,"History must start collapsed");
+    auto historyToggle=root.currentPlanHistoryToggleForTesting();
+    driver.click(Point(historyToggle.x+historyToggle.width/2,historyToggle.y+historyToggle.height/2));
+    assert(paint(root,driver),"History disclosure did not paint");
 
     assert(root.detachedPlanStripCountForTesting() == 2,
         "one rectangle per conversation plan expected, got " ~
@@ -93,13 +97,12 @@ int main(string[] args)
     assert(first.width > 0 && first.height > 0,
         "history strip rectangle has no area");
     {
-        // The rectangles sit on the header row, to the right of the title and
-        // above the objective row.
+        // Revisions occupy their own disclosed row above the objective.
         const objective = root.detachedPlanObjectiveRectForTesting();
         assert(first.y > liveCard.y && first.y < objective.y,
             "the strip is not on the header row");
-        assert(first.x > liveCard.x + 60,
-            "the strip is not to the right of the header text");
+        assert(first.x >= liveCard.x + 12,
+            "the strip escaped the card's left padding");
         assert(first.y + first.height <= objective.y,
             "the strip overlaps the objective row");
         const last = root.detachedPlanStripRectForTesting(
@@ -154,7 +157,7 @@ int main(string[] args)
     assert(paint(root, driver), "hovering the current plan rectangle did not paint");
     assert(root.detachedPlanPreviewIndexForTesting() == 1,
         "hovering the current plan rectangle did not preview it");
-    assert(root.detachedPlanTitleForTesting().indexOf("  ·  2/2") >= 0,
+    assert(root.detachedPlanTitleForTesting().indexOf("History 2/2") >= 0,
         "the current plan preview is not labelled: " ~
         root.detachedPlanTitleForTesting());
     {
@@ -174,7 +177,7 @@ int main(string[] args)
     assert(root.detachedPlanStepCountForTesting() == 1 &&
         root.detachedPlanStepTextForTesting(0) == "Earlier A",
         "preview did not show the earlier plan's steps");
-    assert(root.detachedPlanTitleForTesting().indexOf("  ·  1/2") >= 0,
+    assert(root.detachedPlanTitleForTesting().indexOf("History 1/2") >= 0,
         "preview title does not name the plan: " ~
         root.detachedPlanTitleForTesting());
     // Optional frozen-frame capture for the independent render check.
@@ -241,12 +244,17 @@ int main(string[] args)
 
     // Every plan stays represented while it fits: rectangles shrink instead
     // of dropping plans.
-    const(string)[] many;
+    root.newChatForTesting();root.addConversationForTesting(["user"],["Track revisions"]);
     foreach (i; 0 .. 11)
-        many ~= planSnapshot("Plan " ~ to!string(i + 1),
-            ["Step " ~ to!string(i + 1)]);
-    root.setArchivedPlansForTesting(many);
+        root.applyPlanForTesting(`{"objective":"Plan ` ~ to!string(i+1) ~
+            `","replace_entire_plan":true,"plan":[{"step":"Step ` ~ to!string(i+1) ~ `","status":"pending"}]}`);
+    root.applyPlanForTesting(`{"objective":"Latest plan","replace_entire_plan":true,"plan":[{"step":"Latest step","status":"in_progress"}]}`);
+    root.rebuildForTesting();
     assert(paint(root, driver), "many-plan strip did not paint");
+    assert(root.detachedPlanStripCountForTesting()==0,"Another chat inherited an open history disclosure");
+    historyToggle=root.currentPlanHistoryToggleForTesting();
+    driver.click(Point(historyToggle.x+historyToggle.width/2,historyToggle.y+historyToggle.height/2));
+    assert(paint(root,driver));
     const expected = 12;
     assert(root.detachedPlanStripCountForTesting() == expected,
         "the strip dropped plans: " ~

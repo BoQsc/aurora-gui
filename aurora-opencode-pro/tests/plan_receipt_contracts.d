@@ -40,7 +40,7 @@ int main()
         assert(updated[1].blocker == "Investigating compatibility" && updated[0].evidence == ["read-input"]);
         assert(p.taskSteps[0].status == "in_progress", "Normalization mutated the live plan before validation");
         assert(planUpdateText(p, args).indexOf("[id: test]") >= 0);
-        assert(planUpdateError(p, `{"plan_mode":"patch","plan":[{"id":"typo","status":"completed"}]}`, p.taskSteps).indexOf("unknown outcome ID") >= 0);
+        assert(planUpdateError(p, `{"plan_mode":"patch","plan":[{"id":"typo","status":"completed"}]}`, p.taskSteps).indexOf("unknown stable step ID") >= 0);
         assert(planUpdateError(p, `{"plan_mode":"patch","plan":[{"id":"edit","status":"in_progress"}]}`, p.taskSteps).indexOf("Error:") == 0);
         assert(planUpdateError(p, `{"plan_mode":"patch","plan":[{"id":"test","status":"completed"}]}`, p.taskSteps).length);
         foreach (bad; [

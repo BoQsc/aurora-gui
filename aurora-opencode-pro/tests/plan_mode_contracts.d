@@ -156,7 +156,7 @@ int main()
     TurnPolicy proposalPolicy;
     proposalPolicy.toolsEnabled = true;
     const proposalDecision = decideTurn(proposal, proposalPolicy);
-    assert(proposalDecision.action == TurnAction.settle, "a Plan proposal did not settle");
+    assert(proposalDecision.action == TurnAction.waitInput, "Explicit Plan mode lost its user-owned approval boundary");
     assert(proposalDecision.taskStatus == "waiting_input", proposalDecision.taskStatus);
 
     // Recording a plan is itself the proposal checkpoint. The agent followed
@@ -180,7 +180,7 @@ int main()
     TurnPolicy recordedPolicy;
     recordedPolicy.toolsEnabled = true;
     const recordedDecision = decideTurn(recorded, recordedPolicy);
-    assert(recordedDecision.action == TurnAction.settle,
+    assert(recordedDecision.action == TurnAction.waitInput,
         "a recorded Plan proposal did not settle");
     assert(recordedDecision.taskStatus == "waiting_input",
         recordedDecision.taskStatus);

@@ -24,7 +24,7 @@ int main()
     acceptTaskRequest(s, s.messages[0].content, "request");
     append(s, "inspect", "tool", "Existing documents inspected", "read");
     append(s, "first-write", "tool", "First document saved", "write");
-    const initial = `{"plan":[{"id":"a","step":"First outcome","status":"in_progress","kind":"edit","done":"First document saved"},{"id":"b","step":"Second outcome","status":"pending","kind":"edit","done":"Second document saved"}]}`;
+    const initial = `{"plan_mode":"full","plan":[{"id":"a","step":"First outcome","status":"in_progress","kind":"edit","done":"First document saved"},{"id":"b","step":"Second outcome","status":"pending","kind":"edit","done":"Second document saved"}]}`;
     auto base = parseJSON(initial);
     assert(!planUpdateError(s, initial, null).length);
     s.taskSteps = normalizedPlan(s, base["plan"], null);

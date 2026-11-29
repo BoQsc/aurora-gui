@@ -50,6 +50,7 @@ parser.add_argument('fixtures', nargs='*', default=['liveness_contracts', 'execu
                        'exit_checkpoint_contracts', 'composer_store_contracts', 'composer_suggestion_ui_contracts', 'followup_suggestions_ui_contracts', 'goal_mode_contracts', 'output_recovery_contracts', 'resilient_loop_contracts',
                        'engine_policy_contracts', 'answer_contract_contracts', 'diagnosis_intent_contracts', 'compaction_working_set_contracts', 'goal_planning_contracts', 'continuation_ownership_contracts', 'queued_followup_contracts', 'request_scope_contracts', 'projection_cache_contracts', 'verification_revision_contracts', 'inline_verification_contracts', 'checked_run_contracts', 'repeat_call_contracts', 'plan_progress_contracts', 'retry_policy_contracts', 'tool_protocol_contracts', 'tool_resource_contracts', 'attachment_collection_contracts', 'orchestration_ownership_contracts', 'orchestrator_headless_smoke', 'actor_mailbox_contracts', 'conversation_projection_contracts', 'conversation_metadata_contracts', 'conversation_registry_contracts', 'conversation_job_contracts', 'actor_owner_performance_contracts', 'scheduler_shutdown_contracts'])
 parser.set_defaults(fixtures=parser.get_default('fixtures') + [
+    'two_level_plan_contracts', 'two_level_plan_ui_contracts',
     'active_observation_contracts', 'source_observation_contracts',
     'failed_check_observation_contracts',
     'failed_check_guidance_contracts',
@@ -103,7 +104,7 @@ for fixture in ['filesystem_host', *args.fixtures]:
         harness_output = directory / (fixture + '-harness') / 'result.json'
         print('HARNESS', fixture, 'via', harness.name, flush=True)
         if fixture == 'agent_rewrite_actor_contracts':
-            subprocess.run([sys.executable, str(harness)], cwd=package, check=True, timeout=150)
+            subprocess.run([sys.executable, str(harness)], cwd=package, check=True, timeout=900)
             print('PASS', fixture, flush=True)
             continue
         subprocess.run([sys.executable, str(harness), '--build',

@@ -27,8 +27,8 @@ int main()
     foreach (tool; builtinToolDefinitions())
         if (tool.name == "update_plan")
         {
-            assert(tool.description.indexOf("live") >= 0 ||
-                tool.description.indexOf("revise") >= 0,
+            assert(tool.description.indexOf("one advisory plan") >= 0 &&
+                tool.description.indexOf("stable") >= 0,
                 "update_plan does not describe the plan as a live state");
             assert(tool.description.indexOf("Follow the steps in order") < 0,
                 "update_plan still requires rigid step order");
@@ -53,7 +53,7 @@ int main()
 
     const prompt = root.systemPromptViewerTextForTesting();
     root.dismissPopupForTesting();
-    assert(prompt.indexOf("Planning is optional") >= 0 && prompt.indexOf("provisional map") >= 0,
+    assert(prompt.indexOf("Planning is advisory") >= 0 && prompt.indexOf("Small requests need no plan") >= 0,
         "Live prompt lost advisory planning");
     assert(prompt.indexOf("original scope") >= 0 && prompt.indexOf("delivery assessment") >= 0,
         "Live prompt lost original user scope or outcome assessment");

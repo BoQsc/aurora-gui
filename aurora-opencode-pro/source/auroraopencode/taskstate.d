@@ -572,7 +572,20 @@ string taskStateContext(const ref ChatSession s, size_t budget = 12000)
     import auroraopencode.controlhistory : pendingRecoveryIndex;
     const recovery=pendingRecoveryIndex(s);
     if (recovery != size_t.max) line("Current recovery (supersedes prior recovery notes):\n" ~ taskExcerpt(s.messages[recovery].content,2000) ~ "\n");
-    foreach (step; s.taskSteps) if (step.status != "completed") line("Plan position (advisory) " ~ step.id ~ ": " ~ step.text ~ "\n");
+    // Advisory detail must not crowd out source, user context or real failures.
+    if (s.taskSteps.length) line("Current advisory plan " ~ s.contract.id ~ "; read_plan recovers full detail:\n");
+    foreach (i, step; s.taskSteps)
+    {
+        line("Outcome [" ~ step.id ~ "] [" ~ step.status ~ "] " ~ step.text ~ "; done: " ~ step.done ~ "\n");
+        foreach (plan; s.nestedPlans)
+            if (nestedPlanParentIndex(plan,s.taskSteps)==i)
+            {
+                size_t done; foreach(child;plan.steps)if(child.status=="completed")++done;
+                line("  Subplan parent_id=" ~ step.id ~ "; " ~ to!string(done) ~ "/" ~ to!string(plan.steps.length) ~ " detail steps recorded.\n");
+                if(step.status=="in_progress")foreach(child;plan.steps)
+                    line("  Detail [" ~ child.id ~ "] [" ~ child.status ~ "] " ~ child.text ~ "\n");
+            }
+    }
     foreach_reverse (saved; s.taskArchive)
     {
         ChatSession background; restoreActiveTaskState(background,saved);

@@ -54,6 +54,9 @@ the pending message's explicit Send now action remains an interruption.
   unfinished user outcomes binding. Use an evidenced dependency for a real
   user constraint or unavailable external prerequisite after independent work;
   do not replace it with unrelated tool activity or fabricate completion.
+  For larger work, maintain one current plan of stable outcomes and put detail
+  beneath each outcome using its ID. Merge ordinary updates; keep completed
+  work and evidence. See [two-level planning](docs/two-level-planning.md).
 - Keep recovery policy in the shared owner. Historical control messages stay
   saved, but provider requests contain one fresh task state rather than stacked
   checkpoint instructions. See [agent control](docs/agent-control-rewrite.md).

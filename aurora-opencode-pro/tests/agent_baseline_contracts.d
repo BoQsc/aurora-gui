@@ -80,16 +80,18 @@ int main()
     const followup = `{"explanation":"The check exposed a remaining edge case","plan":[{"step":"Implement","status":"completed"},{"step":"Fix discovered edge case","status":"in_progress"},{"step":"Recheck","status":"pending"}]}`;
     assert(planUpdateError(session, followup, session.taskSteps).length == 0);
     applyTaskPlan(session, followup);
-    assert(session.taskSteps.length == 3 && session.taskSteps[1].text == "Fix discovered edge case",
-        "A revised complete plan silently retained obsolete checklist rows");
+    assert(session.taskSteps.length == 4 && session.taskSteps[1].text == "Check" && session.taskSteps[2].text == "Fix discovered edge case",
+        "A merged update discarded completed work or displaced existing outcomes");
     assert(unfinishedTask(session), "A necessary discovered follow-up was lost");
     const invalid = `{"plan":[{"step":"A","status":"in_progress"},{"step":"B","status":"in_progress"}]}`;
-    assert(planUpdateError(session, invalid, session.taskSteps).length > 0);
+    assert(planUpdateError(session, invalid, session.taskSteps).length == 0,
+        "An advisory plan prevented concurrent work");
     foreach (tool; builtinToolDefinitions()) if (tool.name == "update_plan")
     {
         const schema = parseJSON(tool.parametersJson);
-        assert(schema["properties"].object.length == 2);
-        assert(schema["properties"]["plan"]["items"]["properties"].object.length == 2);
+        assert("parent_id" in schema["properties"].object);
+        assert("id" in schema["properties"]["plan"]["items"]["properties"].object);
+        assert(!("maxItems" in schema["properties"]["plan"].object));
         assert(tool.description.length < 500, "Default plan schema still teaches custom bookkeeping");
     }
     writeln("PASS complete plan snapshots, discovered follow-ups, separate verification and compact tool schema");

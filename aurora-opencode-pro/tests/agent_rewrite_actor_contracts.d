@@ -17,7 +17,7 @@ import std.stdio : writeln;
 int main()
 {
     const base = environment.get("AURORA_CONTRACT_PROVIDER_BASE", ""); assert(base.length);
-    foreach (mode; ["task", "goal", "restored"])
+    foreach (mode; ["task", "goal", "restored", "planned"])
     {
     const persistent=mode=="goal";
     const workspace = buildPath(tempDir(),"aurora-rewrite-actor-"~mode~"-"~to!string(MonoTime.currTime.ticks));
@@ -42,6 +42,7 @@ int main()
     initial.taskSteps = [TaskStep("Provisional implementation step", "pending")];
     TaskWorkItem provisional; provisional.required=true; provisional.step=TaskStep("Provisional substep", "pending");
     initial.contract.workItems=[provisional];
+    if(mode=="planned"){initial.taskSteps=null;initial.contract.workItems=null;}
     ActorConfiguration c; c.baseUrl=base; c.apiKey="fixture"; c.workspace=mode=="restored"?shadow:workspace; c.quickTitle=false;
     c.recordTrace=true; c.request.toolsEnabled=true; c.request.contextLimit=64000; c.request.availableTools=nativeOnlyToolDefinitions();
     c.request.baseSystemPrompt=buildSystemPrompt(true,workspace,"win32","auto");
@@ -63,6 +64,13 @@ int main()
     assert(!view.model.queuedFollowUps.length&&!view.model.queuedGuidance.length);
     if (persistent) assert(view.model.goalStatus=="completed", "The persistent goal did not finish");
     if(mode=="restored")assert(!exists(buildPath(shadow,"controller.py")),"Restoration executed tools against the shadow source");
+    if(mode=="planned")
+    {
+        assert(view.model.taskSteps.length==2 && view.model.taskSteps[0].id=="implementation");
+        assert(view.model.nestedPlans.length==1 && view.model.nestedPlans[0].parentId=="implementation");
+        assert(view.model.nestedPlans[0].steps.length==2 && !view.model.nestedPlans[0].expanded);
+        assert(view.model.taskSteps[0].status=="in_progress","Advisory plan status was rewritten to satisfy completion");
+    }
     actor.close();
     write("rewrite-actor-"~mode~"-trace.json",actor.recordedTrace());
     write("rewrite-actor-"~mode~"-final.json",actor.finalSnapshot());

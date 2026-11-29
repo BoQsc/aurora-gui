@@ -38,9 +38,32 @@ class Provider(http.server.BaseHTTPRequestHandler):
             delta = {'tool_calls': [{'index': 0, 'id': call, 'type': 'function',
                      'function': {'name': name, 'arguments': json.dumps(arguments)}}]}
             reason = 'tool_calls'
-        if number == 2:
+        planned = mode == 'rewrite-planned'
+        attempt = number
+        if planned and number >= 6:
+            number -= 3
+        if planned and attempt == 3:
+            definitions = {t['function']['name']: t['function'] for t in request['tools']}
+            assert 'parent_id' in definitions['update_plan']['parameters']['properties']
+            tool('update_plan', {'plan': [
+                {'id': 'implementation', 'step': 'Deliver the requested behavior', 'status': 'in_progress'},
+                {'id': 'delivery', 'step': 'Verify the complete result', 'status': 'pending'}]}, 'main-plan')
+        elif planned and attempt == 4:
+            tool('update_plan', {'parent_id': 'implementation', 'plan': [
+                {'id': 'source', 'step': 'Implement the behavior', 'status': 'in_progress'},
+                {'id': 'behavior', 'step': 'Check and repair the result', 'status': 'pending'}]}, 'detail-plan')
+        elif planned and attempt == 5:
+            tool('update_plan', {'parent_id': 'implementation', 'plan': [
+                {'id': 'source', 'step': 'Implement the existing module interface'}]}, 'refine-detail')
+        elif planned and attempt == 11:
+            tool('update_plan', {'parent_id': 'implementation', 'plan': [
+                {'id': 'source', 'status': 'completed'}, {'id': 'behavior', 'status': 'completed'}]}, 'finish-detail')
+        elif number == 2:
             delta = {'content': '<｜DSML｜calls><｜DSML｜invoke name="write"><｜DSML｜parameter name="filePath">controller.py</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜calls>'}
         elif number == 3:
+            if planned:
+                text = '\n'.join(m.get('content', '') for m in request['messages'] if isinstance(m.get('content'), str))
+                assert 'Subplan parent_id=implementation' in text and 'Detail [source]' in text
             tool('write', {'filePath': 'controller.py', 'content': 'VALUE = 41\n'}, 'create')
         elif number == 4:
             tool('verify', {'inputs': ['controller.py'], 'steps': steps}, 'failed-behavior')
@@ -77,16 +100,18 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 env = dict(os.environ, AURORA_CONTRACT_PROVIDER_BASE=f'http://127.0.0.1:{server.server_port}/v1')
 try:
     completed = subprocess.run([sys.executable, 'tests/run_architecture_checks.py', 'agent_rewrite_actor_contracts'],
-                               cwd=package, env=env, timeout=90)
+                               cwd=package, env=env, timeout=900)
     if completed.returncode:
         folder = package / 'build/agent-rewrite-offline'; folder.mkdir(exist_ok=True)
         (folder/'requests.json').write_text(json.dumps(requests,indent=2))
         print('FAILED at',len(requests),'provider attempts; requests saved to',folder,flush=True)
     assert completed.returncode == 0, 'Native actor fixture failed'
-    assert counts == {'rewrite-task': 8, 'rewrite-goal': 9, 'rewrite-restored': 8}, f'Unexpected work/recovery loop: {counts}'
+    assert counts == {'rewrite-task': 8, 'rewrite-goal': 9, 'rewrite-restored': 8, 'rewrite-planned': 12}, f'Unexpected work/recovery loop: {counts}'
     assert all(r.get('tool_choice') != 'required' and not isinstance(r.get('tool_choice'), dict) for r in requests), 'Unfinished work forced tool selection'
     folder = package / 'build/agent-control-rewrite'; folder.mkdir(exist_ok=True)
     (folder/'offline-actor-requests.json').write_text(json.dumps(requests,indent=2))
-    print('PASS offline provider: task=8 attempts/4 native operations; goal=9 attempts/5 native operations; restored=8 attempts/4 native operations on actual source; no required tool choice, Continue or user input')
+    planning = package / 'build/two-level-planning'; planning.mkdir(exist_ok=True)
+    (planning/'offline-actor-requests.json').write_text(json.dumps(requests,indent=2))
+    print('PASS offline provider: task=8 attempts, goal=9, restored=8, two-level plan=12; provider/tool failures recover on actual source; no required tool choice, Continue or user input')
 finally:
     server.shutdown()

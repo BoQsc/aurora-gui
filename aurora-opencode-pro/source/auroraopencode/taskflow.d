@@ -952,17 +952,19 @@ void rememberPlanRevision(ref ChatSession session, JSONValue root, const(TaskSte
 bool incrementalPlan(JSONValue root)
 {
     auto mode = "plan_mode" in root.object;
-    return mode !is null && mode.type == JSONType.string && mode.str == "patch";
+    if ("replace_entire_plan" in root.object && root["replace_entire_plan"].type == JSONType.true_) return false;
+    return mode is null || (mode.type == JSONType.string && mode.str != "full");
 }
 
 // Validate before the tolerant persistence parser can discard malformed rows.
 string planShapeError(JSONValue root)
 {
     if (auto mode = "plan_mode" in root.object)
-        if (mode.type != JSONType.string || !["full", "patch"].canFind(mode.str))
-            return "Error: plan_mode must be full or patch.";
+        if (mode.type != JSONType.string || !["merge", "full", "patch"].canFind(mode.str))
+            return "Error: plan_mode must be merge, full or patch.";
     const patch = incrementalPlan(root);
-    if (patch && "replace_entire_plan" in root.object && root["replace_entire_plan"].type == JSONType.true_)
+    if ("plan_mode" in root.object && root["plan_mode"].str == "patch" &&
+        "replace_entire_plan" in root.object && root["replace_entire_plan"].type == JSONType.true_)
         return "Error: patch mode cannot replace the plan.";
     auto plan = "plan" in root.object;
     if (plan is null)
@@ -983,14 +985,18 @@ string planShapeError(JSONValue root)
                 if (value.type != JSONType.string) return "Error: plan." ~ key ~ " must be a string.";
         if (patch)
         {
-            if (!("id" in row.object) || !row["id"].str.strip().length)
-                return "Error: patch updates require an existing stable id; use read_plan for IDs.";
-            const id = row["id"].str;
-            if (id in seen) return "Error: update each outcome ID once per call: " ~ id;
-            seen[id] = true;
+            const id = "id" in row.object ? row["id"].str.strip() : "";
+            if (!id.length && (!("step" in row.object) || !("status" in row.object)))
+                return "Error: update an existing stable id, or add a new step with its text and status.";
         }
         else if (!("step" in row.object) || !row["step"].str.strip().length || !("status" in row.object))
             return "Error: full plan rows require step and status. For existing outcomes use plan_mode patch and id.";
+        if (auto id = "id" in row.object)
+            if (id.str.strip().length)
+            {
+                if (id.str in seen) return "Error: update each outcome ID once per call: " ~ id.str;
+                seen[id.str] = true;
+            }
         if (auto value = "status" in row.object)
             if (!["pending", "in_progress", "completed"].canFind(value.str)) return "Error: invalid plan status.";
         if (auto value = "step" in row.object)
@@ -1008,20 +1014,27 @@ string planShapeError(JSONValue root)
 }
 
 TaskStep[] normalizedPlan(const ref ChatSession session, JSONValue value, const(TaskStep)[] previous,
-    bool retainCompleted = true, bool patch = false)
+    bool retainCompleted = true, bool patch = false, string owner = "")
 {
-    if (!experimentalStrictPlanEnabled()) retainCompleted = false;
     if (patch)
     {
         auto merged = taskStepsToJson(previous);
         foreach (i, ref row; merged.array)
         {
-            // Storage uses text; the tool interface uses step.
             row["step"] = row["text"]; row.object.remove("text");
             row["kind"] = reconciledPlanKind(previous[i]);
-            foreach (update; value.array)
-                if (update["id"].str == row["id"].str)
-                    foreach (key, field; update.object) row[key] = field;
+        }
+        foreach (update; value.array)
+        {
+            const id = "id" in update.object ? update["id"].str : "";
+            const text = "step" in update.object ? update["step"].str : "";
+            size_t at = merged.array.length;
+            foreach (i, row; merged.array)
+                if ((id.length && "id" in row.object && row["id"].str == id) ||
+                    (!id.length && text.length && row["step"].str == text))
+                { at = i; break; }
+            if (at == merged.array.length) merged.array ~= update;
+            else foreach (key, field; update.object) merged.array[at][key] = field;
         }
         value = merged;
     }
@@ -1061,7 +1074,7 @@ TaskStep[] normalizedPlan(const ref ChatSession session, JSONValue value, const(
                 else if (!step.evidence.length) step.evidence = old.evidence.dup;
                 break;
             }
-        if (!step.id.length) step.id = "step-" ~ sha256Of(session.contract.id ~ "\n" ~ step.text).toHexString()[0 .. 16].idup;
+        if (!step.id.length) step.id = "step-" ~ sha256Of(session.contract.id ~ "\n" ~ owner ~ "\n" ~ step.text).toHexString()[0 .. 16].idup;
         if (!step.kind.length) step.kind = inferredPlanKind(step.text);
         if (!step.done.length) step.done = step.text;
         if (experimentalStrictPlanEnabled() && step.status == "completed" && !step.evidence.length)
@@ -1095,6 +1108,11 @@ TaskStep[] normalizedPlan(const ref ChatSession session, JSONValue value, const(
 string planUpdateText(const ref ChatSession session, string arguments)
 {
     const root = parseJSON(arguments);
+    if ("parent_id" in root.object)
+    {
+        import auroraopencode.taskmutation : subplanUpdateText;
+        return subplanUpdateText(session,arguments);
+    }
     const replacement = "replace_entire_plan" in root.object && root["replace_entire_plan"].type == JSONType.true_;
     const(TaskStep)[] steps = "plan" in root.object ? normalizedPlan(session, root["plan"], session.taskSteps, !replacement, incrementalPlan(root)) : session.taskSteps;
     auto output = appender!string();
@@ -1109,7 +1127,7 @@ string planUpdateText(const ref ChatSession session, string arguments)
             foreach (change; changes) output.put("\n- " ~ change);
         else output.put("\n- No checklist changes.");
     }
-    if (experimentalStrictPlanEnabled() && "plan" in root.object) foreach (i, step; steps)
+    if ("plan" in root.object) foreach (i, step; steps)
     {
         const marker = step.status == "completed" ? "[x]" : step.status == "in_progress" ? "[>]" : "[ ]";
         output.put("\n" ~ to!string(i + 1) ~ ". " ~ marker ~ " " ~ step.text);
@@ -1302,16 +1320,19 @@ NestedPlan[] retainNestedWork(const(TaskStep)[] previous, const(TaskStep)[] step
 {
     NestedPlan[] result;
     foreach (plan; plans)
-        if (plan.parentStep >= 1 && plan.parentStep <= previous.length)
+        if (nestedPlanParentIndex(plan, previous) != size_t.max)
         {
-            const parent = previous[plan.parentStep - 1];
+            const parent = previous[nestedPlanParentIndex(plan, previous)];
             foreach (i, step; steps)
                 if ((parent.id.length && step.id == parent.id) || (!parent.id.length && step.text == parent.text))
                 {
                     TaskStep[] children;
                     foreach (child; plan.steps)
                         children ~= TaskStep(child.text, child.status, child.id, child.kind, child.done, child.evidence.dup, child.blocker);
-                    result ~= NestedPlan(i + 1, children, plan.expanded);
+                    auto retained = NestedPlan(i + 1, children, plan.expanded);
+                    retained.parentId = step.id;
+                    if (parent.status != "in_progress" && step.status == "in_progress") retained.expanded = true;
+                    result ~= retained;
                     break;
                 }
         }
@@ -1326,6 +1347,15 @@ string planUpdateError(const ref ChatSession session, string arguments, const(Ta
     if (root.type != JSONType.object) return "Error: update_plan requires an object.";
     const shapeError = planShapeError(root);
     if (shapeError.length) return shapeError;
+    if (incrementalPlan(root))
+        if (auto rows = "plan" in root.object)
+            foreach (row; rows.array)
+                if ("id" in row.object && (!("step" in row.object) || !("status" in row.object)))
+                {
+                    bool found;
+                    foreach (step; previous) if (step.id == row["id"].str) found=true;
+                    if (!found) return "Error: unknown stable step ID. Add a new outcome with step and status, or reuse an existing ID.";
+                }
     if (!experimentalStrictPlanEnabled())
     {
         if (auto explanation = "explanation" in root.object)
@@ -1333,8 +1363,8 @@ string planUpdateError(const ref ChatSession session, string arguments, const(Ta
         const(TaskStep)[] steps = previous;
         if (auto plan = "plan" in root.object)
         {
-            // An empty array clears the ordinary plan. Only the tracked mode
-            // requires at least one outcome.
+            // An empty merge is a no-op; explicit replacement can clear the
+            // ordinary plan. Tracked mode requires at least one outcome.
             if (plan.type != JSONType.array)
                 return "Error: plan must be an array.";
             foreach (row; plan.array)
@@ -1366,12 +1396,12 @@ string planUpdateError(const ref ChatSession session, string arguments, const(Ta
                             return "Error: '" ~ id.str ~ "' is an action ID. Update it in work_items, not plan. " ~
                                 "read_plan view=details collection=outcomes returns outcome IDs; collection=actions returns action IDs.";
             }
-    if (incrementalPlan(root) && "plan" in root.object)
+    if ("plan_mode" in root.object && root["plan_mode"].str == "patch" && "plan" in root.object)
         foreach (row; root["plan"].array)
         {
             bool found;
-            foreach (old; previous) if (old.id == row["id"].str) { found = true; break; }
-            if (!found) return "Error: unknown outcome ID: " ~ row["id"].str ~ ". Use read_plan; patch mode only updates existing outcomes.";
+            foreach (old; previous) if ("id" in row.object && old.id == row["id"].str) { found = true; break; }
+            if (!found) return "Error: patch mode updates existing stable IDs; use merge mode to add a new outcome.";
         }
     bool update;
     foreach (key; ["plan", "work_items", "work_context", "objective", "constraints", "decisions"]) if (key in root.object) update = true;

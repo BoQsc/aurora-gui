@@ -133,13 +133,6 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
         else
         {
             system.content = policy.baseSystemPrompt;
-            if (policy.nestedPlans)
-                system.content ~= "\n# Experimental nested plans\n" ~
-                    "When one existing plan step needs a detailed " ~
-                    "checklist, use update_subplan with its 1-based " ~
-                    "parent_step. This adds one collapsible level without " ~
-                    "replacing the main plan. Keep the parent step " ~
-                    "in_progress until its outcome is complete.\n";
             system.content ~= policy.planPrompt;
             if (focus)
                 system.content ~= "\nObservation state: unchanged source has already been inspected repeatedly. Reuse its retained contents; identify the actual missing fact before requesting another observation.\n";
@@ -178,7 +171,6 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
             if (policy.diagnosticReview && !diagnosticToolAllowed(tool.name)) continue;
             if (tool.name == "screen" && !desktop.observe) continue;
             if (tool.name == "computer" && !desktop.input) continue;
-            if (!policy.nestedPlans && tool.name == "update_subplan") continue;
             if (!goalActive(session) && tool.name == "goal_complete") continue;
             result.tools ~= compactContextTool(tool, policy.contextLimit);
         }

@@ -1614,22 +1614,20 @@ int main(string[] args)
         writeln("project post-edit hooks run and report verification failures");
     }
 
-    // update_plan renders a checked list and enforces a single in-progress
-    // step, so the transcript can show the plan.
+    // Updates are reconciled by the conversation owner; a standalone tool
+    // cannot render a merged current plan without that state.
     {
         auto result = executeTool(makeCall("update_plan",
             `{"explanation":"starting","plan":[{"step":"read","status":"completed"},{"step":"write","status":"in_progress"},{"step":"test","status":"pending"}]}`),
             dir);
         assert(!result.failed, "update_plan failed: " ~ result.output);
-        assert(result.output.indexOf("[x] read") >= 0 &&
-            result.output.indexOf("[>] write") >= 0 &&
-            result.output.indexOf("[ ] test") >= 0,
+        assert(result.output.indexOf("submitted") >= 0,
             "update_plan output wrong: " ~ result.output);
         auto bad = executeTool(makeCall("update_plan",
             `{"plan":[{"step":"a","status":"in_progress"},{"step":"b","status":"in_progress"}]}`),
             dir);
-        assert(bad.failed, "update_plan must reject two in_progress steps");
-        writeln("update_plan renders steps and enforces one in-progress step");
+        assert(!bad.failed, "An advisory update must allow concurrent work");
+        writeln("update_plan submits merge updates for stateful reconciliation");
 
         foreach (definitions; [builtinToolDefinitions(), nativeOnlyToolDefinitions()])
         {

@@ -6738,6 +6738,8 @@ private final class PlanCard : Widget
     private string _acceptanceDetail;
     private string[] _texts;
     private string[] _statuses;
+    private string[] _ids;
+    private const(NestedPlan)[] _liveNestedPlans;
     // experimental: optional one-level substeps, never part of the main count
     private const(NestedPlan)[] _nestedPlans;
     private bool _showNested;
@@ -6773,9 +6775,12 @@ private final class PlanCard : Widget
     private string _liveAcceptanceDetail;
     private string[] _liveTexts;
     private string[] _liveStatuses;
-    // Conversation plans, oldest first: one snapshot per plan, not per
-    // revision. The live plan is the last entry.
-    private PlanHistoryEntry[] _plans;
+    private string[] _liveIds;
+    private string _conversationId;
+    private bool _historyExpanded;
+    private Rect _historyToggleRect;
+    // Retained revisions, oldest first, disclosed only through History.
+    private const(PlanHistoryEntry)[] _plans;
     private bool _showHistory;
     // Index into `_plans` while a strip rectangle is hovered; -1 is live.
     private int _previewIndex = -1;
@@ -6835,25 +6840,33 @@ private final class PlanCard : Widget
     void update(string objective, const(TaskStep)[] steps, string status,
         const(NestedPlan)[] nestedPlans = null, bool showNested = false,
         bool checklistStale = false, const(SubagentEntry)[] subagents = null,
-        const(PlanHistoryEntry)[] plans = null, bool showHistory = false)
+        const(PlanHistoryEntry)[] plans = null, bool showHistory = false,
+        string conversationId = "")
     {
+        if (_conversationId != conversationId)
+        {
+            _conversationId=conversationId;_historyExpanded=false;
+            clearHistoryPreview();clearStepTip();invalidate();
+        }
         string[] texts;
         string[] statuses;
+        string[] ids;
         string acceptanceDetail;
         foreach (step; steps)
         {
             texts ~= step.text;
             statuses ~= step.status;
+            ids ~= step.id;
             if (step.status == "in_progress" && step.done.length && step.done != step.text)
                 acceptanceDetail = "\nDone when: " ~ step.done;
             if (step.blocker.length) acceptanceDetail ~= "\nBlocked: " ~ step.blocker;
         }
         SubagentEntry[] subagentCopy;
         foreach (entry; subagents) subagentCopy ~= entry;
-        PlanHistoryEntry[] planCopy = copyPlanHistory(plans);
-        if (!showNested && !_showNested && objective == _liveObjective &&
+        const planCopy = plans;
+        if (showNested == _showNested && sameNestedPlans(nestedPlans,_liveNestedPlans) && objective == _liveObjective &&
             status == _liveStatus &&
-            texts == _liveTexts && statuses == _liveStatuses &&
+            texts == _liveTexts && statuses == _liveStatuses && ids == _liveIds &&
             acceptanceDetail == _liveAcceptanceDetail &&
             checklistStale == _checklistStale &&
             subagentCopy == _subagents && showHistory == _showHistory &&
@@ -6866,7 +6879,8 @@ private final class PlanCard : Widget
         _liveStatuses = statuses;
         _plans = planCopy;
         _showHistory = showHistory;
-        _nestedPlans = nestedPlans;
+        _liveIds = ids;
+        _liveNestedPlans = copyNestedPlans(nestedPlans);
         _showNested = showNested;
         _subagents = subagentCopy;
         if (_previewIndex >= cast(int) _plans.length) clearHistoryPreview();
@@ -6875,53 +6889,43 @@ private final class PlanCard : Widget
         invalidate();
     }
 
-    private static PlanHistoryEntry[] copyPlanHistory(const(PlanHistoryEntry)[] history)
+    private static NestedPlan[] copyNestedPlans(const(NestedPlan)[] plans)
     {
-        PlanHistoryEntry[] result;
-        foreach (entry; history)
+        NestedPlan[] result;
+        foreach(plan;plans)
         {
-            TaskStep[] steps;
-            foreach (step; entry.steps)
-                steps ~= TaskStep(step.text, step.status, step.id, step.kind,
-                    step.done, step.evidence.dup, step.blocker);
-            NestedPlan[] nested;
-            foreach (plan; entry.nestedPlans)
-            {
-                NestedPlan copy;
-                copy.parentStep = plan.parentStep;
-                copy.expanded = plan.expanded;
-                foreach (child; plan.steps)
-                    copy.steps ~= TaskStep(child.text, child.status, child.id,
-                        child.kind, child.done, child.evidence.dup, child.blocker);
-                nested ~= copy;
-            }
-            PlanHistoryEntry copy;
-            copy.at = entry.at;
-            copy.source = entry.source;
-            copy.explanation = entry.explanation;
-            copy.objective = entry.objective;
-            copy.status = entry.status;
-            copy.steps = steps;
-            copy.nestedPlans = nested;
-            result ~= copy;
+            auto copy=NestedPlan(plan.parentStep,null,plan.expanded);copy.parentId=plan.parentId;
+            foreach(step;plan.steps)copy.steps~=TaskStep(step.text,step.status,step.id,step.kind,step.done,step.evidence.dup,step.blocker);
+            result~=copy;
         }
         return result;
     }
-
-    /// Cheap change test: a different plan count, or a plan with different
-    /// contents, means the strip and previews must be rebuilt.
-    private static bool samePlanList(const(PlanHistoryEntry)[] a,
-        const(PlanHistoryEntry)[] b)
+    private static bool samePlanSteps(const(TaskStep)[] a,const(TaskStep)[] b)
     {
-        if (a.length != b.length) return false;
-        foreach (i; 0 .. a.length)
-            if (a[i].objective != b[i].objective ||
-                a[i].steps.length != b[i].steps.length)
-                return false;
+        if(a.length!=b.length)return false;
+        foreach(i;0..a.length)
+            if(a[i].id!=b[i].id || a[i].text!=b[i].text || a[i].status!=b[i].status || a[i].kind!=b[i].kind ||
+                a[i].done!=b[i].done || a[i].blocker!=b[i].blocker || a[i].evidence!=b[i].evidence)return false;
+        return true;
+    }
+    private static bool sameNestedPlans(const(NestedPlan)[] a,const(NestedPlan)[] b)
+    {
+        if(a.length!=b.length)return false;
+        foreach(i;0..a.length)
+            if(a[i].parentId!=b[i].parentId || a[i].parentStep!=b[i].parentStep || a[i].expanded!=b[i].expanded ||
+                !samePlanSteps(a[i].steps,b[i].steps))return false;
+        return true;
+    }
+    private static bool samePlanList(const(PlanHistoryEntry)[] a,const(PlanHistoryEntry)[] b)
+    {
+        if(a.length!=b.length)return false;
+        foreach(i;0..a.length)
+            if(a[i].at!=b[i].at || a[i].objective!=b[i].objective || a[i].status!=b[i].status ||
+                a[i].explanation!=b[i].explanation || !samePlanSteps(a[i].steps,b[i].steps) ||
+                !sameNestedPlans(a[i].nestedPlans,b[i].nestedPlans))return false;
         return true;
     }
 
-    /// Render the live plan, unless a history preview is showing.
     private void applyLivePlan()
     {
         _objective = _liveObjective;
@@ -6929,6 +6933,8 @@ private final class PlanCard : Widget
         _acceptanceDetail = _liveAcceptanceDetail;
         _texts = _liveTexts;
         _statuses = _liveStatuses;
+        _ids = _liveIds;
+        _nestedPlans = _liveNestedPlans;
     }
 
     private bool previewing() const
@@ -6937,8 +6943,7 @@ private final class PlanCard : Widget
     }
 
     /// Render one earlier revision in place of the live plan. Only the rendered
-    /// fields change: nesting and subagent rows stay live and are hidden while
-    /// a preview is showing.
+    /// fields change, including the matching historical child plans.
     private void applyHistoryPreview()
     {
         if (!previewing())
@@ -6964,6 +6969,8 @@ private final class PlanCard : Widget
         _acceptanceDetail = acceptanceDetail;
         _texts = texts;
         _statuses = statuses;
+        _ids = null; foreach(step;entry.steps)_ids ~= step.id;
+        _nestedPlans = entry.nestedPlans;
     }
 
     /// Drop the preview and show the live plan again. Called when the pointer
@@ -6979,21 +6986,22 @@ private final class PlanCard : Widget
     private const(NestedPlan)* nestedFor(size_t index) const
     {
         // A previewed revision shows its own steps only; nesting is live state.
-        if (!_showNested || previewing()) return null;
+        if (!_showNested || index >= _texts.length) return null;
         foreach (ref plan; _nestedPlans)
-            if (plan.parentStep == index + 1) return &plan;
+            if ((plan.parentId.length && index < _ids.length && plan.parentId == _ids[index]) ||
+                (!plan.parentId.length && plan.parentStep == index + 1)) return &plan;
         return null;
     }
 
     private size_t nestedParentAt(int pointerY) const
     {
         if (!_showNested) return size_t.max;
-        int y = padV + lineH * (1 + (hasObjective() ? 1 : 0)) +
+        int y = padV + lineH * (1 + (hasObjective() ? 1 : 0) + (historyStripVisible() ? 1 : 0)) +
             progressBlock();
         foreach (index; 0 .. _texts.length)
         {
             const plan = nestedFor(index);
-            if (plan !is null && pointerY >= y && pointerY < y + lineH)
+            if (!previewing() && plan !is null && pointerY >= y && pointerY < y + lineH)
                 return index;
             y += lineH;
             if (plan !is null && plan.expanded)
@@ -7092,6 +7100,13 @@ private final class PlanCard : Widget
         return index < _stripRects.length ? _stripRects[index] : Rect.init;
     }
     int previewIndexForTesting() const { return _previewIndex; }
+    Rect historyToggleRectForTesting() const { return _historyToggleRect; }
+    int visibleSubstepsForTesting() const
+    {
+        int count;
+        foreach(i;0 .. _texts.length){const p=nestedFor(i);if(p !is null && p.expanded)count+=cast(int)p.steps.length;}
+        return count;
+    }
     bool stripShown() const { return historyStripVisible(); }
     Rect objectiveRectForTesting() const { return _objectiveRect; }
     Rect stepsRectForTesting() const { return _stepsRect; }
@@ -7124,27 +7139,9 @@ private final class PlanCard : Widget
 
     private string titleText() const
     {
-        string title = "Plan  " ~ to!string(doneCount()) ~ "/" ~
-            to!string(_texts.length) ~ " done";
-        if (_checklistStale) title ~= " · review plan";
-        else if (_status.length > 0) title ~= "  -  " ~ _status;
-        if (previewing())
-        {
-            const current = _previewIndex == cast(int) _plans.length - 1;
-            if (historyStripVisible())
-            {
-                // The strip already marks which plan is shown; keep the header
-                // short so it and the rectangles share the row.
-                title ~= "  ·  " ~ to!string(_previewIndex + 1) ~ "/" ~
-                    to!string(_plans.length);
-            }
-            else
-            {
-                title ~= current ? "  ·  current plan " : "  ·  earlier plan ";
-                title ~= to!string(_previewIndex + 1) ~ "/" ~
-                    to!string(_plans.length);
-            }
-        }
+        auto title = (previewing() ? "History " ~ to!string(_previewIndex + 1) ~ "/" ~ to!string(_plans.length) ~ "  " : "Current plan  ") ~
+            to!string(doneCount()) ~ "/" ~ to!string(_texts.length) ~ " done";
+        if (!previewing() && _status.length) title ~= " · " ~ _status;
         return title;
     }
 
@@ -7177,11 +7174,13 @@ private final class PlanCard : Widget
         int rows = cast(int) _texts.length;
         // A history preview shows only the revision's own steps, so live
         // nesting and subagent rows are dropped while it is displayed.
-        if (_showNested && !previewing())
-            foreach (plan; _nestedPlans)
-                if (plan.expanded && plan.parentStep >= 1 &&
-                    plan.parentStep <= _texts.length)
-                    rows += cast(int) plan.steps.length;
+        if (_showNested)
+            foreach (i;0 .. _texts.length)
+            {
+                const nested=nestedFor(i);
+                if(nested !is null && nested.expanded)rows+=cast(int)nested.steps.length;
+            }
+        if(historyStripVisible())++rows;
         int subagentRows;
         if (_subagents.length > 0 && !previewing())
             subagentRows = 1 + cast(int) _subagents.length;
@@ -7215,7 +7214,7 @@ private final class PlanCard : Widget
     /// while the card is collapsed to its rail.
     private bool historyStripVisible() const
     {
-        return _showHistory && !_railOnly && _plans.length > 1;
+        return _historyExpanded && _showHistory && !_railOnly && _plans.length > 1;
     }
 
 
@@ -7313,41 +7312,16 @@ private final class PlanCard : Widget
 
         const textWidth = maxInt(0, width - 2 * padH);
         int y = padV;
-        int titleRoom = textWidth;
-        int stripStart = 0;
-        if (historyStripVisible())
-        {
-            // Reserve the live header plus the preview marker, so adding the
-            // marker during a preview cannot slide the rectangles sideways.
-            const marker = "  ·  " ~ to!string(_plans.length) ~ "/" ~
-                to!string(_plans.length);
-            // Reserve room for the widest plan header, so previewing a plan
-            // with a longer status never clips the text against the strip.
-            string widest = liveTitleText() ~ marker;
-            foreach (i, plan; _plans)
-            {
-                int done;
-                foreach (step; plan.steps)
-                    if (step.status == "completed") ++done;
-                string candidate = "Plan  " ~ to!string(done) ~ "/" ~
-                    to!string(plan.steps.length) ~ " done";
-                if (plan.status.length > 0)
-                    candidate ~= "  -  " ~ plan.status;
-                candidate ~= marker;
-                if (candidate.length > widest.length) widest = candidate;
-            }
-            const headerNeed = canvas.measureText(toUTF32(widest), 1).width;
-            const total = cast(int) _plans.length;
-            const stripMin = total * 5 + (total - 1) * 2;
-            titleRoom = clampInt(headerNeed, 40,
-                maxInt(40, textWidth - stripMin - stripGap));
-            stripStart = padH + titleRoom + stripGap;
-        }
-        canvas.drawTextInRect(Rect(padH, y, titleRoom, lineH),
-            toUTF32(titleText()), opencodeText, 1,
-            HorizontalAlign.left, VerticalAlign.middle, true);
-        paintHistoryStrip(canvas, y, stripStart, width);
-        y += lineH;
+        const historyLabel="History (" ~ to!string(_plans.length) ~ ")";
+        const historyWidth=_showHistory && _plans.length>1 ? canvas.measureText(toUTF32(historyLabel),1).width+16 : 0;
+        _historyToggleRect=historyWidth>0 ? Rect(width-padH-historyWidth,y,historyWidth,lineH) : Rect.init;
+        canvas.drawTextInRect(Rect(padH,y,maxInt(0,textWidth-historyWidth-8),lineH),toUTF32(titleText()),opencodeText,1,
+            HorizontalAlign.left,VerticalAlign.middle,true);
+        if(historyWidth>0)canvas.drawTextInRect(_historyToggleRect,toUTF32(historyLabel),_historyExpanded?opencodeAccent:opencodeMuted,1,
+            HorizontalAlign.right,VerticalAlign.middle,true);
+        y+=lineH;
+        if(historyStripVisible()) { paintHistoryStrip(canvas,y,padH,width); y+=lineH; }
+        else { _stripRects=null; _stripEntries=null; _stripRowRect=Rect.init; }
         if (hasObjective())
         {
             // The row is one clipped line; hovering it reveals the whole text as
@@ -7699,7 +7673,7 @@ private final class PlanCard : Widget
             applyHistoryPreview();
             invalidate();
         }
-        setCursor(onHandle || overIcon || hotSubagent >= 0 || hotEntry >= 0 ||
+        setCursor(onHandle || overIcon || _historyToggleRect.contains(event.position) || hotSubagent >= 0 || hotEntry >= 0 ||
             nestedParentAt(event.position.y) != size_t.max ||
             stepAt(event.position) >= 0
             ? CursorKind.hand : CursorKind.arrow);
@@ -7722,6 +7696,12 @@ private final class PlanCard : Widget
     override bool onMouseDown(ref Event event)
     {
         if (event.button != MouseButton.left) return false;
+        if (!_railOnly && _historyToggleRect.contains(event.position))
+        {
+            _historyExpanded=!_historyExpanded;clearHistoryPreview();clearStepTip();invalidate();
+            if(onHoverChanged !is null)onHoverChanged();
+            return true;
+        }
         // The bent arrow in the bottom-right corner hides the whole panel.
         if (!_railOnly && hideIconRect().contains(event.position))
         {
@@ -7883,10 +7863,11 @@ private final class DetachedPlanPanel : Widget
     void update(string objective, const(TaskStep)[] steps, string status,
         const(NestedPlan)[] nestedPlans = null, bool showNested = false,
         bool checklistStale = false, const(SubagentEntry)[] subagents = null,
-        const(PlanHistoryEntry)[] history = null, bool showHistory = false)
+        const(PlanHistoryEntry)[] history = null, bool showHistory = false,
+        string conversationId = "")
     {
         _card.update(objective, steps, status, nestedPlans, showNested,
-            checklistStale, subagents, history, showHistory);
+            checklistStale, subagents, history, showHistory, conversationId);
         setVisible(steps.length > 0 || subagents.length > 0);
         invalidate();
     }
@@ -20627,9 +20608,9 @@ private string _suggestExcludeId;
             auto planCard = new PlanCard();
             planCard.update(session.objective, session.taskSteps,
                 session.taskStatus, session.nestedPlans,
-                _settings.experimentalNestedPlans, checklistStale(*session),
+                true, checklistStale(*session),
                 subagentEntriesFor(*session), conversationPlans(*session),
-                _settings.planHistoryStrip);
+                _settings.planHistoryStrip,session.id);
             planCard.onToggleNested = delegate(size_t parent)
             {
                 toggleNestedPlan(parent);
@@ -21116,36 +21097,24 @@ private string _suggestExcludeId;
         return null;
     }
 
-    /// One entry per conversation plan: each archived task plan, then the live
-    /// plan. Plan history records every checklist revision, which is a stage of
-    /// a plan, not a separate plan.
-    private PlanHistoryEntry[] conversationPlans(const ref ChatSession session) const
+    /// Retained revisions for explicit History previews, with a current snapshot.
+    private const(PlanHistoryEntry)[] conversationPlans(const ref ChatSession session)
     {
-        PlanHistoryEntry[] plans;
-        foreach (snapshot; session.taskArchive)
-        {
-            ChatSession saved;
-            restoreActiveTaskState(saved, snapshot);
-            if (!saved.taskSteps.length) continue;
-            const objective = saved.objective.length
-                ? saved.objective : saved.goal;
-            if (!objective.length) continue;
-            if (plans.length && plans[$ - 1].objective == objective) continue;
-            PlanHistoryEntry entry;
-            entry.objective = objective;
-            entry.status = saved.taskStatus;
-            entry.steps = saved.taskSteps;
-            plans ~= entry;
-        }
-        if (session.objective.length || session.taskSteps.length)
-        {
-            PlanHistoryEntry live;
-            live.objective = session.objective;
-            live.status = session.taskStatus;
-            live.steps = copyTaskSteps(session.taskSteps);
-            plans ~= live;
-        }
-        return plans;
+        const(PlanHistoryEntry)[] result = session.planHistory;
+        if(!result.length)
+            foreach(snapshot;session.taskArchive)
+            {
+                ChatSession saved;restoreActiveTaskState(saved,snapshot);
+                if(!saved.taskSteps.length)continue;
+                PlanHistoryEntry entry;entry.objective=saved.objective;entry.status=saved.taskStatus;
+                entry.steps=saved.taskSteps;entry.nestedPlans=saved.nestedPlans;result~=entry;
+            }
+        PlanHistoryEntry live;live.objective=session.objective;live.status=session.taskStatus;
+        live.steps=copyTaskSteps(session.taskSteps);live.nestedPlans=PlanCard.copyNestedPlans(session.nestedPlans);
+        if(!result.length || result[$-1].objective!=live.objective ||
+            !PlanCard.samePlanSteps(result[$-1].steps,live.steps) ||
+            !PlanCard.sameNestedPlans(result[$-1].nestedPlans,live.nestedPlans))result~=live;
+        return result;
     }
 
     /// Copy steps out of a `const` plan: the struct holds a mutable evidence
@@ -21185,9 +21154,9 @@ private string _suggestExcludeId;
         const session = &_sessions[_current];
         _planPanel.update(session.objective, session.taskSteps,
             session.taskStatus, session.nestedPlans,
-            _settings.experimentalNestedPlans, checklistStale(*session),
+            true, checklistStale(*session),
             subagentEntriesFor(*session), conversationPlans(*session),
-            _settings.planHistoryStrip);
+            _settings.planHistoryStrip,session.id);
     }
 
     // experimental: planmode - the gate's composer UI. Delete with planmode.d.
@@ -21288,10 +21257,10 @@ private string _suggestExcludeId;
 
     private void toggleNestedPlan(size_t parent)
     {
-        if (!_settings.experimentalNestedPlans || _current < 0) return;
+        if (_current < 0) return;
         auto session = &_sessions[_current];
         foreach (ref nested; session.nestedPlans)
-            if (nested.parentStep == parent + 1)
+            if (nestedPlanParentIndex(nested,session.taskSteps) == parent)
             {
                 nested.expanded = !nested.expanded;
                 publishThreadUpdated(*session);
@@ -30393,7 +30362,7 @@ private void pollButtonSuggestionRequest()
         // retained revision; hovering one previews it. On by default.
         auto planHistoryRow = new HBox(8);
         planHistoryRow.layoutHints().preferredHeight = 32;
-        auto planHistoryCheck = new CheckBox("Plan history strip");
+        auto planHistoryCheck = new CheckBox("Plan history");
         planHistoryCheck.setId("oc-planhistorystrip");
         planHistoryCheck.setChecked(_settings.planHistoryStrip, false);
         planHistoryCheck.onChanged = delegate(bool value)
@@ -30418,21 +30387,6 @@ private void pollButtonSuggestionRequest()
         };
         chatRedesignRow.add(chatRedesignCheck);
         optionsBody.add(chatRedesignRow);
-
-        // experimental: one level of optional substeps, off by default
-        auto nestedRow = new HBox(8);
-        nestedRow.layoutHints().preferredHeight = 32;
-        auto nestedCheck = new CheckBox("Experimental nested plan steps");
-        nestedCheck.setId("oc-nestedplans");
-        nestedCheck.setChecked(_settings.experimentalNestedPlans, false);
-        nestedCheck.onChanged = delegate(bool value)
-        {
-            _settings.experimentalNestedPlans = value;
-            saveSettingsNow();
-            if (_current >= 0) rebuildMessageColumn();
-        };
-        nestedRow.add(nestedCheck);
-        optionsBody.add(nestedRow);
 
         // experimental: planmode - stricter, non-templating checklist upkeep.
         // Off by default; the invariants never force a research step.
@@ -31447,13 +31401,6 @@ private void pollButtonSuggestionRequest()
         registerContextSystemPromptModules(activeWorkspace());
         string prompt = buildSystemPrompt(!_settings.legacyTools,
             activeWorkspace(), platform, _settings.verbosity);
-        if (_settings.experimentalNestedPlans)
-            prompt ~= "\n# Experimental nested plans\n" ~
-                "When one existing plan step needs a detailed checklist, " ~
-                "use update_subplan with its 1-based parent_step. This adds " ~
-                "one collapsible level without replacing the main plan. " ~
-                "Keep the parent step in_progress until its outcome is " ~
-                "complete.\n";
         prompt ~= trackedPlanPromptBlock();
         if (_current >= 0) prompt ~= durableTaskPrompt(_sessions[_current],
             _settings.experimentalNestedPlans);
@@ -36611,6 +36558,29 @@ private void pollButtonSuggestionRequest()
         foreach (child; messageColumnVisuals())
             if (auto card = cast(PlanCard) child) return card;
         return null;
+    }
+
+    public int currentPlanViewCountForTesting()
+    {
+        int count;
+        foreach(child;messageColumnVisuals())if(cast(PlanCard)child !is null)++count;
+        if(_planPanel !is null && _planPanel.visible())++count;
+        return count;
+    }
+    public Rect currentPlanHistoryToggleForTesting()
+    {
+        if(_planPanel !is null && _planPanel.visible())
+        {
+            auto box=_planPanel._card.historyToggleRectForTesting();
+            const card=_planPanel.cardBoundsForTesting();const origin=_planPanel.localToGlobal(Point(card.x+box.x,card.y+box.y));box.x=origin.x;box.y=origin.y;return box;
+        }
+        auto card=planCardVisual();if(card is null)return Rect.init;
+        auto box=card.historyToggleRectForTesting();const origin=card.localToGlobal(Point(box.x,box.y));box.x=origin.x;box.y=origin.y;return box;
+    }
+    public int currentPlanVisibleSubstepsForTesting()
+    {
+        if(_planPanel !is null && _planPanel.visible())return _planPanel._card.visibleSubstepsForTesting();
+        auto card=planCardVisual();return card is null?0:card.visibleSubstepsForTesting();
     }
 
     public int planCardStepCountForTesting()

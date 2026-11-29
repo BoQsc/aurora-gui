@@ -168,11 +168,11 @@ string taskContext(const ref ChatSession session, string request, bool nested,
     if (session.planHistory.length)
         line("Plan history: ", to!string(session.planHistory.length) ~
             " revisions retained; read_plan view=history recovers earlier plans, outcomes and reasons.", 240);
-    if (nested)
-        foreach (plan; session.nestedPlans)
+    // Both levels belong to the same current plan, including legacy settings.
+    foreach (plan; session.nestedPlans)
             foreach (step; plan.steps)
                 if (step.status != "completed")
-                    line("Substep " ~ to!string(plan.parentStep) ~ " [" ~ step.status ~ "] " ~ step.id ~ ": ",
+                    line("Substep parent_id=" ~ plan.parentId ~ " [" ~ step.status ~ "] " ~ step.id ~ ": ",
                         step.text ~ "; done: " ~ step.done, 320);
     // Background is recoverable context, not a second checklist. Keep a small
     // index across compaction; read_plan can retrieve each exact saved task.

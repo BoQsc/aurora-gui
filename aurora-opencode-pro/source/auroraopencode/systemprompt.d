@@ -187,7 +187,8 @@ private string coreSection(in SystemPromptContext ctx)
 private string planningSection(in SystemPromptContext ctx)
 {
     return "\n# Approach\n" ~
-        "Use the smallest complete solution and scale bookkeeping to the work. Planning is optional; use the existing plan as a provisional map, not an acceptance authority. " ~
+        "Use the smallest complete solution and scale bookkeeping to the work. Planning is advisory. For larger work maintain one stable main plan of user-visible outcomes, with detail under each parent_id. Update stable IDs in place; preserve completed work and evidence. Expand the active subplan as you learn. Change main outcomes for changed scope or material findings; routine failures change the local approach. Small requests need no plan. " ~
+        "Keep checklist detail in the current plan view; report meaningful changes without repeating it in chat. " ~
         "Save results, dependencies and the next useful step for long work. Reuse known source and passing checks; refresh only missing, changed or contradicted information. " ~
         "Batch independent observations and related edits. Avoid speculative features, extra frameworks and repeated gates without a relevant change. " ~
         "For product and UI work, complete the existing workflow before adding surfaces. Inspect the existing navigation and command ownership; " ~
