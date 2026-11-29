@@ -1036,6 +1036,8 @@ public struct TaskContract
     string completion;
     string dependency;
     string purpose;
+    int contextRevision;
+    bool recoveryPending;
 }
 
 public void writeTaskContract(ref JSONValue root, const ref ChatSession session, bool includePlanHistory = true)
@@ -1054,6 +1056,8 @@ public void writeTaskContract(ref JSONValue root, const ref ChatSession session,
     value["completion"] = session.contract.completion;
     value["dependency"] = session.contract.dependency;
     value["purpose"] = session.contract.purpose;
+    value["contextRevision"] = session.contract.contextRevision;
+    value["recoveryPending"] = session.contract.recoveryPending;
     value["constraints"] = JSONValue(session.contract.constraints);
     value["decisions"] = JSONValue(session.contract.decisions);
     value["blocker"] = session.contract.blocker;
@@ -1110,6 +1114,10 @@ public void readTaskContract(ref ChatSession session, JSONValue root)
             session.contract.completion = field("completion");
             session.contract.dependency = field("dependency");
             session.contract.purpose = field("purpose");
+            if (auto revision = "contextRevision" in value.object)
+                if (revision.type == JSONType.integer) session.contract.contextRevision = cast(int) revision.integer;
+            if (auto pending = "recoveryPending" in value.object)
+                session.contract.recoveryPending = pending.type == JSONType.true_;
             if (auto items = "workItems" in value.object) session.contract.workItems = taskWorkItemsFromJson(*items);
             if (auto work = "workContext" in value.object)
                 if (work.type == JSONType.object)

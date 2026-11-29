@@ -84,12 +84,30 @@ bool answerReplayed(const ref ChatSession session)
     foreach_reverse (index; path[0 .. $ - 1])
     {
         const ref previous = session.messages[index];
-        if ((previous.role == "user" && !previous.internal) || previous.role == "tool") return false;
+        import auroraopencode.taskstate : taskBookkeepingTool;
+        if (previous.role == "user" && !previous.internal) return false;
+        if (previous.role == "tool")
+        {
+            if(previous.failed || taskBookkeepingTool(previous.toolName))continue;
+            return false;
+        }
         if (previous.role != "assistant" || previous.failed) continue;
-        if (previous.toolCalls.length) return false;
+        if (previous.toolCalls.length)
+        {
+            foreach(call;previous.toolCalls)if(!taskBookkeepingTool(call.name))return false;
+            continue;
+        }
         if (goalActive(session) && current.content.strip == previous.content.strip) return true;
-        return previous.content.length >= 512 && current.content.startsWith(previous.content) &&
-            current.content.length - previous.content.length <= previous.content.length / 5;
+        if(previous.content.length<512 || current.content.length<512)return false;
+        if(current.content.startsWith(previous.content) && current.content.length-previous.content.length<=previous.content.length/5)return true;
+        import std.regex:matchAll;
+        import std.string:toLower;
+        bool[string] earlier,now;
+        foreach(word;matchAll(previous.content.toLower,`[a-z0-9_]{3,}`))earlier[word.hit]=true;
+        foreach(word;matchAll(current.content.toLower,`[a-z0-9_]{3,}`))now[word.hit]=true;
+        size_t common;
+        foreach(word;now.byKey)if(word in earlier)++common;
+        return earlier.length>=48 && now.length>=48 && common*100>=85*earlier.length && common*100>=85*now.length;
     }
     return false;
 }

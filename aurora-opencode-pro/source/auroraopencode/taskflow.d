@@ -191,6 +191,8 @@ bool initializeLegacyTask(ref ChatSession session)
 {
     if (session.contract.id.length)
     {
+        import auroraopencode.taskstate : reconcileTaskContext;
+        const migrated = reconcileTaskContext(session);
         // A formerly unknown artifact-revision verb must not preserve a
         // read-only exemption on restored implementation work. The current
         // explanation/research phase and saved history remain untouched.
@@ -213,7 +215,7 @@ bool initializeLegacyTask(ref ChatSession session)
             }
         }
         const reconciled = reconcileObservationVerification(session);
-        return restoreObservationIntent(session) || reconciled || promoted;
+        return restoreObservationIntent(session) || reconciled || promoted || migrated;
     }
     if (!session.objective.length || !session.messages.length) return false;
     const path = activeMessagePath(session);
@@ -288,6 +290,7 @@ void acceptTaskRequest(ref ChatSession session, string text, string messageId, b
     // Accepting one as a task used the execution-recovery prose itself as the
     // next objective and started an unrelated verification loop.
     if (controlInstructionText(text)) return;
+    session.contract.recoveryPending = false;
     const priorProject = session.goalStatus == "active" || session.contract.intent == "implementation" ||
         session.contract.purpose == "implementation";
     scope(exit)

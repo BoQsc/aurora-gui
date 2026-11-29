@@ -84,6 +84,8 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     RequestProjectionCache projection = null)
 {
     PreparedRequest result;
+    import auroraopencode.taskflow : initializeLegacyTask;
+    initializeLegacyTask(session);
     import auroraopencode.goalmode : goalContinuationActive;
     // Admission is shared by the desktop and actors. Persist the goal's work
     // role once its answered side request has crossed the durable boundary.

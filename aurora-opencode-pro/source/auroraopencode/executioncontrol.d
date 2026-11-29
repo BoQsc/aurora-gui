@@ -671,6 +671,7 @@ bool executionShouldContinue(const ref ChatSession session, bool toolsEnabled, c
     if (state.numericalGroundingMissing) return true;
     if (state.verificationRequired && turnHasArtifactEdit(session)) return true;
     if (goalContinuationActive(session)) return state.remaining.length > 0;
+    if (session.contract.purpose=="reply") return false;
     if (workRestrictionRequest(latestActualUserRequest(session))) return false;
     if (taskInvestigation(session) ||
         (session.contract.currentIntent == "analysis" && session.contract.intent == "analysis")) return false;

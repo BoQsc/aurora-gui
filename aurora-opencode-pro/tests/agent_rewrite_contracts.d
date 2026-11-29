@@ -20,7 +20,7 @@ import auroraopencode.conversationcodec : decodeSessionMetadata, decodeMessages;
 import auroraopencode.conversationencode : sessionToJson;
 import auroraopencode.systemprompt : renderSystemPrompt, SystemPromptContext;
 import std.algorithm : canFind;
-import std.array : join;
+import std.array : join, replicate;
 import std.conv : to;
 import std.file : mkdirRecurse, write, readText, tempDir;
 import core.time : MonoTime;
@@ -135,6 +135,17 @@ int main(string[] args)
     result(s,"edit",`{"filePath":"controller.d"}`);
     assert(!taskCompletionValid(s), "A later mutation retained completion");
 
+    auto side=project();
+    JSONValue sourceArgs;sourceArgs["filePath"]=buildPath(workspace,"controller.d");
+    result(side,"write",sourceArgs.toString());
+    add(side,"user","Define polymorphism.","side-reply");
+    assert(!result(side,"task",`{"action":"scope","request_id":"side-reply","intent":"reply"}`).message.failed);
+    side.contract.contextRevision=0;side.contract.workspace=shadow;side.contract.workspaceEvidence="legacy-scratch";
+    assert(initializeLegacyTask(side) && side.contract.currentIntent=="clarification" && side.verificationStatus=="required",
+        "Restoration erased the current reply boundary or the parent check obligation");
+    add(side,"assistant","Polymorphism allows one interface to have different implementations.");
+    assert(decideTurn(side,turn()).action==TurnAction.settle,"A repaired parent source forced edits during an explicitly interpreted reply");
+
     auto inlineRejected=project();
     auto inlineArgs=parseJSON(`{"inputs":["controller.d"],"steps":[{"kind":"tests","command":{"program":"fixture-behavior"}}]}`);
     inlineArgs["delivery"]=completion(inlineRejected,"$check");
@@ -143,6 +154,30 @@ int main(string[] args)
     const inlineResult=result(inlineRejected,"verify",inlineArgs.toString(),inlineCheck.output,false,inlineCheck.check);
     assert(inlineRejected.verificationStatus=="passed" && !taskCompletionValid(inlineRejected), "Rejected assessment discarded a real check or completed missing work");
     assert(inlineRejected.messages[$-1].content.canFind("Delivery assessment remains open:"), "Rejected inline delivery was silent");
+
+    auto pixels=project();
+    ChatMessage imageTool;imageTool.role="tool";imageTool.toolName="view_image";imageTool.toolCallId="observed-render";
+    imageTool.content="Native image observation";append(pixels,imageTool);
+    ChatMessage imageMessage;imageMessage.role="user";imageMessage.internal=true;imageMessage.content="Native image parts";
+    ChatImageAttachment picture;picture.blob="native-pixel-blob";picture.sourcePath=buildPath(workspace,"actual-render.png");
+    imageMessage.images=[picture];append(pixels,imageMessage);
+    assert(observedTaskImage(pixels,pixels.activeLeafId~":1") && observedTaskImage(pixels,pixels.activeLeafId) &&
+        observedTaskImage(pixels,"native-pixel-blob") && observedTaskImage(pixels,"actual-render.png"),
+        "Native image labels/artifact aliases could not resolve their actual tool owner");
+    pixels.messages[$-2].failed=true;
+    assert(!observedTaskImage(pixels,pixels.activeLeafId~":1"),"A failed image tool established visual evidence");
+
+    import auroraopencode.outputrecovery:answerReplayed;
+    auto repeated=project();
+    const summary="The requested interaction and workflow changes are complete, verified and ready. ".replicate(9);
+    add(repeated,"assistant",summary);
+    add(repeated,"user","Agent output recovery: attempt=1 cause=delivery_assessment","",true);
+    result(repeated,"task",`{"action":"complete"}`);
+    add(repeated,"assistant",summary);
+    assert(answerReplayed(repeated),"Failed bookkeeping erased the no-progress duplicate interval");
+    const projectedRepeat=projectRequestMessages(repeated);
+    size_t deliveredCopies;foreach(m;projectedRepeat)if(m.content==summary)++deliveredCopies;
+    assert(deliveredCopies==1,"Provider projection replayed a rejected delivery summary across bookkeeping");
 
     ChatSession reviewRequest;
     add(reviewRequest,"user","I would like a review of the existing code.","review-request");
@@ -242,14 +277,31 @@ int main(string[] args)
         actual.messages=actual.messages[0..finalIndex+1];actual.activeLeafId=actual.messages[$-1].id;
         const bad=decideTurn(actual,turn());
         assert(bad.continues()&&!bad.operationRequired,"The exact false-completeness reply was still accepted");
-        auto adoptedScope=parseJSON(`{"action":"scope","request_id":"m639315635457272283-135","intent":"implementation","references":["m639315635027265800-134"]}`);
-        assert(!taskControlError(actual,adoptedScope.toString()).length);
-        applyTaskControl(actual,adoptedScope.toString(),"offline-scope");
+        assert(initializeLegacyTask(actual),"Saved contracts did not reconcile through production restoration");
         assert(taskScopeIds(actual).canFind("m639315500305837075-800"),"Exact replay lost the original resolve-all-problems request");
         auto partial=completion(actual,"m639315638332332502-225");
         partial["remaining"]=JSONValue(["Per-message Copy", "Jump to latest", "Reasoning display"]);
         assert(taskControlError(actual,partial.toString()).length,"Exact omitted workflows became completion");
         writeln("PASS EXACT_REPLAY final=m639315638396492939-229 user_scope=",taskScopeIds(actual).join(",")," false_completion=rejected arbitrary_tool_required=false");
+        ChatSession latest;decodeMessages(record["messages"],latest);
+        latest.activeLeafId=latest.messages[$-1].id;
+        foreach_reverse(m;latest.messages)if(m.taskStateJson.length){restoreActiveTaskState(latest,m.taskStateJson);break;}
+        const before=latest.messages.dup;
+        assert(initializeLegacyTask(latest),"The actual stopped continuation did not migrate");
+        assert(taskScopeIds(latest).canFind("m639315500305837075-800"));
+        assert(!latest.contract.dependency.length && latest.contract.recoveryPending && latest.taskStatus=="active",
+            "A failed in-place build still parked all implementation work");
+        assert(!latest.contract.workspace.toLower.canFind("sandbox") && latest.verificationStatus=="required",
+            "Copied sandbox proof still verified the actual source");
+        assert(observedTaskImage(latest,"m639315707444129104-53:1") &&
+            observedTaskImage(latest,"m639315707444129104-53") &&
+            observedTaskImage(latest,"call_d9e50e956a9f4b819fea2dec"),"The native image tool/attachment pair was lost");
+        assert(!observedTaskImage(latest,"unobserved-render.png"),"A filename became invented visual evidence");
+        assert(latest.messages==before && !initializeLegacyTask(latest),"Migration changed history or was not idempotent");
+        auto recoveredWire=prepareAgentRequest(latest,rp);
+        assert(recoveredWire.messages[$-1].content.canFind("call_d9e50e956a9f4b819fea2dec"),"Available visual proof was not grounded in the current request");
+        writeln("PASS LATEST_CONTINUATION native migration; original scope; actual source; observed image references; recoverable lock reopened; no synthetic scope call or history mutation");
+
     }
     writeln("PASS agent rewrite: scope, delivery, review, actual workspace, constraints, retries, projection and persistence");
     return 0;

@@ -333,7 +333,8 @@ int main()
     check(goalContinuationActive(updated) && decideTurn(updated, policy()).continues(),
         "an explicit goal update supersedes the earlier side restriction");
 
-    auto separate = project(); const originalTask = activeTaskStateJson(separate);
+    auto separate = project(); initializeLegacyTask(separate);
+    const originalTask = activeTaskStateJson(separate);
     const originalGoal = separate.goal;
     add(separate, "user", "New task: Write a haiku.");
     add(separate, "assistant", "Rain taps the window.");

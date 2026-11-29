@@ -1112,6 +1112,8 @@ public final class ConversationActor
     }
     private void refreshVerification()
     {
+        import auroraopencode.taskflow:initializeLegacyTask;
+        initializeLegacyTask(session);
         import auroraopencode.taskpolicy : taskWorkspace;
         config.workspace = taskWorkspace(session, config.workspace);
         const current = verificationScope(config.workspace, workspaceRevision(config.workspace));

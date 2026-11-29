@@ -83,10 +83,10 @@ try:
         (folder/'requests.json').write_text(json.dumps(requests,indent=2))
         print('FAILED at',len(requests),'provider attempts; requests saved to',folder,flush=True)
     assert completed.returncode == 0, 'Native actor fixture failed'
-    assert counts == {'rewrite-task': 8, 'rewrite-goal': 9}, f'Unexpected work/recovery loop: {counts}'
+    assert counts == {'rewrite-task': 8, 'rewrite-goal': 9, 'rewrite-restored': 8}, f'Unexpected work/recovery loop: {counts}'
     assert all(r.get('tool_choice') != 'required' and not isinstance(r.get('tool_choice'), dict) for r in requests), 'Unfinished work forced tool selection'
     folder = package / 'build/agent-control-rewrite'; folder.mkdir(exist_ok=True)
     (folder/'offline-actor-requests.json').write_text(json.dumps(requests,indent=2))
-    print('PASS offline provider: task=8 attempts/4 native operations; goal=9 attempts/5 native operations; no required tool choice, Continue or user input')
+    print('PASS offline provider: task=8 attempts/4 native operations; goal=9 attempts/5 native operations; restored=8 attempts/4 native operations on actual source; no required tool choice, Continue or user input')
 finally:
     server.shutdown()

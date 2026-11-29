@@ -15679,14 +15679,18 @@ private string _suggestExcludeId;
         auto session = &_sessions[_current];
         if (initializeLegacyTask(*session)) { publishThreadUpdated(*session); markDirty(); }
         if (turnIsBusy()) return false;
-        if (session.taskStatus != "waiting_input" || session.turnStatus != "completed" || taskAwaitingInput(*session) ||
+        const migratedRecovery=session.contract.recoveryPending;
+        if ((!migratedRecovery && session.taskStatus != "waiting_input") || session.turnStatus != "completed" || taskAwaitingInput(*session) ||
             !toolsEnabledForSession(*session) || !_settings.apiKey.length) return false;
+        session.contract.recoveryPending=false;
         session.taskStatus = "active"; session.contract.blocker = "";
         session.turnStatus = "interrupted";
         if (!_resumeCountdown)
         {
             _resumeTargets = [_current]; _resumeTarget = _current; _resumeOwnerId = session.id;
-            _resumePrompt = "Continuation request: the previous request_input paused this task without an essential missing user fact. " ~
+            _resumePrompt = (migratedRecovery
+                ? "Continuation request: native restoration repaired this task's inherited scope, source binding and recoverable output-lock dependency. "
+                : "Continuation request: the previous request_input paused this task without an essential missing user fact. ") ~
                 "Resume the authorized objective and unfinished outcomes now. Keep completed work and current evidence, and make routine execution and delivery choices yourself. " ~
                 "Do not ask permission to continue, do not commit or publish unrelated work without authorization, and report any genuine limitation instead of pausing again. " ~
                 "Keep the user's running applications intact. Use verify to isolate locked compiler outputs, or use a separate output path. " ~

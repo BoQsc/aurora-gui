@@ -79,3 +79,31 @@ visual quality. Evidence IDs and image observations establish provenance, not
 the correctness of every assertion about that evidence. Live provider/product
 quality tests must be reported separately when authorized. This rewrite does
 not itself implement the missing features in the historical Lite project.
+
+## Restored conversations
+
+Contracts written before the restoration revision are reconciled by the native
+owner before a provider request. An adopted discussion inherits its saved user
+scope. The first recorded source mutation repairs a stale scratch-workspace
+binding unless a later explicit scope operation selected the workspace. This
+changes metadata, never source files or saved messages. Reply/hold boundaries
+and real pending checks remain independent.
+
+Visual evidence resolves native tool calls, the tool's separate image message,
+image reference IDs and observed artifact paths. A check citing an image input
+may reuse its recorded native image observation. An unobserved filename is not
+visual evidence. Current state and rejection feedback list available native
+image/check IDs, avoiding repeated captures just to discover receipt syntax.
+
+A failed in-place compiler/linker operation alone cannot establish that all
+source work is blocked by a user constraint. Independent source behavior must
+be checked on the real checkout before recording a deployment-only dependency.
+Incorrectly parked contracts are queued through the existing recovery scheduler;
+explicit Stop, pause and essential user-input boundaries still apply. Rejected
+summaries do not re-enter provider context across bookkeeping failures.
+
+The saved-thread replay now exercises both the original false final and the
+later parked continuation through production restoration, with no synthetic
+scope call. The local actor fixture also restores a parked contract with a wrong
+workspace and proves that its native tools change the real source, leaving the
+shadow workspace untouched. None of these are live provider quality tests.

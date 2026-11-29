@@ -24,10 +24,12 @@ public ChatRequestMessage[] projectRequestMessages(
         // subsequent requests to reproduce them. Preserve paired tool results.
         bool[size_t] supersededAnswers;
         bool repairing;
+        import auroraopencode.taskstate : taskControlMessage;
         foreach_reverse (index; path)
         {
             const ref message = session.messages[index];
-            if (message.role == "tool" || (message.role == "user" && !message.internal)) repairing = false;
+            if ((message.role == "tool" && !message.failed && !taskControlMessage(message)) ||
+                (message.role == "user" && !message.internal)) repairing = false;
             if (message.internal && (message.content.startsWith(outputRecoveryMarker) ||
                 message.content.startsWith("Execution recovery: "))) repairing = true;
             if (repairing && message.role == "assistant" && !message.toolCalls.length)

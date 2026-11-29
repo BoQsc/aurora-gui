@@ -230,6 +230,14 @@ TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
     }
     if (policy.toolsEnabled && taskCompletionNeeded(session) && !taskCompletionValid(session))
     {
+        import auroraopencode.outputrecovery:answerReplayed;
+        if(answerReplayed(session))
+        {
+            const replay=recoverAgent(session,"replayed_prose");
+            request(replay.guidance~"The same delivery summary supplied no new outcome evidence. Resolve the recorded rejection or remaining behavior; reuse native evidence already listed in current state.",
+                "Reassessing unchanged delivery…",replay.delayMs);
+            return result;
+        }
         const recovery=recoverAgent(session,"delivery_assessment");
         request(recovery.guidance ~ "Delivery has not been assessed against the user's scope. Use task action=complete with the " ~
             "delivered outcomes, current evidence, integration/design review and remaining=[] only when nothing material is unfinished. " ~

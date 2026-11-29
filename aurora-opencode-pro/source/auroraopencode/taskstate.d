@@ -32,14 +32,111 @@ private string[] strings(JSONValue value, string key)
 }
 private const(ChatMessage)* message(const ref ChatSession s, string id)
 {
-    foreach_reverse (i; activeMessagePath(s)) if (s.messages[i].id == id) return &s.messages[i];
-    foreach_reverse (i; activeMessagePath(s)) if (s.messages[i].toolCallId == id) return &s.messages[i];
+    if(!id.length)return null;
+    const path = activeMessagePath(s);
+    const(ChatMessage)* imageOwner(size_t index)
+    {
+        const ref attachment = s.messages[index];
+        if (!attachment.internal || !attachment.images.length) return null;
+        foreach_reverse (i; path)
+            if (s.messages[i].id == attachment.parentId && s.messages[i].role == "tool" &&
+                !s.messages[i].failed && ["view_image", "screen", "computer"].canFind(s.messages[i].toolName))
+                return &s.messages[i];
+        return null;
+    }
+    foreach_reverse (i; path) if (s.messages[i].id == id)
+    { auto owner = imageOwner(i); return owner is null ? &s.messages[i] : owner; }
+    foreach_reverse (i; path) if (s.messages[i].toolCallId == id) return &s.messages[i];
+    import auroraopencode.imagecontext : imageReferenceId;
+    foreach_reverse (i; path)
+    {
+        auto owner = imageOwner(i); if (owner is null) continue;
+        foreach (slot, picture; s.messages[i].images)
+        {
+            if (id == imageReferenceId(s,i,slot) || id == picture.originalBlob || id == picture.blob) return owner;
+            if (picture.sourcePath.length && s.contract.workspace.length)
+                try { if (canonicalPath(absolutePath(id,s.contract.workspace)) == canonicalPath(picture.sourcePath)) return owner; }
+                catch (Exception) {}
+        }
+    }
     return null;
 }
-private bool bookkeeping(string tool)
+bool taskBookkeepingTool(string tool)
 {
     return ["task", "update_plan", "update_subplan", "read_plan", "read_history", "request_input",
         "task_blocker", "ask_user", "retire_images", "tool_status", "assign", "finish", "goal_complete"].canFind(tool);
+}
+
+bool taskControlMessage(const ref ChatMessage m)
+{
+    return m.role=="tool" && taskBookkeepingTool(m.toolName);
+}
+
+/// An image reference resolves only through the native tool/attachment pair.
+bool observedTaskImage(const ref ChatSession s, string reference)
+{
+    auto observed = message(s,reference);
+    if (observed is null || observed.failed || observed.role != "tool") return false;
+    if (["view_image", "screen"].canFind(observed.toolName) || observed.images.length) return true;
+    if(observed.toolName=="computer")
+        foreach(index;activeMessagePath(s))
+            if(s.messages[index].internal && s.messages[index].parentId==observed.id && s.messages[index].images.length)return true;
+    if (observed.verificationCheck.length)
+        try
+        {
+            const end=observed.content.indexOf("\nVerification receipt:");
+            const report=parseJSON(end<0?observed.content:observed.content[0..end]);
+            auto root=field(report,"workspace"); if(!root.length)root=s.contract.workspace;
+            foreach(input;strings(report,"inputs"))
+                if(observedTaskImage(s,canonicalPath(absolutePath(input,root))))return true;
+        }
+        catch(Exception){}
+    return false;
+}
+
+private string availableTaskEvidence(const ref ChatSession s)
+{
+    string result;
+    bool image,check;
+    foreach_reverse(index;taskMessagePath(s))
+    {
+        const ref m=s.messages[index];if(m.role!="tool"||m.failed)continue;
+        const id=m.toolCallId.length?m.toolCallId:m.id;
+        if(!image && ["view_image","screen"].canFind(m.toolName))
+        {result~="Observed pixels: "~id~" ("~m.toolName~"). ";image=true;}
+        if(!check && m.verificationCheck.length)
+        {result~="Recorded check: "~id~" ("~m.verificationCheck~"; current task verification="~s.verificationStatus~"). ";check=true;}
+        if(image&&check)break;
+    }
+    return result;
+}
+
+private string constraintError(const ref ChatSession s, JSONValue dependency)
+{
+    if(field(dependency,"kind")!="constraint")return "";
+    bool locked, checked;
+    const proofs=taskEvidenceIndex(s);
+    foreach(id;strings(dependency,"evidence"))
+    {
+        auto m=message(s,id);if(m is null)continue;
+        const text=m.content.toLower;
+        bool build;
+        try
+        {
+            import std.path:baseName,stripExtension;
+            const program=stripExtension(baseName(field(parseJSON(m.toolArgs),"program"))).toLower;
+            build=["dub","dmd","ldc2","gdc","link","cl","gcc","g++","clang","cmake","ninja","msbuild","dotnet","cargo","rustc","go"].canFind(program);
+        }
+        catch(Exception){}
+        if(build && m.failed && m.toolName=="run" && (text.canFind("access is denied") || text.canFind("sharing violation") ||
+            text.canFind("mapped image") || text.canFind("file in use"))) locked=true;
+        const key=m.toolCallId.length?m.toolCallId:m.id;
+        if(auto proof=key in proofs) if((*proof).startsWith("verify-current|") &&
+            (m.verificationCheck.canFind("tests")||m.verificationCheck.canFind("interaction"))) checked=true;
+    }
+    return locked&&!checked ? "A locked output does not establish that source work is blocked. Keep the live app open; " ~
+        "use verify's isolated output or a separate build target, implement and check the remaining behavior on the actual source, " ~
+        "then record a deployment-only dependency with that current check if applying it still requires a forbidden restart." : "";
 }
 
 OpenCodeToolDef taskToolDefinition()
@@ -100,6 +197,77 @@ bool explicitObservationRequest(string text)
 }
 
 bool taskMeaningNeeded(const ref ChatSession s) { return s.contract.purpose == "unresolved"; }
+
+/// Reconcile loaded chats before requesting a model decision. This must also
+/// run for contracts created by previous builds, without a synthetic scope call.
+bool reconcileTaskContext(ref ChatSession s)
+{
+    if(s.contract.contextRevision>=1 || !s.contract.startMessageId.length)return false;
+    const wasParked=s.taskStatus=="waiting_dependency";
+    const path=activeMessagePath(s);
+    size_t anchor=path.length;
+    foreach(i,index;path)if(s.messages[index].id==s.contract.startMessageId){anchor=i;break;}
+    if(anchor==path.length)return false; // Header loaded without its history.
+    const request=s.messages[path[anchor]].content;
+    if(!explicitlyNewTask(request) && !workRestrictionRequest(request) && !explicitObservationRequest(request))
+        for(auto before=anchor;before>0;)
+        {
+            const ref prior=s.messages[path[--before]];
+            if(prior.internal)continue;
+            if(prior.role=="user")break;
+            if(prior.role!="assistant" || prior.failed || !prior.taskStateJson.length)continue;
+            ChatSession parent;restoreActiveTaskState(parent,prior.taskStateJson);
+            if(parent.contract.id!=s.contract.id && parent.contract.intent=="implementation" &&
+                ["clarification","analysis","conversation"].canFind(parent.contract.currentIntent) &&
+                requestIntent(request)!=RequestIntent.implementation)
+                inheritTaskScope(s,[prior.id]);
+            break;
+        }
+    bool explicitBinding;
+    foreach(index;path[anchor..$])
+    {
+        const ref m=s.messages[index];
+        if(m.failed||m.toolName!="task")continue;
+        try{const a=parseJSON(m.toolArgs);if(field(a,"action")=="scope" && ["implementation","operation"].canFind(field(a,"intent")) && field(a,"workspace").length &&
+            canonicalPath(field(a,"workspace"))==canonicalPath(s.contract.workspace))explicitBinding=true;}
+        catch(Exception){}
+    }
+    if(!explicitBinding && !workRestrictionRequest(request) && !explicitObservationRequest(request))
+        foreach(index;path[anchor..$])
+        {
+            const ref m=s.messages[index];
+            if(m.failed || !["write","edit","apply_patch"].canFind(m.toolName))continue;
+            const paths=observedTaskPaths(m,s.contract.workspace);
+            if(!paths.length)continue;
+            import std.path:dirName;
+            const root=checkoutIdentity(exists(paths[0])&&isDir(paths[0])?paths[0]:dirName(paths[0]));
+            if(canonicalPath(root)!=canonicalPath(s.contract.workspace))
+            {
+                s.contract.workspace=root;s.verificationScope="";s.verificationStatus="required";
+                s.contract.completion="";
+                if(s.taskStatus!="waiting_input")s.taskStatus="active";
+            }
+            s.contract.workspaceEvidence=m.toolCallId.length?m.toolCallId:m.id;
+            s.contract.intent="implementation";
+            if(s.contract.currentIntent=="analysis" && latestActualUserRequest(s)==request)s.contract.currentIntent="implementation";
+            if(!s.contract.purpose.length)s.contract.purpose="implementation";
+            break;
+        }
+    if(!s.contract.scopeIds.length)s.contract.scopeIds=[s.contract.startMessageId];
+    if(s.contract.dependency.length)
+        try
+        {
+            if(constraintError(s,parseJSON(s.contract.dependency)).length)
+            {
+                const wasWaiting=wasParked || s.turnStatus=="completed";
+                s.contract.dependency="";s.contract.blocker="";s.taskStatus="active";
+                s.contract.recoveryPending=wasWaiting && s.goalStatus!="paused" && !workRestrictionRequest(latestActualUserRequest(s));
+            }
+        }
+        catch(Exception){}
+    s.contract.contextRevision=1;
+    return true;
+}
 
 private string completionKey(const ref ChatSession s)
 {
@@ -199,6 +367,7 @@ string taskControlError(const ref ChatSession s, string arguments)
         }
         if (action == "dependency")
         {
+            const recoverable=constraintError(s,v);if(recoverable.length)return recoverable;
             if (!["constraint", "external"].canFind(field(v, "kind")) || !field(v, "reason").length)
                 return "dependency requires kind and the concrete reason.";
             if (!("independent_work_complete" in v.object) || v["independent_work_complete"].type != JSONType.true_)
@@ -216,7 +385,7 @@ string taskControlError(const ref ChatSession s, string arguments)
             foreach (id; strings(v, "evidence"))
             {
                 auto observed = message(s, id);
-                if (observed is null || observed.role != "tool" || bookkeeping(observed.toolName))
+                if (observed is null || observed.role != "tool" || taskBookkeepingTool(observed.toolName))
                     return "Dependency evidence must be an actual observation or failed operation, not a declaration.";
             }
             return "";
@@ -241,10 +410,10 @@ string taskControlError(const ref ChatSession s, string arguments)
         bool successful(string id)
         {
             auto m = message(s, id);
-            return m !is null && m.role == "tool" && !m.failed && !bookkeeping(m.toolName);
+            return m !is null && m.role == "tool" && !m.failed && !taskBookkeepingTool(m.toolName);
         }
         if (!strings(*review, "evidence").length) return "Review requires observed source, runtime or visual evidence.";
-        foreach (id; strings(*review, "evidence")) if (!successful(id)) return "Review evidence must name actual successful observations.";
+        foreach (id; strings(*review, "evidence")) if (!successful(id)) return "Review evidence must name actual successful observations. " ~ availableTaskEvidence(s);
         bool visualChange, visualEvidence;
         foreach (i; taskMessagePath(s))
             if (evidenceKind(s.messages[i]) == "edit")
@@ -254,9 +423,9 @@ string taskControlError(const ref ChatSession s, string arguments)
         foreach (id; strings(*review, "evidence"))
         {
             auto m = message(s, id);
-            if (m.images.length || ["view_image", "screen"].canFind(m.toolName)) visualEvidence = true;
+            if (observedTaskImage(s,id)) visualEvidence = true;
         }
-        if (visualChange && !visualEvidence) return "A changed UI needs review of the actual pixels and integration, not only source assertions or node counts.";
+        if (visualChange && !visualEvidence) return "A changed UI needs review of the actual pixels and integration, not only source assertions or node counts. " ~ availableTaskEvidence(s);
         const coverage = "coverage" in v.object;
         if (coverage is null || coverage.type != JSONType.array) return "Assess coverage of the user's scope, not the plan's rows.";
         string[] covered;
@@ -287,6 +456,36 @@ string taskControlError(const ref ChatSession s, string arguments)
     catch (Exception) { return "task requires valid structured arguments; preserved scope and evidence have not changed."; }
 }
 
+private void inheritTaskScope(ref ChatSession s, string[] references)
+{
+    foreach(id;references)if(!s.contract.referenceIds.canFind(id))s.contract.referenceIds~=id;
+    bool[string] seen;
+    void inherit(string id)
+    {
+        if (id in seen) return;
+        seen[id] = true;
+        auto source = message(s, id);
+        if (source is null || !source.taskStateJson.length) return;
+        ChatSession parent; restoreActiveTaskState(parent, source.taskStateJson);
+        parent.messages = s.messages; parent.activeLeafId = source.id;
+        foreach (request; taskScopeIds(parent))
+            if (message(s, request) !is null && !s.contract.scopeIds.canFind(request)) s.contract.scopeIds ~= request;
+        foreach (i; taskMessagePath(parent))
+        {
+            const ref rule = parent.messages[i];
+            if (taskInstruction(parent,rule) && !s.contract.referenceIds.canFind(rule.id))
+                s.contract.referenceIds ~= rule.id;
+        }
+        const reference = referencedTaskScope(parent);
+        if (reference.sourceId.length)
+        {
+            if (!s.contract.referenceIds.canFind(reference.sourceId)) s.contract.referenceIds ~= reference.sourceId;
+            inherit(reference.sourceId);
+        }
+    }
+    foreach(id;references)inherit(id);
+}
+
 /// Called only by the execution owner after native validation and append.
 void applyTaskControl(ref ChatSession s, string arguments, string callId)
 {
@@ -304,35 +503,8 @@ void applyTaskControl(ref ChatSession s, string arguments, string callId)
                 if (id.length && !s.contract.scopeIds.canFind(id)) s.contract.scopeIds ~= id;
         }
         foreach (id; strings(v, "references")) if (!s.contract.referenceIds.canFind(id)) s.contract.referenceIds ~= id;
-        // An adopted explanation carries its existing project ownership. Walk
-        // only the explicit reference chain on this branch, never arbitrary
-        // archived tasks or model-written plans.
-        bool[string] seen;
-        void inherit(string id)
-        {
-            if (id in seen) return;
-            seen[id] = true;
-            auto source = message(s, id);
-            if (source is null || !source.taskStateJson.length) return;
-            ChatSession parent; restoreActiveTaskState(parent, source.taskStateJson);
-            parent.messages = s.messages; parent.activeLeafId = source.id;
-            foreach (request; taskScopeIds(parent))
-                if (message(s, request) !is null && !s.contract.scopeIds.canFind(request)) s.contract.scopeIds ~= request;
-            foreach (i; taskMessagePath(parent))
-            {
-                const ref rule = parent.messages[i];
-                if (taskInstruction(parent,rule) && !s.contract.referenceIds.canFind(rule.id))
-                    s.contract.referenceIds ~= rule.id;
-            }
-            const reference = referencedTaskScope(parent);
-            if (reference.sourceId.length)
-            {
-                if (!s.contract.referenceIds.canFind(reference.sourceId)) s.contract.referenceIds ~= reference.sourceId;
-                inherit(reference.sourceId);
-            }
-        }
         if (!explicitlyNewTask(latestActualUserRequest(s)) && (role == "implementation" || role == "operation"))
-            foreach (id; strings(v, "references")) inherit(id);
+            inheritTaskScope(s,strings(v,"references"));
         if (field(v, "workspace").length && (role == "implementation" || role == "operation"))
         {
             s.contract.workspace = canonicalPath(field(v, "workspace"));
@@ -382,6 +554,7 @@ string taskStateContext(const ref ChatSession s, size_t budget = 12000)
         if (outp.data.length < budget) outp.put(taskExcerpt(text, budget-outp.data.length));
     }
     outp.put("\n# Current task\nPurpose: " ~ s.contract.purpose ~ "\nInterpretation hint: " ~ s.contract.currentIntent ~ " (the user's words and context govern).\n");
+    line("Source workspace: "~s.contract.workspace~"; observed by "~s.contract.workspaceEvidence~".\n"~availableTaskEvidence(s)~"\n");
     foreach (id; taskScopeIds(s))
     {
         auto m = message(s, id);

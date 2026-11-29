@@ -269,11 +269,11 @@ bool advanceToolTaskState(ref ChatSession session, const ref ToolSettlement sett
         actualMutation)
     {
         import auroraopencode.checkout : checkoutIdentity;
-        import std.file : isDir;
+        import std.file : exists, isDir;
         import std.path : dirName;
         foreach (path; observedTaskPaths(settled.message, session.contract.workspace))
         {
-            session.contract.workspace = checkoutIdentity(isDir(path) ? path : dirName(path));
+            session.contract.workspace = checkoutIdentity(exists(path) && isDir(path) ? path : dirName(path));
             session.contract.workspaceEvidence = event.toolCallId;
             session.contract.completion = "";
             break;
