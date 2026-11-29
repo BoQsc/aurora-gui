@@ -30,7 +30,7 @@ import auroraopencode.transferprogress : TransferProgress, decodeTransferProgres
     transferProgressText;
 import auroraopencode.searchprogress : SearchProgress, decodeSearchProgress, searchProgressText;
 import auroraopencode.readprogress : ReadProgress, decodeReadProgress, readProgressText;
-import auroraopencode.webfetchsummary : webFetchOutcomeLabel;
+import auroraopencode.webfetchsummary : webFetchOutcomeLabel, webFetchDisplayContent;
 
 import auroraopencode.attachmentstore : AttachmentStore;
 import auroraopencode.attachmentgc : collectAttachmentGarbageIfDue;
@@ -1145,6 +1145,8 @@ private final class MessageBubble : Widget
     private size_t[shapeCacheSize] _contentShapedGen;
     private size_t _contentCacheCount;
     private size_t _contentGen = 1;
+    private dstring _webFetchDisplay;
+    private size_t _webFetchDisplayGen = size_t.max;
     // Ring insert position. Layouts are keyed by (generation, width), so once
     // the ring is full the new entry evicts the oldest slot instead of shifting
     // the whole array down on every insert.
@@ -1435,7 +1437,9 @@ private final class MessageBubble : Widget
 
     void setToolName(string name)
     {
+        if (_toolName == name) return;
         _toolName = name;
+        _contentCacheCount = 0;
         invalidate();
     }
 
@@ -2500,6 +2504,22 @@ private final class MessageBubble : Widget
         return to!string(_thinkingShown);
     }
 
+    private bool hasWebFetchBody() const
+    {
+        return _role == "tool" && _toolName == "webfetch" && !_hasDiff;
+    }
+
+    private const(dchar)[] displayedContent()
+    {
+        if (!hasWebFetchBody()) return _content;
+        if (_webFetchDisplayGen != _contentGen)
+        {
+            _webFetchDisplay = toUTF32(webFetchDisplayContent(toUTF8(_content)));
+            _webFetchDisplayGen = _contentGen;
+        }
+        return _webFetchDisplay;
+    }
+
     private TextLayout shapedContent(int width)
     {
         foreach (index; 0 .. _contentCacheCount)
@@ -2511,19 +2531,20 @@ private final class MessageBubble : Widget
 
         // The instance cache above dies with the widget; reuse a layout an
         // earlier bubble already shaped for this exact text and width.
+        const text = displayedContent();
         if (!_streaming)
         {
             TextLayout cachedValue;
-            if (sharedTextCache().lookupLayout(_content, width, cachedValue))
+            if (sharedTextCache().lookupLayout(text, width, cachedValue))
             {
                 storeContentCache(width, cachedValue);
                 return cachedValue;
             }
         }
 
-        auto layout = shape(_content, width);
+        auto layout = shape(text, width);
         if (!_streaming && layout !is null)
-            sharedTextCache().storeLayout(_content, width, layout);
+            sharedTextCache().storeLayout(text, width, layout);
 
         storeContentCache(width, layout);
         return layout;
@@ -2728,7 +2749,7 @@ private final class MessageBubble : Widget
             // body (unified diff or numbered output) only when expanded.
             height += toolHeaderHeight();
             if (!_collapsed)
-                height += ensureToolLines(innerWidth) + gap;
+                height += toolBodyHeight(innerWidth) + gap;
         }
         else if (_role == "assistant")
         {
@@ -2902,7 +2923,7 @@ private final class MessageBubble : Widget
             // single object (a title bar over its diff rows) instead of a loose
             // header line above a run of rows.
             const headerH = toolHeaderHeight();
-            const bodyH = _collapsed ? 0 : ensureToolLines(innerWidth);
+            const bodyH = _collapsed ? 0 : toolBodyHeight(innerWidth);
             canvas.drawRoundedRect(Rect(padH, y, innerWidth, headerH + bodyH),
                 8, diffCardBg, diffCardBorder, 1);
             drawToolHeader(canvas, innerWidth, y);
@@ -3408,10 +3429,28 @@ private final class MessageBubble : Widget
         return value > 0 ? padLeft(value, 4) : "    ";
     }
 
+    private int toolBodyHeight(int innerWidth)
+    {
+        if (!hasWebFetchBody()) return ensureToolLines(innerWidth);
+        const layout = shapedContent(maxInt(1, innerWidth - 16));
+        return 16 + (layout is null ? 0 : layout.measuredSize().height);
+    }
+
     /// Paint the expanded tool body (diff or numbered plain text) and register
     /// each row as a selectable segment. Returns the height consumed.
     private int drawToolBody(ref Canvas canvas, int innerWidth, int top)
     {
+        if (hasWebFetchBody())
+        {
+            const width = maxInt(1, innerWidth - 16);
+            auto layout = shapedContent(width);
+            if (layout is null) return 16;
+            const height = layout.measuredSize().height;
+            _selSegments ~= SelectSegment(layout, padH + 8, top + 8, width, height);
+            drawSelection(canvas);
+            canvas.drawLayout(Point(padH + 8, top + 8), layout, opencodeText);
+            return height + 16;
+        }
         ensureToolLines(innerWidth);
         const count = cast(int) _toolLines.length;
         if (count == 0) return 0;

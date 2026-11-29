@@ -4,7 +4,7 @@ import aurora;
 import auroraopencode.core;
 import auroraopencode.tools : executeTool, ToolExecution, ToolCancellation;
 import auroraopencode.appui : OpenCodeRoot;
-import auroraopencode.webfetchsummary : webFetchOutcomeLabel;
+import auroraopencode.webfetchsummary : webFetchOutcomeLabel, webFetchDisplayContent;
 import auroraopencode.logging : setLogDirectory, flushLogs;
 import core.thread : Thread;
 import core.time : MonoTime, msecs, seconds;
@@ -16,7 +16,7 @@ import std.json : JSONValue;
 import std.path : buildPath;
 import std.socket : AddressFamily, InternetAddress, TcpSocket;
 import std.stdio : writeln;
-import std.string : indexOf;
+import std.string : indexOf, startsWith;
 
 // A real curl request against a private HTTP fixture, including redirect and
 // partial-transfer cases. No provider or public website is contacted.
@@ -142,6 +142,40 @@ int main()
     assert(headers[2] == "Web fetch · HTTP 404  example.test/missing", headers[2]);
     root.persistForTesting(); root.reloadSessionsForTesting(); pump();
     assert(root.toolResultHeaderTextsForTesting() == headers, "Reload lost fetch targets or outcomes");
+
+    // Render a saved report like the user's GitHub result: a metadata block
+    // followed by one long paragraph. The actual painted/selectable layout
+    // must lead with the complete source text and wrap on narrower windows.
+    const sourceText = "BoQsc public repository content. Привіт 世界 🌍. ".replicate(100);
+    const report = "Web fetch: Text retrieved\nURL: https://github.com/BoQsc?tab=repositories\n" ~
+        "HTTP: 200\nContent type: text/html; charset=utf-8\nBody: 292946 bytes\n" ~
+        "Readable text: " ~ to!string(sourceText.length) ~ " bytes\n\n" ~ sourceText;
+    root.newChatForTesting(); root.addConversationForTesting(["user", "assistant"], ["Read the source", ""]);
+    root.injectToolResultForTesting("webfetch", report, false,
+        `{"url":"https://github.com/BoQsc?tab=repositories"}`);
+    root.expandToolGroupsForTesting(); pump();
+    auto bubbles = root.toolBubblesForTesting(); assert(bubbles.length == 1, "The projected source row is missing");
+    auto bubble = bubbles[0]; bubble.setCollapsed(false);
+    root.scrollToForTesting(0); pump();
+    const displayed = bubble.selectionRunTextForTesting(0);
+    assert(displayed.startsWith(sourceText), "Request diagnostics still displace the fetched content");
+    assert(displayed == webFetchDisplayContent(report), "The painted body differs from its source projection");
+    assert(displayed.indexOf("Request details\nWeb fetch: Text retrieved") > sourceText.length);
+    const wideHeight = bubble.measure(Size(900, 100_000)).height;
+    const narrowHeight = bubble.measure(Size(400, 100_000)).height;
+    assert(narrowHeight > wideHeight && wideHeight > 100, "Retrieved text is clipped as one unwrapped line");
+    bubble.selectAll();
+    assert(bubble.selectedText() == displayed, "Copying wrapped text changed source content or Unicode");
+    const sourceIndex = root.toolBubbleMessageIndexForTesting(0);
+    assert(root.messageContentForTesting(sourceIndex) == report, "Display changes rewrote saved evidence");
+    root.persistForTesting(); root.reloadSessionsForTesting(); root.expandToolGroupsForTesting(); pump();
+    bubbles = root.toolBubblesForTesting(); bubbles[0].setCollapsed(false);
+    root.scrollToForTesting(0); pump();
+    assert(bubbles[0].selectionRunTextForTesting(0) == displayed, "Reload lost the content-first reader");
+    assert(root.messageContentForTesting(sourceIndex) == report, "Reload changed the original tool result");
+    assert(webFetchDisplayContent("<html>raw historical content</html>") == "<html>raw historical content</html>");
+    writeln("PASS fetched source leads the wrapped selectable body; request diagnostics follow; saved evidence and reload preserved");
+
     root.newChatForTesting(); root.addConversationForTesting(["user", "assistant"], ["Fetch source", ""]);
     OpenCodeToolCall live; live.id = "live-fetch"; live.name = "webfetch";
     live.arguments = `{"url":"https://github.com/BoQsc?tab=repositories&sort=updated"}`;

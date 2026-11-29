@@ -5,6 +5,20 @@ import std.string : indexOf, strip;
 
 enum webFetchResultPrefix = "Web fetch: ";
 
+/// Keep source text first in the reader without changing the saved tool result
+/// or the evidence sent to the agent. Historical body-only results stay intact.
+string webFetchDisplayContent(string output)
+{
+    if (!output.startsWith(webFetchResultPrefix)) return output;
+    const boundary = indexOf(output, "\n\n");
+    if (boundary < 0) return output;
+    const details = output[0 .. boundary];
+    if (indexOf(details, "\nURL: ") < 0 || indexOf(details, "\nHTTP: ") < 0) return output;
+    const body = output[boundary + 2 .. $];
+    if (!body.length) return output;
+    return body ~ "\n\nRequest details\n" ~ details;
+}
+
 /// Read only the result heading, never a possibly large document body.
 string webFetchOutcomeLabel(string output, bool failed)
 {
