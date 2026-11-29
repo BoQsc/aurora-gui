@@ -64,7 +64,7 @@ import auroraopencode.usage_limits : UsageLimitWindow, UsageLimitsResult,
 import auroraopencode.tools : buildSystemPrompt, builtinToolDefinitions,
     changeRecordDiff, clearFinishedSupervisedProcesses, executeTool,
     listChangeRecords, listSupervisedProcesses, stopAppBoundSupervisedProcesses,
-    nativeOnlyToolDefinitions, partialStringArg, patchDiffSection,
+    nativeOnlyToolDefinitions, partialStringArg, applyPatchText, patchDiffSection,
     previewToolDiff,
     previewToolDiffText, previewToolLineCount, removeSupervisedProcess,
     requestAllSupervisedProcessKills, requestSupervisedProcessKill,
@@ -1220,6 +1220,7 @@ private final class MessageBubble : Widget
     // the header toggles the output.
     private string _toolName;
     private string _toolArgs;
+    private string _toolSubtitle;
 
     // Collapse state: tool outputs start hidden behind a compact header.
     private bool _collapsed = true;
@@ -1440,12 +1441,15 @@ private final class MessageBubble : Widget
         if (_toolName == name) return;
         _toolName = name;
         _contentCacheCount = 0;
+        _toolSubtitle = humanToolSubtitle(_toolName, _toolArgs, _diffText);
         invalidate();
     }
 
     void setToolArgs(string args)
     {
+        if (_toolArgs == args) return;
         _toolArgs = args;
+        _toolSubtitle = humanToolSubtitle(_toolName, _toolArgs, _diffText);
         invalidate();
     }
 
@@ -1503,6 +1507,7 @@ private final class MessageBubble : Widget
         _diffAdditions = additions;
         _diffDeletions = deletions;
         _diffText = diff;
+        _toolSubtitle = humanToolSubtitle(_toolName, _toolArgs, _diffText);
         _hasDiff = diff.length > 0 || additions > 0 || deletions > 0;
         ++_toolLinesGen;
         _toolLinesWidth = -1;
@@ -3245,7 +3250,7 @@ private final class MessageBubble : Widget
             text ~= " · " ~ webFetchOutcomeLabel(
                 toUTF8(_content[0 .. minInt(128, cast(int) _content.length)]), _failed);
         else if (_failed) text ~= " · Failed";
-        const subtitle = humanToolSubtitle(_toolName, _toolArgs);
+        const subtitle = _toolSubtitle;
         if (subtitle.length > 0) text ~= "  " ~ subtitle;
         return text;
     }
@@ -5029,7 +5034,7 @@ private string humanCommandLine(string toolArgs)
 }
 
 /// A short, tool-specific subtitle (the command, filename or pattern).
-private string humanToolSubtitle(string toolName, string toolArgs)
+private string humanToolSubtitle(string toolName, string toolArgs, string toolDiff = "")
 {
     switch (toolName)
     {
@@ -5076,7 +5081,10 @@ private string humanToolSubtitle(string toolName, string toolArgs)
         {
             // Name the patched files. "Patch  1 file" told the reader nothing
             // about which file the row was about.
-            const names = patchFileNames(partialStringArg(toolArgs, "patch"));
+            string[] names;
+            foreach (path; patchResultPaths(toolDiff))
+                appendUniquePath(names, basenameOf(path));
+            if (!names.length) names = patchFileNames(applyPatchText(toolArgs));
             if (names.length == 0) return "";
             enum maxNames = 3;
             auto builder = appender!string();
@@ -5263,7 +5271,7 @@ private string[] toolArgumentPaths(string toolName, string toolArgs)
             appendUniquePath(paths, toolArgFromArgs(toolArgs, "path"));
             break;
         case "apply_patch":
-            foreach (line; toolArgFromArgs(toolArgs, "patch").splitLines())
+            foreach (line; applyPatchText(toolArgs).splitLines())
             {
                 const text = line.strip();
                 foreach (prefix; ["*** Add File:", "*** Update File:",
@@ -5275,6 +5283,27 @@ private string[] toolArgumentPaths(string toolName, string toolArgs)
         default:
             break;
     }
+    return paths;
+}
+
+/// Native per-file diff markers can recover identity from an older result
+/// whose arguments were not saved. A hunk alone supplies no file identity.
+private string[] patchResultPaths(string diff)
+{
+    string[] paths;
+    foreach (line; diff.splitLines())
+    {
+        string action, path;
+        if (patchDiffSection(line, action, path)) appendUniquePath(paths, path);
+    }
+    return paths;
+}
+
+private string[] toolResultPaths(const ref ChatMessage message)
+{
+    auto paths = toolArgumentPaths(message.toolName, message.toolArgs);
+    if (!paths.length && message.toolName == "apply_patch")
+        paths = patchResultPaths(message.toolDiff);
     return paths;
 }
 
@@ -22484,12 +22513,7 @@ private void pollButtonSuggestionRequest()
         }
         else if (call.name == "apply_patch")
         {
-            string patch;
-            foreach (key; ["patch", "input", "text"])
-            {
-                patch = partialStringArg(call.arguments, key);
-                if (patch.length) break;
-            }
+            const patch = applyPatchText(call.arguments);
             const end = patch.lastIndexOf('\n');
             if (end < 0) return LiveToolFileTarget.init;
             JSONValue args; args["patch"] = patch[0 .. end + 1];
@@ -32353,7 +32377,7 @@ private void pollButtonSuggestionRequest()
     /// never need a choice between candidate paths.
     private string primaryToolPath(ref const ChatMessage message, string workspace)
     {
-        foreach (candidate; toolArgumentPaths(message.toolName, message.toolArgs))
+        foreach (candidate; toolResultPaths(message))
         {
             const resolved = resolveDisplayedPath(candidate, workspace);
             if (resolved.length > 0 && toolPathExists(resolved)) return resolved;
@@ -32380,9 +32404,9 @@ private void pollButtonSuggestionRequest()
         }
         const workspace = workspaceForSession(_current);
         string[] paths;
-        foreach (candidate; toolArgumentPaths(message.toolName, message.toolArgs))
+        foreach (candidate; toolResultPaths(message))
         {
-            const resolved = resolveDisplayedPath(candidate, workspace);
+            const resolved = buildNormalizedPath(resolveDisplayedPath(candidate, workspace));
             if (resolved.length > 0 && toolPathExists(resolved))
                 appendUniquePath(paths, resolved);
         }

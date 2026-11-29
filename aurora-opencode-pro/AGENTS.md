@@ -64,6 +64,12 @@ read-only and produce no side effects.
   external coding session does not expose it and Aurora is already closed,
   invoke the same rebuild flow through a detached copy of the application with
   `--aurora-rebuild-helper`; provide the current package and executable paths.
+  Before closing a supervised app from an external session, honor
+  `shared/rebuild.d`'s `writeSupervisorHandoff` protocol in the current
+  supervisor's log directory and wait for both processes to exit. A shutdown
+  crash can otherwise make the supervisor restart the old image during linking
+  and lock the executable. Discover the current supervisor and its `--log`
+  argument from the running app's parent; do not reuse a previous build's path.
   Completed user-requested fixes must publish to the configured update channel
   by default, including when the rebuild is launched by an external agent.
   Do not set `FORGE_PUBLISH_SKIP` for the final delivery rebuild. Use it only

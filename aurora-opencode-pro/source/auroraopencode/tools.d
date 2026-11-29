@@ -7804,6 +7804,28 @@ public string partialStringArg(string argsJson, string key, bool* complete = nul
     return extractPartialJsonString(argsJson, key, complete);
 }
 
+/// All argument names accepted by the native patch executor, including while
+/// the value is streaming. Share this with every preview and file-path view.
+public string applyPatchText(string argsJson)
+{
+    JSONValue value;
+    try value = parseJSON(argsJson);
+    catch (Exception)
+    {
+        foreach (key; ["patch", "input", "text"])
+        {
+            const text = extractPartialJsonString(argsJson, key);
+            if (text.length) return text;
+        }
+        return "";
+    }
+    if (value.type == JSONType.object)
+        foreach (key; ["patch", "input", "text"])
+            if (auto field = key in value.object)
+                if (field.type == JSONType.string && field.str.length) return field.str;
+    return "";
+}
+
 /// The `patch` argument of an `apply_patch` call with the Codex
 /// `*** Begin Patch` / `*** End Patch` envelope removed. Tolerates a truncated
 /// JSON payload while the arguments are still streaming: the newest line may be
@@ -7813,13 +7835,7 @@ public string applyPatchBody(string argsJson)
 {
     import std.string : splitLines;
 
-    // The tool itself accepts any of these keys for the patch text.
-    string patch;
-    foreach (key; ["patch", "input", "text"])
-    {
-        patch = partialStringArg(argsJson, key);
-        if (patch.length > 0) break;
-    }
+    const patch = applyPatchText(argsJson);
     if (patch.length == 0) return "";
     auto body = appender!string();
     foreach (raw; patch.splitLines())
