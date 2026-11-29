@@ -1223,6 +1223,7 @@ public struct ToolExecution
     // The bounded command snapshot covers the active checkout, not a separate
     // self-host source checkout that still needs conservative invalidation.
     bool workspaceObservationOnly;
+    string workspaceEffect;
     ToolState state;
 }
 
@@ -2638,7 +2639,7 @@ private ToolExecution runProgramTool(string args, string workspace,
     // never certifies the command itself as a checker. The scheduler keeps a
     // separate developer checkout conservative when this observation is local.
     import auroraopencode.workspacefingerprint : workspaceFingerprint;
-    string observedRoot, beforeWorkspace;
+    string observedRoot, beforeWorkspace, afterWorkspace;
     const acceptanceCheck = check == "python acceptance tests";
     import auroraopencode.verification : acceptanceCheckScript;
     import auroraopencode.checkout : checkoutOwnsPath;
@@ -2667,8 +2668,10 @@ private ToolExecution runProgramTool(string args, string workspace,
             cancellation, observer, &exitCode);
         executed = true;
         if (!acceptanceCheck) break;
-        acceptanceUnchanged = localAcceptance && beforeWorkspace.length &&
-            beforeWorkspace == workspaceFingerprint(observedRoot, cancellation is null ? null : &cancellation.cancelled);
+        if (localAcceptance && beforeWorkspace.length)
+            afterWorkspace = workspaceFingerprint(observedRoot, cancellation is null ? null : &cancellation.cancelled);
+        acceptanceUnchanged = localAcceptance && beforeWorkspace.length && afterWorkspace.length &&
+            beforeWorkspace == afterWorkspace;
         JSONValue attempt;
         attempt["command"] = value;
         attempt["output"] = truncateOutput(result[0]);
@@ -2716,20 +2719,30 @@ private ToolExecution runProgramTool(string args, string workspace,
     execution.verification.passed = !result[1] && exitCode == 0 && execution.verification.check.length > 0 &&
         (!acceptanceCheck || acceptanceUnchanged);
     execution.workspaceUnchanged = effect == WorkspaceCommandEffect.readOnly;
+    execution.workspaceEffect = execution.workspaceUnchanged ? "unchanged" : "unknown";
     if (beforeFiles.length && exitCode != int.min)
-        execution.workspaceUnchanged = beforeFiles ==
-            repositoryFilesFingerprint(gitPrefix, repositoryRoot, resolvedWorkdir, cancellation);
+    {
+        const afterFiles = repositoryFilesFingerprint(gitPrefix, repositoryRoot, resolvedWorkdir, cancellation);
+        if (afterFiles.length)
+        {
+            execution.workspaceUnchanged = beforeFiles == afterFiles;
+            execution.workspaceEffect = execution.workspaceUnchanged ? "unchanged" : "changed";
+        }
+    }
     if (acceptanceCheck)
     {
         execution.workspaceUnchanged = acceptanceUnchanged;
         execution.workspaceObservationOnly = acceptanceUnchanged;
     }
-    else if (beforeWorkspace.length && !result[1] && exitCode == 0)
+    else if (beforeWorkspace.length && exitCode != int.min)
     {
-        execution.workspaceUnchanged = beforeWorkspace == workspaceFingerprint(observedRoot,
+        afterWorkspace = workspaceFingerprint(observedRoot,
             cancellation is null ? null : &cancellation.cancelled);
+        execution.workspaceUnchanged = afterWorkspace.length && beforeWorkspace == afterWorkspace;
         execution.workspaceObservationOnly = execution.workspaceUnchanged;
     }
+    if (beforeWorkspace.length && afterWorkspace.length)
+        execution.workspaceEffect = beforeWorkspace == afterWorkspace ? "unchanged" : "changed";
     if (acceptanceCheck && !execution.verification.passed && !execution.failed)
     {
         auto report = parseJSON(execution.output);

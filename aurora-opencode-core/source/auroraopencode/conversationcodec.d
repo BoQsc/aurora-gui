@@ -167,6 +167,8 @@ public void applyMessageFields(JSONValue messageValue, ref ChatMessage message)
         message.contextCompacted = f.type == JSONType.true_;
     if (auto f = "taskStateJson" in messageValue.object)
         if (f.type == JSONType.string) message.taskStateJson = f.str;
+    if (auto f = "workspaceEffect" in messageValue.object)
+        if (f.type == JSONType.string) message.workspaceEffect = f.str;
     if (auto f = "workspaceChanged" in messageValue.object)
         message.workspaceChanged = f.type == JSONType.true_;
     if (auto f = "verificationCheck" in messageValue.object)

@@ -180,6 +180,7 @@ ToolSettlement settleToolResult(const ref ChatSession session,
     toolMessage.diffDeletions = event.diffDeletions;
     toolMessage.toolDiff = event.diffText;
     toolMessage.workspaceChanged = event.workspaceChanged;
+    toolMessage.workspaceEffect = event.workspaceEffect;
     toolMessage.verificationCheck = scopedVerification || toolFailed ? event.verificationCheck : "";
     if (toolFailed && checkerAttempt)
         try
@@ -231,8 +232,15 @@ bool advanceToolTaskState(ref ChatSession session, const ref ToolSettlement sett
             session.taskStatus = hasIncompleteTaskSteps(session) ? "active" : "completed";
     }
     const prose = !settled.message.failed && isPlainDocumentMutation(event.toolName, arguments);
-    if (!prose && (event.workspaceChanged || isSubstantiveMutation(event.toolName,
-        settled.message.failed, event.diffAdditions, event.diffDeletions, event.diffText))) requireCheck();
+    import auroraopencode.workspaceeffects : observedWorkspaceMutation;
+    import std.algorithm : canFind;
+    const observation = (!session.contract.id.length && !session.goal.length) ||
+        (["analysis", "clarification", "conversation"].canFind(session.contract.intent) &&
+         ["analysis", "clarification", "conversation"].canFind(session.contract.currentIntent));
+    if (!prose && ((event.workspaceChanged && (!observation || event.workspaceEffect != "unknown" ||
+            observedWorkspaceMutation(settled.message))) ||
+        isSubstantiveMutation(event.toolName, settled.message.failed,
+            event.diffAdditions, event.diffDeletions, event.diffText))) requireCheck();
     else if (settled.currentFailure)
     {
         // A read-only investigation can intentionally reproduce a failure.

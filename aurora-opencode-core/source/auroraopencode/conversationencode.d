@@ -35,6 +35,7 @@ public JSONValue messageToJson(const ref ChatMessage message)
         messageJson["contextCompacted"] = true;
     if (message.taskStateJson.length) messageJson["taskStateJson"] = message.taskStateJson;
     if (message.workspaceChanged) messageJson["workspaceChanged"] = true;
+    if (message.workspaceEffect.length) messageJson["workspaceEffect"] = message.workspaceEffect;
     if (message.verificationCheck.length) messageJson["verificationCheck"] = message.verificationCheck;
     if (message.verificationScope.length) messageJson["verificationScope"] = message.verificationScope;
     if (message.totalTokens > 0 || message.completionTokens > 0)
@@ -326,6 +327,7 @@ public string runtimeMessagePayload(const ref ChatMessage message)
     if (message.contextCompacted) payload["contextCompacted"] = true;
     if (message.taskStateJson.length) payload["taskStateJson"] = message.taskStateJson;
     if (message.workspaceChanged) payload["workspaceChanged"] = true;
+    if (message.workspaceEffect.length) payload["workspaceEffect"] = message.workspaceEffect;
     if (message.verificationCheck.length) payload["verificationCheck"] = message.verificationCheck;
     if (message.verificationScope.length) payload["verificationScope"] = message.verificationScope;
     if (message.toolCallId.length > 0)

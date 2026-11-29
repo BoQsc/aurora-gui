@@ -312,6 +312,8 @@ private final class ToolJob : WorkItem
         try
         {
             result = executeTool(call, workspace, batch.cancellation, batch.context, &progress);
+            if ((call.name == "run" || call.name == "bash") && !result.workspaceEffect.length)
+                result.workspaceEffect = result.workspaceUnchanged ? "unchanged" : "unknown";
             changed = ((call.name == "verify" || result.verification.check.startsWith("verify:")) && result.failed && !result.workspaceUnchanged) ||
                 (mutationCandidate() && result.verification.check.length == 0 && !result.workspaceUnchanged);
             const separateSourceUnobserved = result.workspaceObservationOnly &&
@@ -403,6 +405,7 @@ private final class ToolJob : WorkItem
         details["outputBytes"] = cast(long) result.output.length;
         details["verificationPassed"] = result.verification.passed;
         details["workspaceChanged"] = changed;
+        details["workspaceEffect"] = result.workspaceEffect;
         details["workspaceUnchanged"] = result.workspaceUnchanged;
         details["observationScoped"] = result.workspaceObservationOnly;
         diagnostic("tool.finished", details);
@@ -427,6 +430,7 @@ private final class ToolJob : WorkItem
         event.effectWorkspace = workspace;
         event.effectRevision = revision;
         event.workspaceChanged = changed;
+        event.workspaceEffect = result.workspaceEffect;
         batch.client.pushLocalEvent(event);
     }
 

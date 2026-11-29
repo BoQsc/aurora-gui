@@ -4,6 +4,7 @@ import auroraopencode.core : ChatSession, ChatMessage, activeTaskStateJson;
 import auroraopencode.taskflow : taskMessagePath, taskActionPath, taskInstruction,
     taskHasActionEvidence, taskInvestigation;
 import auroraopencode.taskcontinuation : unfinishedTask, taskAwaitingInput;
+import auroraopencode.workspaceeffects : observedWorkspaceMutation;
 import std.json : parseJSON;
 
 /// Only the selected branch's latest instruction can supply this turn's reply.
@@ -39,7 +40,11 @@ ChatMessage subagentResult(ref ChatSession child)
     note.failed = child.taskStatus != "completed";
     foreach (index; taskActionPath(child))
         if (child.messages[index].workspaceChanged && !child.messages[index].failed)
+        {
             note.workspaceChanged = true;
+            if (observedWorkspaceMutation(child.messages[index])) note.workspaceEffect = "changed";
+            else if (note.workspaceEffect != "changed") note.workspaceEffect = "unknown";
+        }
     auto receipt = parseJSON(activeTaskStateJson(child));
     receipt["taskActionEvidence"] = !note.failed && taskHasActionEvidence(child,
         child.contract.intent == "analysis" || child.contract.intent == "diagnosis");

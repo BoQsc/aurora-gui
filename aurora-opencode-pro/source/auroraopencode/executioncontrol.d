@@ -6,6 +6,7 @@ import auroraopencode.taskflow : executionDiagnosisMarker, taskEvidenceIndex, su
 import auroraopencode.taskcontext : taskExcerpt;
 import auroraopencode.planmode : planModeBlockedTool, planModeProposalPending;
 import auroraopencode.tools : diagnosticRefusalPrefix;
+import auroraopencode.workspaceeffects : observedWorkspaceMutation;
 import auroraopencode.desktopaccess : desktopPolicyRefused;
 import std.algorithm : canFind, remove, sort;
 import std.conv : to;
@@ -504,8 +505,8 @@ ExecutionState executionState(const ref ChatSession session, bool strictPlan = f
         if (message.role == "tool")
         {
             ++state.tools;
-            if (message.workspaceChanged) ++state.effects;
-            if (!message.failed && message.workspaceChanged) state.attempts = 0;
+            if (observedWorkspaceMutation(message)) ++state.effects;
+            if (!message.failed && observedWorkspaceMutation(message)) state.attempts = 0;
             // A Plan-mode refusal is the user's gate working, not a failed
             // attempt to recover; do not feed it back as an observed obstacle.
             if (message.failed && !planModeBlockedTool(message) &&

@@ -3,6 +3,7 @@ module auroraopencode.completionhandoff;
 import auroraopencode.core : ChatSession, activeMessagePath;
 import auroraopencode.taskflow : taskInstruction, supportedStep, taskEvidenceIndex;
 import auroraopencode.taskcontext : taskExcerpt;
+import auroraopencode.workspaceeffects : observedWorkspaceMutation;
 import std.algorithm : canFind;
 import std.array : join;
 import std.json : JSONType, parseJSON;
@@ -116,7 +117,7 @@ string recordedCompletionHandoff(const ref ChatSession session)
         if (message.role != "tool" || message.failed) continue;
         if (auto proof = message.id in evidence)
             if ((*proof).startsWith("verify-current|")) add(checks, message.verificationCheck);
-        if (message.workspaceChanged)
+        if (observedWorkspaceMutation(message))
         {
             string target;
             try

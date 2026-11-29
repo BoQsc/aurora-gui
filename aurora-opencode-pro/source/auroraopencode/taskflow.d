@@ -111,20 +111,46 @@ private bool restoreObservationIntent(ref ChatSession session)
 /// as a reply. Old edits from a prior user request do not own this answer.
 bool turnHasArtifactEdit(const ref ChatSession session)
 {
+    import auroraopencode.workspaceeffects : observedWorkspaceMutation;
     foreach_reverse (index; activeMessagePath(session))
     {
         const ref message = session.messages[index];
         if (taskInstruction(session, message)) break;
         if (message.role != "tool") continue;
         if ((!message.failed && evidenceKind(message) == "edit") ||
-            (message.workspaceChanged && !message.verificationCheck.length)) return true;
+            (observedWorkspaceMutation(message) && !message.verificationCheck.length)) return true;
     }
     return false;
 }
 
+/// Repair the historical false "edit needs tests" state on a pure observation.
+/// Keep all receipts, all actual edits and every explicit checker obligation.
+private bool reconcileObservationVerification(ref ChatSession session)
+{
+    if (session.contract.intent != "analysis" || session.contract.currentIntent != "analysis" ||
+        session.verificationStatus != "required" || turnHasArtifactEdit(session) ||
+        session.taskSteps.length || session.nestedPlans.length || session.contract.workItems.length ||
+        session.goal.length) return false;
+    import auroraopencode.workspaceeffects : uncertainWorkspaceEffect;
+    bool uncertain;
+    foreach (index; taskMessagePath(session))
+    {
+        const ref message = session.messages[index];
+        if (message.verificationCheck.length) return false;
+        if (message.role == "tool" && uncertainWorkspaceEffect(message)) uncertain = true;
+    }
+    if (!uncertain) return false;
+    session.verificationStatus = "not_required";
+    return true;
+}
+
 bool initializeLegacyTask(ref ChatSession session)
 {
-    if (session.contract.id.length) return restoreObservationIntent(session);
+    if (session.contract.id.length)
+    {
+        const reconciled = reconcileObservationVerification(session);
+        return restoreObservationIntent(session) || reconciled;
+    }
     if (!session.objective.length || !session.messages.length) return false;
     const path = activeMessagePath(session);
     size_t boundary = path.length;

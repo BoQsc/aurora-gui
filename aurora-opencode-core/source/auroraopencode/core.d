@@ -805,6 +805,8 @@ public struct ChatMessage
     bool contextCompacted;
     string taskStateJson; // Branch-local state; persistence only, never model prose.
     bool workspaceChanged;
+    // Observation provenance: changed, unchanged or unknown. Invalidation stays conservative.
+    string workspaceEffect;
     string verificationCheck; // Accepted checker receipt, scoped to this task's source.
     string verificationScope;
     // Experimental multi-agent: which participant authored this message. Empty

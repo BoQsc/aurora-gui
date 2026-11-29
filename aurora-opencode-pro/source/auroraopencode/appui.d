@@ -15497,8 +15497,17 @@ private string _suggestExcludeId;
             if (goalActive(_sessions[index])) loadThreadHistoryNow(cast(int) index);
         bool changed;
         foreach (index, ref session; _sessions)
-            if (session.messages.length > 0 && (session.turnStatus == "running" || goalActive(session)))
+            if (session.messages.length > 0 &&
+                (session.turnStatus == "running" || session.turnStatus == "interrupted" || goalActive(session)))
             {
+                import auroraopencode.turnpolicy : settleDeliveredTurn;
+                initializeLegacyTask(session);
+                if (settleDeliveredTurn(session, toolsEnabledForSession(session)))
+                {
+                    publishThreadUpdated(session); changed = true;
+                    continue;
+                }
+                if (session.turnStatus != "running" && !goalActive(session)) continue;
                 const wasRunning = session.turnStatus == "running";
                 if (!wasRunning && taskAwaitingInput(session)) continue;
                 session.turnStatus = "interrupted";
@@ -15508,6 +15517,7 @@ private string _suggestExcludeId;
                 changed = true;
             }
         if (!changed) return;
+        if (!_resumeTargets.length) { refreshSessionRowStatus(); markDirty(); return; }
         _resumeTarget = _resumeTargets[0];
         _resumeOwnerId = _sessions[_resumeTarget].id;
         _resumePrompt = "Continuation request: the application restarted while this task or goal was active. " ~

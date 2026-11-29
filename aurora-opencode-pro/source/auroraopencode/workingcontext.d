@@ -36,6 +36,7 @@ ChatRequestMessage[] completedWorkingSet(const ref ChatSession session,
         entry["tool"] = message.toolName;
         entry["failed"] = message.failed;
         entry["workspace_changed"] = message.workspaceChanged;
+        entry["workspace_effect"] = message.workspaceEffect;
         entry["verification_check"] = message.verificationCheck;
         entry["verification_scope"] = message.verificationScope;
         entries.put("\nTool record: " ~ entry.toString() ~

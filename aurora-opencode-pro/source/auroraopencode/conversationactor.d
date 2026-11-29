@@ -928,7 +928,17 @@ public final class ConversationActor
                 {
                     auto next = takeQueuedPrompt(session, false); userRequest(next.text, next.context);
                 }
-                else if (!preserveInputs) { resetOutage(); engine.turnCancelled = false; applySteering(); request(); }
+                else if (!preserveInputs)
+                {
+                    import auroraopencode.taskflow : initializeLegacyTask;
+                    import auroraopencode.turnpolicy : settleDeliveredTurn;
+                    initializeLegacyTask(session);
+                    if (settleDeliveredTurn(session, config.turn.toolsEnabled))
+                    {
+                        running = false; metadata(); publish(AgentEventKind.turnCompleted, "{}");
+                    }
+                    else { resetOutage(); engine.turnCancelled = false; applySteering(); request(); }
+                }
                 break;
             case ActorCommandKind.steer:
                 if (running || waitingChildren || preserveInputs) enqueue(command, true);

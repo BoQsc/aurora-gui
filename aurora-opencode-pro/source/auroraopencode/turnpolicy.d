@@ -53,6 +53,29 @@ bool hasIncompleteTaskSteps(const ref ChatSession session)
     return requiredWorkRemaining(session);
 }
 
+/// A restart or empty resume command must not ask the provider to paraphrase
+/// an already delivered answer. The ordinary outcome decision remains final.
+bool settleDeliveredTurn(ref ChatSession session, bool toolsEnabled)
+{
+    if (goalActive(session) || session.queuedGuidance.length || session.queuedFollowUps.length) return false;
+    TurnPolicy policy; policy.toolsEnabled = toolsEnabled;
+    foreach_reverse (index; activeMessagePath(session))
+    {
+        const ref message = session.messages[index];
+        if (message.internal) continue;
+        if (message.role != "assistant" || message.failed || message.toolCalls.length ||
+            !message.content.strip.length || message.finishReason == "length" ||
+            message.finishReason == "max_tokens" || message.finishReason == "cancelled") return false;
+        policy.finishReason = message.finishReason;
+        break;
+    }
+    const decision = decideTurn(session, policy);
+    if (decision.action != TurnAction.settle || decision.turnStatus != "completed" || decision.taskStatus != "completed") return false;
+    session.turnStatus = decision.turnStatus; session.taskStatus = decision.taskStatus;
+    if (decision.clearBlocker) session.contract.blocker = "";
+    return true;
+}
+
 TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
 {
     TurnDecision result;

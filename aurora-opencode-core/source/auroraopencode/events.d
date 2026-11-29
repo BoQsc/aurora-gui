@@ -65,6 +65,8 @@ struct OpenCodeEvent
     string effectWorkspace;
     ulong effectRevision;
     bool workspaceChanged;
+    // Observation provenance: changed, unchanged or unknown. Invalidation stays conservative.
+    string workspaceEffect;
     // A decoder-detected output loop, distinct from a network/provider outage.
     string outputIssue;
     // Local progress crossed the worker-start boundary. Retained when queued
