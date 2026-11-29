@@ -692,6 +692,11 @@ public final class ConversationActor
         foreach (tool; prepared.tools) offeredToolNames[tool.name] = true;
         if (prepared.checkpointCreated) metadata();
         const id = ++nextRequest;
+        if (prepared.operationDispatch)
+        {
+            JSONValue detail; detail["phase"] = "select-operation";
+            logAgentLifecycle(session.id, id, "operation.dispatch", detail);
+        }
         engine.client.setOpenCodeSession(sessionRoutingKey(session));
         engine.acceptRequest(id); running = true; session.turnStatus = "running";
         metadata();
@@ -705,11 +710,12 @@ public final class ConversationActor
             if (stopPending || closing) admission.cancel();
         }
         auto model = roundModel;
-        auto thinking = diagnosticActive ? false : session.thinking;
+        auto thinking = !prepared.operationDispatch && (diagnosticActive ? false : session.thinking);
         void launch()
         {
             if (admission.cancelled()) return;
-            const accepted = receiver.startChatMessages(prepared.messages, prepared.tools, model, thinking, id);
+            const accepted = receiver.startChatMessages(prepared.messages, prepared.tools, model, thinking, id,
+                "", 0, false, 0, prepared.operationDispatch);
             if (accepted != ChatStartResult.accepted)
             {
                 OpenCodeEvent event; event.kind = OpenCodeEventKind.error; event.requestId = id;

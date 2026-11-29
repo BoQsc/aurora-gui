@@ -75,6 +75,7 @@ struct PreparedRequest
     ChatRequestMessage[] messages;
     OpenCodeToolDef[] tools;
     bool checkpointCreated, fallbackCompacted, contextCompacted;
+    bool operationDispatch;
     string oldAnchor, oldSummary;
 }
 
@@ -189,6 +190,20 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
         }
     if (policy.orchestratorEnabled)
         result.tools = experimentalOrchestratorFilterTools(result.tools, policy.orchestratorRouter);
+    import auroraopencode.turnpolicy : operationRecoveryNeeded;
+    result.operationDispatch = result.tools.length && !policy.diagnosticReview &&
+        !finalAnswer && !policy.summaryOnly && operationRecoveryNeeded(session, policy.toolsEnabled);
+    if (result.operationDispatch)
+    {
+        ChatRequestMessage operation;
+        operation.role = "system";
+        operation.content = "Select and invoke the next grounded tool operation for the outstanding outcome. " ~
+            "Use the current failure, exact pending invocation and existing evidence. Preserve every verification " ~
+            "requirement and all original inputs. Reuse successful observations and side effects. " ~
+            "Complete the operation before returning another final answer; make routine choices without requesting approval. " ~
+            "Planning records the work and is optional when the next action is already clear.";
+        result.messages ~= operation;
+    }
 
 
     // The answer contract is fixed for this user request. Keep it ahead of

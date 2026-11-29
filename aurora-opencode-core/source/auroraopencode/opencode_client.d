@@ -1,7 +1,7 @@
 module auroraopencode.opencode_client;
 
 import auroraopencode.provideradapter : buildChatBody, chatMessageToJson, normalizeSystemMessages,
-    WireProjectionCache, providerImageDataUrl = chatImageDataUrl;
+    WireProjectionCache, requiredToolChoiceRejected, providerImageDataUrl = chatImageDataUrl;
 import auroraopencode.workerbudget : WorkerBudget, providerWorkerBudget;
 import auroraopencode.httptransport : AsyncHttpRequest;
 import auroraopencode.latency : RequestLatency, LatencyStage;
@@ -319,6 +319,8 @@ final class OpenCodeClient
     private enum size_t queueByteBudget = 8 * 1024 * 1024;
     private enum size_t queueEventBudget = 1024;
     private bool _chatBusy;
+    private string _requiredToolChoiceUnsupportedKey;
+    private bool _streamOperationDispatch;
     // True while the worker is paused between replays of a transient upstream
     // failure. A 429 is replayed within the configured outage budget, which can take a
     // minute or more, so the UI reads this to say the provider is busy instead
@@ -551,7 +553,7 @@ final class OpenCodeClient
         const(OpenCodeToolDef)[] tools, string model, bool thinking,
         ulong requestId = 0, string reasoningEffort = "",
         int thinkingBudgetTokens = 0, bool llamaCppServer = false,
-        long preparationStartedTicks = 0)
+        long preparationStartedTicks = 0, bool requireToolAction = false)
     {
         _mutex.lock();
         if (_chatBusy || _sessionClosed)
@@ -571,6 +573,9 @@ final class OpenCodeClient
         const requestBaseUrl = _baseUrl;
         const requestApiKey = _apiKey;
         const requestSession = _opencodeSession;
+        const operationDispatch = requireToolAction && tools.length > 0;
+        const forceToolAction = operationDispatch &&
+            _requiredToolChoiceUnsupportedKey != (requestBaseUrl ~ "\n" ~ model);
         _latency = new RequestLatency(requestId, preparationStartedTicks);
         _latency.mark(LatencyStage.accepted);
         const exactPreflight = environment.get("AURORA_TOKEN_PREFLIGHT", "0") == "1";
@@ -623,7 +628,7 @@ final class OpenCodeClient
             scope (exit) _workerBudget.release();
             runChatRequest(messageCopy, toolCopy, model, thinking, requestId,
                 reasoningEffort, thinkingBudgetTokens, llamaCppServer,
-                requestBaseUrl, requestApiKey, requestSession, exactPreflight, useWinHttp);
+                requestBaseUrl, requestApiKey, requestSession, exactPreflight, useWinHttp, operationDispatch, forceToolAction);
         });
         worker.isDaemon = true;
         worker.start();
@@ -908,6 +913,10 @@ final class OpenCodeClient
     private void pushStreamEvent(OpenCodeEvent event)
     {
         event.requestId = _streamRequestId;
+        // An operation-selection pass must establish a structured action
+        // before its prose can be presented as an assistant response. The
+        // decoder/audit retain the bytes; valid toolCalls carry the full text.
+        if (_streamOperationDispatch && event.kind == OpenCodeEventKind.delta && !event.reasoning) return;
         if (_deferStreamEnd && (event.kind == OpenCodeEventKind.done ||
             event.kind == OpenCodeEventKind.error || event.kind == OpenCodeEventKind.toolCalls))
         {
@@ -1046,8 +1055,9 @@ final class OpenCodeClient
         OpenCodeToolDef[] tools, string model, bool thinking, ulong requestId,
         string reasoningEffort, int thinkingBudgetTokens, bool llamaCppServer,
         string requestBaseUrl, string requestApiKey, string requestSession,
-        bool exactPreflight, bool useWinHttp)
+        bool exactPreflight, bool useWinHttp, bool operationDispatch, bool forceToolAction)
     {
+        _streamOperationDispatch = operationDispatch;
         _streamRequestId = requestId;
         _deferStreamEnd = true;
         _hasStreamEnd = false;
@@ -1055,6 +1065,15 @@ final class OpenCodeClient
         {
             const hasEnd = _hasStreamEnd;
             auto end = _streamEnd;
+            if (hasEnd && operationDispatch && end.kind == OpenCodeEventKind.done &&
+                !end.cancelled && !end.toolCalls.length)
+            {
+                _decoder.audit.recordRejectedOperation(end.text);
+                end.kind = OpenCodeEventKind.error;
+                end.outputIssue = "tool_action_missing";
+                end.text = "The provider returned text while a grounded tool operation was required.";
+            }
+            _streamOperationDispatch = false;
             _streamEnd = OpenCodeEvent.init;
             _hasStreamEnd = false;
             _deferStreamEnd = false;
@@ -1081,9 +1100,11 @@ final class OpenCodeClient
             // reasoning cannot continue on this history (second recovery).
             bool replayReasoning;
             bool droppedReasoning;
+            bool forceTools = forceToolAction;
+            bool toolChoiceDropped;
             string body = buildChatBody(messages, tools, model, thinking,
                 requestBaseUrl, false, reasoningEffort, thinkingBudgetTokens,
-                llamaCppServer, wireProjectionCache());
+                llamaCppServer, wireProjectionCache(), forceTools);
             _latency.mark(LatencyStage.serialized);
             _latency.wire(body.length, useWinHttp ? "winhttp" : "wininet");
             logPayloadComponents(messages, tools, body.length, requestId);
@@ -1175,12 +1196,12 @@ final class OpenCodeClient
             // Useful streaming and tool work are not subject to this budget.
             while (true)
             {
-                if (replayReasoning || droppedReasoning)
+                if (replayReasoning || droppedReasoning || toolChoiceDropped)
                     body = buildChatBody(messages, tools, model,
                         droppedReasoning ? false : thinking, requestBaseUrl,
                         replayReasoning, reasoningEffort,
                         droppedReasoning ? 0 : thinkingBudgetTokens,
-                        llamaCppServer, wireProjectionCache());
+                        llamaCppServer, wireProjectionCache(), forceTools);
                 // Both transports retain this immutable body through send.
                 _decoder.audit.record("request", body);
                 // A second full copy is especially costly for inline images.
@@ -1304,6 +1325,15 @@ final class OpenCodeClient
                             retryStatus = statusCode;
                             retryReason = condenseUpstreamDetail(
                                 formatHttpErrorDetail(detail));
+                        }
+                        else if (statusCode == 400 && forceTools && requiredToolChoiceRejected(detail))
+                        {
+                            forceTools = false; toolChoiceDropped = true;
+                            synchronized (_mutex)
+                                _requiredToolChoiceUnsupportedKey = requestBaseUrl ~ "\n" ~ model;
+                            retry = true; retryStatus = statusCode;
+                            retryNote = "provider rejects required tool choice; preserving all tools and operation guidance";
+                            logInfo("operation dispatch compatibility: " ~ retryNote);
                         }
                         else if (reasoningRejected && !droppedReasoning &&
                             attempt + 1 < maxTransientChatAttempts)
@@ -1567,11 +1597,11 @@ final class OpenCodeClient
     public string buildBodyForTesting(const(ChatRequestMessage)[] messages,
         const(OpenCodeToolDef)[] tools, string model, bool thinking,
         bool forceReasoningReplay = false, string reasoningEffort = "",
-        int thinkingBudgetTokens = 0, bool llamaCppServer = false)
+        int thinkingBudgetTokens = 0, bool llamaCppServer = false, bool requireToolAction = false)
     {
         return buildChatBody(messages, tools, model, thinking, _baseUrl,
             forceReasoningReplay, reasoningEffort, thinkingBudgetTokens,
-            llamaCppServer);
+            llamaCppServer, null, requireToolAction);
     }
 
     /// Pure helper exposed for the multimodal request-shape regression.

@@ -40,6 +40,15 @@ public class ProviderAudit
         remaining -= line.length;
         logInfo(line);
     }
+
+    /// Rejected operation output is an error diagnostic even when full wire
+    /// tracing is off. Keep a redacted excerpt without logging ordinary replies.
+    void recordRejectedOperation(string text)
+    {
+        logInfo("provider-operation request=" ~ to!string(requestId) ~ " model=" ~ model ~
+            " rejected tool-free completion bytes=" ~ to!string(text.length) ~ " text=" ~
+            redactProviderPayload(JSONValue(text).toString(), credential));
+    }
 }
 
 private void scrub(ref JSONValue value, string credential)

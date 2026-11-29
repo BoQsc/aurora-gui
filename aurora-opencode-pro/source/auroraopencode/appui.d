@@ -27593,6 +27593,7 @@ private void pollButtonSuggestionRequest()
         auto prepared = prepareAgentRequest(*session, policy, _execution.projection);
         auto messages = prepared.messages;
         auto tools = prepared.tools;
+        const operationDispatch = prepared.operationDispatch;
         const checkpointCreated = prepared.checkpointCreated;
         const fallbackCompacted = prepared.fallbackCompacted;
         const oldCompactionAnchor = prepared.oldAnchor;
@@ -27696,6 +27697,7 @@ private void pollButtonSuggestionRequest()
         _client.setEventWake(_window.serviceWake());
         JSONValue requestDetails;
         requestDetails["turn"] = runtimeTurnId(*session);
+        if (operationDispatch) requestDetails["phase"] = "select-operation";
         requestDetails["contextBudget"] = requestContextBudget(orchestratorModel);
         requestDetails["messageBytes"] = cast(long) (requestMessageBytes(messages) + requestToolDefinitionBytes(tools));
         requestDetails["messageCount"] = cast(long) messages.length;
@@ -27705,18 +27707,18 @@ private void pollButtonSuggestionRequest()
         requestDetails["fallbackCompacted"] = fallbackCompacted;
         logAgentLifecycle(session.id, requestId, "request.prepared", requestDetails);
         auto receiver = _client;
-        // The conversation's own stored mode is both what the selector shows
-        // and what the request sends, so the two cannot disagree. A legacy
-        // session was pinned above, so this is always a concrete mode here.
+        // Keep the chat's reasoning preference. A recovery dispatch selects a
+        // tool operation without hosted thinking (required by some providers);
+        // the next ordinary tool-result round resumes the stored mode.
         const requestMode = sessionThinkingMode(*session);
-        const requestThinking = requestMode != "off";
+        const requestThinking = requestMode != "off" && !operationDispatch;
         const requestEffort = requestThinking ? requestMode : "";
-        const requestBudget = llamaCpp ? reasoningControl.budgetTokens : 0;
+        const requestBudget = llamaCpp && requestThinking ? reasoningControl.budgetTokens : 0;
         const queued = _execution.dispatchAfterCommit(cast(RepositoryRuntime) _runtime,
             requestId, delegate() {
                 const started = receiver.startChatMessages(messages, tools, orchestratorModel,
                     requestThinking, requestId, requestEffort,
-                    requestBudget, llamaCpp, preparationStartedTicks);
+                    requestBudget, llamaCpp, preparationStartedTicks, operationDispatch);
                 if (started != ChatStartResult.accepted)
                 {
                     OpenCodeEvent failure;

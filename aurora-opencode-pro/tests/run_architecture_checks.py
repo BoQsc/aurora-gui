@@ -35,6 +35,7 @@ provider_harnesses = {
     'recovery_graceful_ui_contracts': 'recovery_graceful_fixture.py',
     'auto_retry_duration_contracts': 'auto_retry_fixture.py',
     'actor_recovery_contracts': 'test_actor_recovery.py',
+    'operation_dispatch_transport': 'test_operation_dispatch.py',
 }
 parser = argparse.ArgumentParser()
 parser.add_argument('--release', action='store_true', help='Measure optimized fixtures using release compiler flags')
@@ -52,7 +53,7 @@ parser.set_defaults(fixtures=parser.get_default('fixtures') + [
     'failed_check_observation_contracts',
     'failed_check_guidance_contracts',
     'numerical_grounding_contracts', 'numerical_claims_contracts', 'read_only_diagnosis_contracts', 'observation_completion_contracts', 'simple_request_completion_contracts', 'goal_followup_contracts',
-    'working_set_overflow_contracts', 'source_snapshot_contracts', 'filesystem_retry_contracts', 'acceptance_retry_contracts', 'native_assertion_contracts', 'desktop_route_contracts', 'research_completion_contracts'])
+    'working_set_overflow_contracts', 'source_snapshot_contracts', 'filesystem_retry_contracts', 'acceptance_retry_contracts', 'native_assertion_contracts', 'desktop_route_contracts', 'research_completion_contracts', 'operation_dispatch_contracts', 'operation_dispatch_transport'])
 args = parser.parse_args()
 if args.keep_runs < 1:
     parser.error('--keep-runs must be at least 1')

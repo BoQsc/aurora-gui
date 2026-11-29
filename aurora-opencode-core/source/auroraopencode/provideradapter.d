@@ -288,7 +288,7 @@ public string buildChatBody(const(ChatRequestMessage)[] messages,
     const(OpenCodeToolDef)[] tools, string model, bool thinking,
     string baseUrl, bool forceReasoningReplay = false,
     string reasoningEffort = "", int thinkingBudgetTokens = 0,
-    bool llamaCppServer = false, WireProjectionCache cache = null)
+    bool llamaCppServer = false, WireProjectionCache cache = null, bool requireToolAction = false)
 {
     JSONValue root;
     root["model"] = model;
@@ -329,6 +329,7 @@ public string buildChatBody(const(ChatRequestMessage)[] messages,
             toolList.array ~= toolJson;
         }
         root["tools"] = toolList;
+        if (requireToolAction) root["tool_choice"] = "required";
         // Match Codex's request contract: let the model return independent
         // tool calls in one response instead of paying for a fresh model
         // round-trip for every read/search. The Pro runtime still decides
@@ -364,9 +365,29 @@ public string buildChatBody(const(ChatRequestMessage)[] messages,
     else if (llamaCppServer || isLoopbackApiBaseUrl(baseUrl) ||
         isOpenCodeApiBaseUrl(baseUrl))
         root["reasoning_effort"] = "none";
+    // DeepSeek's native endpoint defaults to thinking and rejects required
+    // tool choice in that mode. Operation dispatch explicitly disables it;
+    // normal chat requests retain their configured reasoning behavior.
+    const nativeDeepSeek = baseUrl.strip.toLower.stripRight("/") == "https://api.deepseek.com" ||
+        baseUrl.strip.toLower.stripRight("/") == "https://api.deepseek.com/v1";
+    if (requireToolAction && !thinking && nativeDeepSeek)
+    {
+        JSONValue mode; mode["type"] = "disabled"; root["thinking"] = mode;
+    }
     // Assemble already escaped message fragments once. Never replace strings
     // inside arbitrary JSON, where a schema or user text could match a marker.
     const options = root.toString();
     return options[0 .. $ - 1] ~ ",\"messages\":" ~ messageList.data ~ "}";
 }
 
+
+/// Repair a provider capability mismatch without dropping tools or evidence.
+public bool requiredToolChoiceRejected(string detail)
+{
+    import std.string : indexOf;
+    const lower = detail.toLower();
+    if (lower.indexOf("tool_choice") < 0 && lower.indexOf("tool choice") < 0) return false;
+    foreach (phrase; ["not support", "unsupported", "not allowed", "not permitted", "only auto", "must be auto"])
+        if (lower.indexOf(phrase) >= 0) return true;
+    return false;
+}

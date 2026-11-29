@@ -37,6 +37,7 @@ struct TurnDecision
     bool advanceHop, clearNextSpeaker, clearDiagnostic, clearBlocker, advanceGoal;
     int diagnosticRequests;
     int recoveryDelayMs;
+    bool operationRequired;
 
     bool continues() const
     {
@@ -74,6 +75,23 @@ bool settleDeliveredTurn(ref ChatSession session, bool toolsEnabled)
     session.turnStatus = decision.turnStatus; session.taskStatus = decision.taskStatus;
     if (decision.clearBlocker) session.contract.blocker = "";
     return true;
+}
+
+/// A completion that leaves real work open needs an operation, not another
+/// paraphrase. Initial requests and ordinary tool-result reasoning stay normal.
+bool operationRecoveryNeeded(const ref ChatSession session, bool toolsEnabled)
+{
+    if (!toolsEnabled) return false;
+    foreach_reverse (index; activeMessagePath(session))
+    {
+        const ref message = session.messages[index];
+        if (message.internal) continue;
+        if (message.role != "assistant" || message.toolCalls.length ||
+            (!message.content.strip.length && !message.failed && !message.finishReason.length)) return false;
+        TurnPolicy policy; policy.toolsEnabled = true;
+        return decideTurn(session, policy).operationRequired;
+    }
+    return false;
 }
 
 TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
@@ -167,12 +185,14 @@ TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
         request(execution.guidance() ~ "\n" ~ recovery.guidance,
             execution.attempts ? "Recovering the unresolved outcome…" : "Completing the requested outcome…",
             recovery.delayMs);
+        result.operationRequired = true;
         result.advanceGoal = ownsGoal;
         if (execution.attempts == 1 && policy.diagnosticAvailable) result.diagnosticRequests = 1;
         return result;
     }
     if (ownsGoal)
     {
+        result.operationRequired = true;
         result.advanceGoal = true;
         if (goalNeedsHumanInput(session))
         {

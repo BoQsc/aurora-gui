@@ -122,6 +122,8 @@ public string agentOutputIssue(string text, const(string)[] toolNames,
 
 public string outputIssueDescription(string issue)
 {
+    if (issue == "tool_action_missing")
+        return "the provider returned another answer while a tool operation was required; the operation is being recovered automatically.";
     if (issue == "text_tool_calls")
         return "the provider printed tool calls as text; those calls were not executed.";
     if (issue == "repeated_tool_call")

@@ -76,7 +76,7 @@ AgentRecovery recoverAgent(const ref ChatSession session, string cause, int atte
             result.guidance ~= "Reconcile current external state before retrying a mutation whose outcome is unknown. Reuse successful actions and checks; do not replay their side effects. ";
             break;
     }
-    if (cause == "unfinished_outcome")
+    if (cause == "unfinished_outcome" || cause == "tool_action_missing")
         result.guidance ~= "The outcome ledger still names an explicit gap. Address that gap with a concrete action or recorded check correction before another final reply. ";
     else
         result.guidance ~= "If the outcome is already achieved, report it using the existing evidence" ~
