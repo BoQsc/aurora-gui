@@ -2,7 +2,7 @@ module auroraopencode_pro_queued_abort_order_contracts;
 
 import aurora;
 import auroraopencode.appui : OpenCodeRoot;
-import auroraopencode.core : opencodeTheme, setOpencodeStateDirectoryForTesting;
+import auroraopencode.core : Settings, saveSettings, opencodeTheme, setOpencodeStateDirectoryForTesting;
 import auroraopencode.outputguard : outputRecoveryMarker;
 import auroraopencode.outputrecovery : maxOutputRecoveries;
 import core.thread : Thread;
@@ -13,9 +13,8 @@ import std.file : exists, mkdirRecurse, rmdirRecurse, tempDir;
 import std.path : buildPath;
 import std.stdio : writeln;
 
-/// A steering prompt typed during a turn belongs to that turn. Both terminal
-/// output aborts must drain it before a queued follow-up opens the next turn,
-/// or the later-typed follow-up lands above earlier steering text.
+/// Ordinary messages stay queued through output recovery. Explicitly promoted
+/// messages still preserve their order relative to legacy/control guidance.
 int main()
 {
     const stateDir = buildPath(tempDir(),
@@ -23,6 +22,9 @@ int main()
     if (exists(stateDir)) rmdirRecurse(stateDir);
     mkdirRecurse(stateDir);
     setOpencodeStateDirectoryForTesting(stateDir);
+    Settings settings; settings.baseUrl = "http://127.0.0.1:9"; settings.apiKey = "fixture";
+    settings.model = "fixture"; settings.quickTitle = false;
+    saveSettings(settings);
 
     WindowOptions options;
     options.title = "Aurora OpenCode Pro queued abort order contracts";
@@ -48,8 +50,8 @@ int main()
         return -1;
     }
 
-    // The terminal abort branch is chosen only once the shared recovery budget
-    // is spent; seed it exactly as the recovery path records itself.
+    // Crossing the historical escalation threshold must not end the turn or
+    // send pending messages while the original work is still recovering.
     void exhaustRecovery()
     {
         foreach (_; 0 .. maxOutputRecoveries)
@@ -57,66 +59,54 @@ int main()
                 outputRecoveryMarker ~ " seeded recovery budget");
     }
 
-    void checkOrder(string steering, string followUp, string site)
+    void checkWaiting(string first, string second, string original, string site)
     {
-        assert(root.queuedGuidanceCountForTesting() == 0,
-            "the " ~ site ~ " settle did not drain queued guidance");
-        assert(root.queuedFollowUpCountForTesting() == 0,
-            "the " ~ site ~ " settle did not start the queued follow-up");
-        const steerIndex = indexOf(steering);
-        const followIndex = indexOf(followUp);
-        assert(steerIndex >= 0,
-            "queued guidance was lost at the " ~ site ~ " settle");
-        assert(followIndex >= 0,
-            "the queued follow-up was lost at the " ~ site ~ " settle");
-        assert(followIndex > steerIndex,
-            "typed order was inverted at the " ~ site ~ " settle: guidance=" ~
-            to!string(steerIndex) ~ " follow-up=" ~ to!string(followIndex));
-        assert(root.lastSubmittedUserMessageForTesting() == followUp,
-            "the queued follow-up did not open the next turn at the " ~
-            site ~ " settle");
+        assert(root.turnBusyForTesting(), site ~ " parked unfinished recovery");
+        assert(root.queuedGuidanceCountForTesting() == 0 && root.queuedFollowUpCountForTesting() == 2,
+            site ~ " consumed the next-turn messages during recovery");
+        assert(indexOf(first) < 0 && indexOf(second) < 0,
+            site ~ " injected a later message into the unfinished turn");
+        assert(root.queuedPromptBubbleTextForTesting(0) == first && root.queuedPromptBubbleTextForTesting(1) == second,
+            site ~ " changed the pending message order");
+        assert(root.lastSubmittedUserMessageForTesting() == original,
+            site ~ " replaced the recovering user request");
     }
 
-    // 1. Ordinary output abort ("Stopped repeated agent output.").
+    // 1. Repeated provider/output failure still belongs to the current turn.
     root.newChatForTesting();
     root.addConversationForTesting(["user"], ["Fix the failing test."]);
     root.startTurnClockForTesting();
     exhaustRecovery();
-    root.queueGuidanceForTesting("STEER: keep the change small.");
-    root.queueFollowUpForTesting("FOLLOW: summarize the result.");
+    root.setInputForTesting("NEXT A: keep the change small."); root.sendForTesting();
+    root.setInputForTesting("NEXT B: summarize the result."); root.sendForTesting();
     root.projectTranscriptForTesting();
-    assert(root.queuedGuidanceCountForTesting() == 1 &&
-        root.queuedFollowUpCountForTesting() == 1,
-        "the fixture did not populate both queues");
+    assert(root.queuedGuidanceCountForTesting() == 0 && root.queuedFollowUpCountForTesting() == 2,
+        "normal submission did not populate the next-turn queue");
     assert(root.queuedPromptBubbleCountForTesting() == 2,
         "both pending prompts must be visible before the abort");
 
     root.injectOutputFailureForTesting("provider_error");
     root.projectTranscriptForTesting();
 
-    checkOrder("STEER: keep the change small.", "FOLLOW: summarize the result.",
-        "output-abort");
-    assert(root.queuedPromptBubbleCountForTesting() == 0,
-        "the abort settle left a pending prompt bubble behind");
+    checkWaiting("NEXT A: keep the change small.", "NEXT B: summarize the result.", "Fix the failing test.", "output recovery");
+    assert(root.queuedPromptBubbleCountForTesting() == 2, "Recovery lost the visible pending messages");
     root.stopActiveTurnForTesting();
 
-    // 2. Exhausted progress audit ("Unfinished work remains recorded.").
+    // 2. A stalled-work audit does not manufacture a completed turn either.
     root.newChatForTesting();
     root.addConversationForTesting(["user"], ["Audit the unfinished task."]);
     root.startTurnClockForTesting();
     exhaustRecovery();
-    root.queueGuidanceForTesting("STEER: record what is left.");
-    root.queueFollowUpForTesting("FOLLOW: then stop.");
+    root.setInputForTesting("NEXT C: record what is left."); root.sendForTesting();
+    root.setInputForTesting("NEXT D: then stop."); root.sendForTesting();
     root.projectTranscriptForTesting();
-    assert(root.queuedGuidanceCountForTesting() == 1 &&
-        root.queuedFollowUpCountForTesting() == 1,
-        "the audit fixture did not populate both queues");
+    assert(root.queuedGuidanceCountForTesting() == 0 && root.queuedFollowUpCountForTesting() == 2,
+        "the audit fixture did not preserve next-turn submission");
 
     root.injectOutputFailureForTesting("task_audit_stalled");
     root.projectTranscriptForTesting();
 
-    checkOrder("STEER: record what is left.", "FOLLOW: then stop.",
-        "stalled-audit");
+    checkWaiting("NEXT C: record what is left.", "NEXT D: then stop.", "Audit the unfinished task.", "stalled-work recovery");
     root.stopActiveTurnForTesting();
 
     // 3. Promoted prompt: "Send now" on an earlier steering entry must not let
@@ -200,6 +190,6 @@ int main()
         to!string(followPromoted) ~ " guidance=" ~ to!string(followLater));
     root.stopActiveTurnForTesting();
 
-    writeln("PASS queued guidance flushes before a queued follow-up on both abort settles");
+    writeln("PASS next-turn messages wait through output/audit recovery; explicit promotions preserve pending guidance order");
     return 0;
 }

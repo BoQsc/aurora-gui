@@ -28,6 +28,11 @@ Productive task work has no fixed tool-round cap. Use the current task state,
 actual results and relevant checks to decide what remains; do not stop at a
 partial stage to satisfy an imagined round budget.
 
+While a chat turn is active, normal Send/Enter queues the user's message for
+the next complete turn. It must not inject that message as mid-turn steering or
+reset the active task's checks or continuations. An empty composer keeps Stop;
+the pending message's explicit Send now action remains an interruption.
+
 - One file = one patch. Batch all edits to a file into a single
   `apply_patch`/`write`; many small sequential `edit` calls lose track of what
   is on disk and can leave a file half-written (e.g. a deleted function

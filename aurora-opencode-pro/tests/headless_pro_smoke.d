@@ -2756,9 +2756,8 @@ int main(string[] args)
         "A completed turn still warned as incomplete");
     writeln("A turn that stopped without completing warns in the sidebar");
 
-    // The button says Stop while a turn is active, so clicking it must stop
-    // unconditionally—even when unsent composer text is present. Previously
-    // that text was silently queued as guidance and the turn kept running.
+    // A draft makes the button Queue; with an empty composer it remains Stop.
+    // Submitted text must wait for the next complete turn.
     root.newChatForTesting();
     root.addConversationForTesting(["user"], ["keep working"]);
     root.startTurnClockForTesting();
@@ -2779,14 +2778,20 @@ int main(string[] args)
     assert(root.thinkingHeaderCountForTesting() >= 1,
         "Live streamed reasoning did not render a Thinking header");
     root.setInputForTesting("unsent text must remain unsent");
+    assert(root.sendButtonTextForTesting() == "Queue");
+    root.clickSendButtonForTesting();
+    assert(root.turnBusyForTesting() && root.queuedFollowUpCountForTesting() == 1 &&
+        root.queuedGuidanceCountForTesting() == 0 && root.inputTextForTesting().length == 0,
+        "Queue did not preserve the active turn and defer the submitted message");
+    assert(root.sendButtonTextForTesting() == "Stop");
     root.clickSendButtonForTesting();
     assert(!root.turnBusyForTesting(), "Stop did not release the active turn");
     assert(root.queuedGuidanceCountForTesting() == 0,
         "Stop click queued composer text instead of stopping");
-    assert(root.inputTextForTesting() == "unsent text must remain unsent",
-        "Stop click consumed unsent composer text");
-    assert(root.sendButtonTextForTesting() == "Send",
-        "Stop did not restore the Send button");
+    assert(root.queuedFollowUpCountForTesting() == 1,
+        "Stop discarded the submitted next-turn message");
+    assert(root.sendButtonTextForTesting() == "Send" || root.sendButtonTextForTesting() == "Continue",
+        "Stop did not restore the idle composer controls");
     assert(root.taskStatusForTesting() != "blocked" &&
         root.turnStatusForTesting() == "interrupted",
         "Stopping a turn incorrectly blocked the durable task");
@@ -2950,10 +2955,10 @@ int main(string[] args)
     root.setInputForTesting("steer one edited");
     root.sendForTesting();
     root.tickTree(0.02);
-    assert(root.queuedGuidanceCountForTesting() == 1 &&
-        root.queuedPromptBubbleTextForTesting(0).indexOf("steer one edited") >= 0 &&
+    assert(root.queuedGuidanceCountForTesting() == 0 && root.queuedFollowUpCountForTesting() == 2 &&
+        root.queuedPromptBubbleTextForTesting(1).indexOf("steer one edited") >= 0 &&
         root.turnBusyForTesting(),
-        "edited steering did not rejoin the running turn's queue");
+        "edited pending text did not join the next-turn queue");
     root.clickSendButtonForTesting();
     root.tickTree(0.02);
     writeln("Queued prompts can be edited and removed independently");
@@ -7901,8 +7906,8 @@ int main(string[] args)
             "transcript position");
         assert(paintProjection(root, driver), "the plan card did not paint");
         root.startTurnClockForTesting();
-        root.setInputForTesting("Keep it GUI-first");
-        root.sendForTesting();
+        // Explicit control guidance still has a separate safe-step queue.
+        root.queueGuidanceForTesting("Keep it GUI-first");
         root.stopTurnClockForTesting();
         root.projectTranscriptForTesting();
         assert(root.taskStepCountForTesting() == 2,

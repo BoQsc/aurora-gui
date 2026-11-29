@@ -18652,15 +18652,14 @@ private string _suggestExcludeId;
         _sendButton.setId("oc-send");
         _sendButton.onClick = delegate()
         {
-            // A visible Stop button must always stop. Composer text is guidance
-            // only when submitted with Enter; it must never turn a Stop click
-            // into a hidden "keep going" operation.
-            if (turnIsBusy()) stopActiveTurn();
+            // Drafts make this Queue during active work; an empty composer
+            // keeps the explicit Stop action.
+            if (hasSendableInput()) sendMessage();
+            else if (turnIsBusy()) stopActiveTurn();
             // An empty composer has nothing to send. Never let that click reach
             // the send path, where it could be read as a request to extend the
             // chat. When unfinished plan work remains, that click is the
             // explicit Continue action instead.
-            else if (hasSendableInput()) sendMessage();
             else continueCurrentTask();
         };
         // The tooltip follows the label (Send / Stop) and opens above the
@@ -26036,56 +26035,31 @@ private void pollButtonSuggestionRequest()
         }
         const composerText = _input.textUtf8().strip();
         if (allowSideQuestion && handleGoalCommand(composerText)) return;
-        // A real user instruction restarts the auto-continue budget.
-        if (_current >= 0 && _current < cast(int) _sessions.length)
-            _autoContinueStreak = 0;
-        _autoContinuePendingSession = -1;
-        _autoContinueRetries = 0;
-        if (allowSideQuestion && startSideQuestion(composerText)) return;
-        if (_stopPending)
-        {
-            updateStatus("Stopped. Waiting for the previous request to close…");
-            return;
-        }
         if (turnIsBusy())
         {
             if (_current != turnOwnerSessionIndex())
             {
                 updateStatus("Another conversation is still working. " ~
-                    "Select it to steer or stop that turn.");
+                    "Select it to queue a follow-up or stop that turn.");
                 return;
             }
-            // Text entered while work is active is steering, not an implicit
-            // stop.  Queue it durably and inject it at the next valid message
-            // boundary.  Clicking the stop-shaped send button with no text
-            // keeps the explicit cancellation behaviour.
-            const guidance = _input.textUtf8().strip();
-            // experimental: attachments - steering carries pending attachments
-            // as inline context too; they are not silently dropped.
-            const hasAttachments = _pendingAttachments.length > 0 &&
-                experimentalAttachmentsEnabled();
-            if ((guidance.length > 0 || hasAttachments) && _current >= 0)
+            // A submitted message belongs to the next complete user turn.
+            // Leave current work, checks and scheduled continuations intact.
+            if (hasSendableInput())
             {
-                beginComputerUseUserRequest(guidance.length > 0 ? guidance :
-                    "Please review the attached content.");
-                auto session = &_sessions[_current];
-                session.queuedGuidance ~= guidance ~
-                    attachmentContextBlock(_pendingAttachments);
-                session.taskStatus = "active";
-                _input.setText("");
-                clearAttachments();
-                publishThreadUpdated(*session);
-                markDirty();
-                // Materialize the pending prompt so it is visible immediately
-                // instead of only flashing a status line.
-                _messagesScroll.follow = true;
-                rebuildMessageColumn();
-                updateStatus("Steering queued — applying at the next safe step…");
+                queueFollowUp();
                 return;
             }
             stopActiveTurn();
             return;
         }
+
+        if (allowSideQuestion && startSideQuestion(composerText)) return;
+        // Only a message that starts now can reset current request recovery.
+        if (_current >= 0 && _current < cast(int) _sessions.length)
+            _autoContinueStreak = 0;
+        _autoContinuePendingSession = -1;
+        _autoContinueRetries = 0;
 
         const text = _input.textUtf8().strip();
         // experimental: attachments - a message may consist only of attachments.
@@ -26172,8 +26146,7 @@ private void pollButtonSuggestionRequest()
         startChatRequest(_current, true, submittedTicks);
     }
 
-    /// Alt+Enter is an explicit next-turn queue. It never steers or interrupts
-    /// the active request, which keeps the two interaction contracts distinct.
+    /// Normal Send/Enter and Alt+Enter all queue a new turn during active work.
     private void queueFollowUp()
     {
         const text = _input.textUtf8().strip();
@@ -26279,9 +26252,7 @@ private void pollButtonSuggestionRequest()
         if (!takePendingPrompt(steering, index, text)) return;
         _input.setText(text);
         _input.requestFocus();
-        updateStatus(steering
-            ? "Edit the message, then press Enter to queue steering again."
-            : "Edit the message, then press Alt+Enter to queue it again.");
+        updateStatus("Edit the message, then press Enter to queue it after this turn.");
     }
 
     private void removePendingPrompt(bool steering, size_t index)
@@ -31661,19 +31632,20 @@ private void pollButtonSuggestionRequest()
         // the client alone flips "Stop" back to "Send" while the agent is
         // still working. `_turnTiming` spans the turn and survives those gaps.
         const busy = turnIsBusy();
+        const sendable = hasSendableInput();
         const canContinue = !busy && !_stopPending && !_startupLoadPending &&
             _current >= 0 && sessionCanContinue(_current);
-        _sendButton.setText(_stopPending ? "Stopping…" : busy ? "Stop" :
-            canContinue && !hasSendableInput() ? "Continue" : "Send");
-        _sendButton.setEnabled(!_startupLoadPending && !_stopPending &&
+        _sendButton.setText(busy && sendable ? "Queue" : _stopPending ? "Stopping…" : busy ? "Stop" :
+            canContinue && !sendable ? "Continue" : "Send");
+        _sendButton.setEnabled(!_startupLoadPending && (!_stopPending || sendable) &&
             !threadLoadPending(_current) && !threadHistoryUnavailable(_current) &&
-            (busy || hasSendableInput() || canContinue));
-        _sendButton.setAccent(!busy);
+            (busy || sendable || canContinue));
+        _sendButton.setAccent(!busy || sendable);
         if (_composerWasBusy != busy)
         {
             _composerWasBusy = busy;
             _input.setPlaceholder(busy
-                ? "Guide this task…  Enter applies at the next step · Alt+Enter queues a follow-up"
+                ? "Queue a message…  Enter sends it after this turn finishes"
                 : "Ask anything…  @file · /goal · /btw · /review");
         }
     }
@@ -31980,6 +31952,7 @@ private void pollButtonSuggestionRequest()
         if (_sendButton is null) return sendButtonTooltipText;
         const label = _sendButton.text();
         return label == "Stop"d ? stopButtonTooltipText
+            : label == "Queue"d ? "Queue for a new turn after the current work finishes (Enter)"
             : label == "Continue"d ? continueButtonTooltipText
             : sendButtonTooltipText;
     }
