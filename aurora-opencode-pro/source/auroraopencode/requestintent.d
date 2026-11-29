@@ -1135,5 +1135,9 @@ bool verificationDisputedRequest(string text)
     // truth of an otherwise current receipt. Do not provoke more retesting.
     const value = paddedLower(requestInstructions(text));
     if (value.canFind(" testing things that are already known ") || value.canFind(" you keep testing ")) return false;
-    return correctiveFollowUpRequest(text) || (changeCue(text) && requestIntent(text) == RequestIntent.changeRequest);
+    // A desired addition or a request for review does not contradict a
+    // previously checked fact. Only a reported defect supplies this boundary.
+    const defect = value.canFind(" missing ") || value.canFind(" is too ") || value.canFind(" are too ") ||
+        value.canFind(" looks wrong ") || value.canFind(" is unusable ") || value.canFind(" no way to ");
+    return correctiveFollowUpRequest(text) || (defect && requestIntent(text) == RequestIntent.changeRequest);
 }

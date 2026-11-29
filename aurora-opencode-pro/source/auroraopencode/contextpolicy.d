@@ -53,71 +53,15 @@ public string currentResponseRequest(const ref ChatSession session)
 public string durableTaskPrompt(const ref ChatSession session,
     bool nestedEnabled, bool includeRecentEvidence = true)
 {
-    if (session.objective.length == 0 && session.taskSteps.length == 0 &&
-        session.verificationStatus.length == 0 && session.goal.length == 0)
-        return "";
-    auto prompt = appender!string();
-    const currentRequest = latestActualUserRequest(session);
-    // A goal continuation runs after the human's last message was already
-    // answered. Re-presenting that message as the deliverable makes the model
-    // answer it again on every resume instead of advancing the goal.
+    import auroraopencode.taskstate : taskStateContext;
     import auroraopencode.goalmode : goalContinuationActive;
-    import auroraopencode.requestintent : workRestrictionRequest;
-    const sideRequestAnswered = goalContinuationActive(session) ||
-        (goalActive(session) && !workRestrictionRequest(currentRequest) && goalAnswerDelivered(session));
-    prompt.put(goalPromptBlock(session));
-    prompt.put("\n\n# Durable Task State\n" ~ taskContext(session,
-        sideRequestAnswered ? session.goal : currentRequest,
-        nestedEnabled, 12_000, includeRecentEvidence));
-    if (session.contract.intent == "implementation" || session.contract.intent == "diagnosis")
-    {
-        prompt.put("Completion is measured against the user's requested outcomes and authoritative updates. " ~
-            "An agent-written expectations document, plan, non-goals list or passing subset of checks does not waive " ~
-            "material requested outcomes. Revise the approach freely, but narrow user scope only when the user changes it. " ~
-            "Keep unmet outcomes recorded and distinguish what a check proves from whole-product completeness. " ~
-            "Planning remains optional; the latest explanation-only or hold instruction still governs this reply.\n");
-        import std.regex : matchFirst;
-        const scopeText = (session.contract.requestedOutcome ~ "\n" ~ currentRequest).toLower;
-        if (matchFirst(scopeText, `\b(?:program|app|application|product|software|project)\b`) &&
-            matchFirst(scopeText, `\b(?:complete|completeness|missing|unfulfilled|unfinished)\b`))
-            prompt.put("For product-completeness work, ground acceptance in the requested workflows and any reference product's actual capabilities. " ~
-            "A feature inventory must expose material missing behavior, integration and persistence; completing the easiest subset " ~
-            "or calling the product Lite does not remove requested capabilities. Deliver phases as progress while keeping the remainder open. " ~
-            "Preserve qualifications, make routine implementation choices, and avoid unrelated feature expansion.\n");
-    }
-    const evidence = requiredEvidence(session);
-    if (evidence.length)
-    {
-        prompt.put("Required evidence (current source inputs):");
-        foreach (kind; evidence) prompt.put(" " ~ kind);
-        prompt.put(". Use verify with inline steps or a saved recipe for the required checks.\n");
-    }
-    if (sideRequestAnswered)
-        prompt.put("The user's latest request has already been answered in this conversation. " ~
-            "Do not repeat that answer. Continue the active goal's remaining outcomes from the " ~
-            "recorded evidence; if they are complete and verified, call goal_complete with a " ~
-            "concise summary and concrete evidence.\n");
-    else if (!holdRequest(currentRequest) &&
-        (workRestrictionRequest(currentRequest) || answerOnlyRequest(currentRequest) || taskInvestigation(session)))
-        prompt.put("The latest request asks for an explanation. Answer it from the " ~
-            "evidence; do not resume desktop actions or reconcile the older checklist. " ~
-            "Preserve the parent objective, current step and return point. The unfinished work remains recorded for resume.\n");
-    else if (holdRequest(currentRequest))
-        prompt.put("The user asked to hold the work. Do not start, resume or continue it; " ~
-            "keep the recorded outcome, current step and return point for when they resume.\n");
-    else if (requestIntent(currentRequest) == RequestIntent.diagnosis)
-        prompt.put("The latest request asks why. Diagnose the cause from evidence and resolve it with the correct change; " ~
-            "do not stop at an explanation. Preserve the current objective and unfinished checklist, and do not " ~
-            "resume desktop input that the user stopped. State the cause and the fix you applied, or the concrete blocker.\n");
-    else if (session.contract.currentIntent == "continuation")
-        prompt.put("The latest user message continues or corrects the current work. Treat its wording as authoritative " ~
-            "over the older objective: adopt the correction, retire the rejected approach, reproduce the reported " ~
-            "behavior, and continue until the requested outcome and its relevant checks are complete. Do not stop at " ~
-            "an explanation or mark the work complete while the user reports the same failure.\n");
-    else
-        prompt.put("The current request owns the work. Background tasks and paused goals add no obligations. " ~
-            "Preserve applicable requirements; complete the deliverable and its relevant checks before the final reply.\n");
-    return prompt.data;
+    auto state = taskStateContext(session);
+    const current = latestActualUserRequest(session);
+    if (current.length) state ~= "Current user request: " ~ checkpointSnippet(current, 2200) ~ "\n";
+    if (goalContinuationActive(session))
+        state ~= "Phase: returning to the active goal after its side request was answered. Do not repeat that answer.\n";
+    if (session.goal.length) state ~= "Persistent goal (" ~ session.goalStatus ~ "): " ~ checkpointSnippet(session.goal, 1800) ~ "\n";
+    return state;
 }
 
 /// Start the streaming request for the current session history. When

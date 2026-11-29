@@ -53,38 +53,23 @@ int main()
 
     const prompt = root.systemPromptViewerTextForTesting();
     root.dismissPopupForTesting();
-    assert(prompt.indexOf("# Work and planning") >= 0,
-        "Planning section missing from the live prompt viewer");
-    assert(prompt.indexOf("# Work and planning") < prompt.indexOf("# Tools"),
-        "Planning section does not lead the working sections");
-    assert(prompt.indexOf("live working model") >= 0,
-        "The live-plan planning rule is missing");
-    assert(prompt.indexOf("Replan as you work") >= 0,
-        "The adaptive replanning rule is missing");
-    assert(prompt.indexOf("Keep planning history") >= 0,
-        "The retained planning-history rule is missing");
-    assert(prompt.indexOf("Never keep working a stale step") >= 0,
-        "The stale-step rule is missing");
-    assert(prompt.indexOf("Follow the steps in order") < 0,
-        "The prompt still mandates rigid step order");
-    assert(prompt.indexOf("requested outcome as the destination") >= 0,
-        "The prompt does not separate the user-visible outcome from an internal milestone");
-    assert(prompt.indexOf("real window, real input, maximized size") >= 0,
-        "The prompt does not require exercising the user's actual path");
-    assert(prompt.indexOf("synthetic event is narrow evidence") >= 0,
-        "The prompt does not distinguish narrow checks from user-visible behavior");
-    assert(prompt.indexOf("reported failure authorizes diagnosing") >= 0,
-        "The prompt does not authorize resolving a reported failure");
-    assert(prompt.indexOf("do not stop for the user to run") >= 0,
-        "The prompt still allows handing routine execution back to the user");
-    assert(prompt.indexOf("Never end with a question, an offer") >= 0,
-        "The closing-offer prohibition is missing");
+    assert(prompt.indexOf("Planning is optional") >= 0 && prompt.indexOf("provisional map") >= 0,
+        "Live prompt lost advisory planning");
+    assert(prompt.indexOf("original scope") >= 0 && prompt.indexOf("delivery assessment") >= 0,
+        "Live prompt lost original user scope or outcome assessment");
+    assert(prompt.indexOf("execution checks establish the behavior they exercise") >= 0,
+        "Live prompt lost the boundary between narrow checks and delivered behavior");
+    assert(prompt.indexOf("Recover provider and tool failures automatically") >= 0 &&
+        prompt.indexOf("Do not make unrelated edits to appear active") >= 0,
+        "Live prompt lost useful recovery without arbitrary action pressure");
+    assert(prompt.indexOf("Never keep working a stale step") < 0,
+        "A legacy planning gate survived the rewrite");
 
     assert(root.providerSelectorPresentForTesting(), "Settings did not open");
     assert(find(root, "oc-provider") !is null, "Settings probe control is not visible");
     assert(find(root, "oc-followupdivider") is null,
         "The removed follow-up option is still in Settings");
     root.dismissPopupForTesting();
-    writeln("PASS live prompt leads with the Plan contract; Settings no longer offers the follow-up divider");
+    writeln("PASS live prompt preserves scope, delivery, optional plans and useful recovery; Settings no longer offers the follow-up divider");
     return 0;
 }

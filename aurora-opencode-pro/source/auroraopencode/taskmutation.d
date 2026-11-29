@@ -53,14 +53,9 @@ void applyTaskPlan(ref ChatSession session, string arguments)
     session.contract.work = workContextForPlan(session, steps, root);
     session.taskSteps = steps;
     initializeLegacyTask(session);
-    bool complete = steps.length > 0;
-    foreach (step; steps)
-        if (step.status != "completed") complete = false;
-    if (complete && !requiredWorkRemaining(session))
-        session.taskStatus = (session.verificationStatus == "required" || session.verificationStatus == "failed")
-            ? "verifying" : "completed";
-    else if (session.taskStatus != "reviewing")
-        session.taskStatus = "active";
+    // A plan describes approach and position. It has no delivery authority.
+    if (session.taskStatus != "reviewing" && session.taskStatus != "waiting_dependency" &&
+        session.taskStatus != "completed") session.taskStatus = "active";
     recordPlanHistory(session, "update_plan", root);
 }
 

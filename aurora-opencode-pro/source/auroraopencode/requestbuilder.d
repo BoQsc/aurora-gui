@@ -8,8 +8,7 @@ import std.conv : to;
 import auroraopencode.outputguard : outputFailurePrefix, outputRecoveryMarker;
 import std.string : startsWith;
 import auroraopencode.grepformat : compactGrepHistory;
-import auroraopencode.controlhistory : controlHistoryBoundary, supersededControlState, turnControlState,
-    controlStateKind, ControlStateKind, controlHistoryLimit, pendingRecoveryIndex;
+import auroraopencode.controlhistory : controlHistoryBoundary, turnControlState;
 import auroraopencode.completionhandoff : completionHandoffMarker;
 
 // Wire projection is independent of widgets, settings, and provider I/O.
@@ -34,63 +33,10 @@ public ChatRequestMessage[] projectRequestMessages(
             if (repairing && message.role == "assistant" && !message.toolCalls.length)
                 supersededAnswers[index] = true;
         }
-        size_t controlBoundary;
-        size_t instructionBoundary;
-        foreach (i, index; path)
-        {
-            const ref message = session.messages[index];
-            if (message.role == "user" && (!message.internal ||
-                (session.parentSessionId.length && session.subagentId.length && message.authorId == session.subagentId)))
-                instructionBoundary = i;
-            if (session.messages[index].internal &&
-                session.messages[index].content.startsWith(controlHistoryBoundary))
-                controlBoundary = i;
-        }
-        // A constrained checkpoint records task state, not the repair strategy.
-        // Keep the latest still-pending repair even when a boundary was written
-        // after it. A real tool result or new human request retires that repair.
-        const pendingRecovery = pendingRecoveryIndex(session);
         size_t slot = 0;
-        if (afterMessageId.length > 0)
+        if (afterMessageId.length)
             foreach (i, index; path)
-                if (session.messages[index].id == afterMessageId)
-                {
-                    slot = i + 1;
-                    break;
-                }
-        // Checkpoints, continuation notes and progress notes each replace the
-        // previous one of the same kind, but only once a single instruction
-        // window has stacked a pathological streak (observed: 62 checkpoints /
-        // 189 KB in one turn). Collapsing earlier copies shifts every following
-        // message, so a live tool round would rewrite the prefix it already sent
-        // and lose the provider's prompt cache. Ordinary rounds stay append-only;
-        // bounded windows retire superseded state with controlHistoryBoundary
-        // instead (see controlHistoryCompactionNeeded).
-        // A retire index of 0 means "keep every record of this kind": the drop
-        // test is `slot < retireIndex`, which stays false for an ordinary slot.
-        size_t retireCheckpoint, retireContinuation, retireProgress, retireRecovery;
-        {
-            size_t checkpoints, continuations, progressNotes, recoveries;
-            size_t lastCheckpoint, lastContinuation, lastProgress, lastRecovery;
-            foreach (i, index; path)
-            {
-                if (i < instructionBoundary) continue;
-                final switch (controlStateKind(session.messages[index]))
-                {
-                    case ControlStateKind.checkpoint: ++checkpoints; lastCheckpoint = i; break;
-                    case ControlStateKind.continuation: ++continuations; lastContinuation = i; break;
-                    case ControlStateKind.progress: ++progressNotes; lastProgress = i; break;
-                    case ControlStateKind.recovery: ++recoveries; lastRecovery = i; break;
-                    case ControlStateKind.none: break;
-                }
-            }
-            if (checkpoints > controlHistoryLimit) retireCheckpoint = lastCheckpoint;
-            if (continuations > controlHistoryLimit) retireContinuation = lastContinuation;
-            if (progressNotes > controlHistoryLimit) retireProgress = lastProgress;
-            // Failure-only streaks should not fill a long task's context with
-            // copies of its repair directive. Counts stay in durable history.
-            if (recoveries > 4) retireRecovery = lastRecovery;
-        }
+                if (session.messages[index].id == afterMessageId) { slot = i + 1; break; }
         auto historyImages = requestHistoryImageIndices(session, path, slot,
             imageLimit);
         const retired = retiredImageIds(session, path);
@@ -98,40 +44,10 @@ public ChatRequestMessage[] projectRequestMessages(
         {
             const message = session.messages[path[slot]];
             if (path[slot] in supersededAnswers) { ++slot; continue; }
-            const controlKind = controlStateKind(message);
-            if (message.internal && (message.content.startsWith("Plan progress checkpoint: ") ||
-                message.content.startsWith("Progress guidance: ") ||
-                message.content.startsWith("Continuation: unfinished authorized work\n") ||
-                message.content.startsWith("Agent output recovery: The reply claimed completion") ||
-                message.content.startsWith("Exploration checkpoint:")))
+            // One current native state replaces policy-bearing checkpoints.
+            // The append-only saved transcript is never rewritten.
+            if (turnControlState(message) || (message.internal && message.content.startsWith(controlHistoryBoundary)))
             { ++slot; continue; }
-
-            if ((controlKind == ControlStateKind.checkpoint && slot < retireCheckpoint) ||
-                (controlKind == ControlStateKind.continuation && slot < retireContinuation) ||
-                (controlKind == ControlStateKind.progress && slot < retireProgress) ||
-                (controlKind == ControlStateKind.recovery && slot < retireRecovery))
-            {
-                ++slot;
-                continue;
-            }
-            // A summary-only repair belongs to its original instruction. Keep
-            // it saved, without disabling tools on a later human/agent task.
-            if (slot < instructionBoundary && message.internal &&
-                message.content.startsWith(completionHandoffMarker))
-            {
-                ++slot;
-                continue;
-            }
-            // Earlier-turn controls cannot govern a new request. Preserve the
-            // live turn's prefix for provider caching; constrained windows use
-            // the explicit control boundary to retire its superseded states.
-            if ((slot < controlBoundary && path[slot] != pendingRecovery && supersededControlState(message)) ||
-                (slot < instructionBoundary && turnControlState(message)) ||
-                (message.internal && message.content.startsWith(controlHistoryBoundary)))
-            {
-                ++slot;
-                continue;
-            }
             // Keep failed output in the transcript, but do not teach recovery
             // requests to imitate leaked XML or looping prose.
             if (message.role == "assistant" && message.failed &&

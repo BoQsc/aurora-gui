@@ -1029,6 +1029,13 @@ public struct TaskContract
     TaskWorkItem[] workItems;
     string goal;
     string workspace;
+    // User scope and delivery assessment are independent of the working plan.
+    string[] scopeIds;
+    string[] referenceIds;
+    string workspaceEvidence;
+    string completion;
+    string dependency;
+    string purpose;
 }
 
 public void writeTaskContract(ref JSONValue root, const ref ChatSession session, bool includePlanHistory = true)
@@ -1041,6 +1048,12 @@ public void writeTaskContract(ref JSONValue root, const ref ChatSession session,
     value["requestedOutcome"] = session.contract.requestedOutcome;
     value["goal"] = session.contract.goal;
     value["workspace"] = session.contract.workspace;
+    value["scopeIds"] = JSONValue(session.contract.scopeIds);
+    value["referenceIds"] = JSONValue(session.contract.referenceIds);
+    value["workspaceEvidence"] = session.contract.workspaceEvidence;
+    value["completion"] = session.contract.completion;
+    value["dependency"] = session.contract.dependency;
+    value["purpose"] = session.contract.purpose;
     value["constraints"] = JSONValue(session.contract.constraints);
     value["decisions"] = JSONValue(session.contract.decisions);
     value["blocker"] = session.contract.blocker;
@@ -1091,6 +1104,12 @@ public void readTaskContract(ref ChatSession session, JSONValue root)
                 list("constraints"), list("decisions"), field("blocker"));
             session.contract.goal = field("goal");
             session.contract.workspace = field("workspace");
+            session.contract.scopeIds = list("scopeIds");
+            session.contract.referenceIds = list("referenceIds");
+            session.contract.workspaceEvidence = field("workspaceEvidence");
+            session.contract.completion = field("completion");
+            session.contract.dependency = field("dependency");
+            session.contract.purpose = field("purpose");
             if (auto items = "workItems" in value.object) session.contract.workItems = taskWorkItemsFromJson(*items);
             if (auto work = "workContext" in value.object)
                 if (work.type == JSONType.object)

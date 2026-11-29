@@ -66,6 +66,7 @@ OpenCodeToolDef verificationToolDefinition()
     foreach(field;["channelTolerance","maxDifferentPixels"])item["properties"][field]=parseJSON(`{"type":"integer"}`);
     schema["properties"]["check_revisions"]["description"]="Explicit corrections to agent-authored inline checks; retain original inputs and native assertion targets. Artifact-only corrections cannot waive behavioral checks. Saved recipes and named tests remain strict.";
     schema["properties"]["steps"]["items"]=item;
+    schema["properties"]["delivery"]=parseJSON(`{"type":"object","description":"Optional delivery assessment in the same call: summary, coverage:[{request_id,outcome,evidence}], review:{assessment,evidence,findings}, remaining:[]. Same validation as task complete. Use $check for this check's receipt; cite existing native observation IDs for other evidence. Failed assessment leaves valid check evidence intact."}`);
     definition.parametersJson=schema.toString();
     return definition;
 }

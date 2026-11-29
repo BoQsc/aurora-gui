@@ -13,7 +13,7 @@ enum maxOutputRecoveries = 3;
 private bool usefulTool(string name)
 {
     return name != "update_plan" && name != "update_subplan" &&
-        name != "read_plan" && name != "task_blocker" && name != "request_input";
+        name != "read_plan" && name != "task_blocker" && name != "request_input" && name != "task";
 }
 
 /// Recovery turns spent on a stalled goal since the last real progress. A user

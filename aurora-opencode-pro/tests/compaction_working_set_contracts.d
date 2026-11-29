@@ -71,9 +71,9 @@ int main()
     control.id="boundary";control.role="user";control.internal=true;control.toolName="";control.toolCallId="";control.content=controlHistoryBoundary;add(controls,control);
     control.id="current";control.content=durableTaskCheckpointPrefix~" Current state";add(controls,control);
     const wire=projectRequestMessages(controls);
-    assert(wire.length==4 && wire[0].content=="Keep the original rule.");
+    assert(wire.length==3 && wire[0].content=="Keep the original rule.");
     assert(wire[1].toolCalls[0].id=="live" && wire[2].toolCallId=="live" && wire[2].content=="Exact latest file contents");
-    assert(wire[3].content=="Internal agent-control instruction:\n"~control.content && controls.messages.length==8,"Retiring internal state changed saved history or current evidence");
+    assert(controls.messages.length==8,"Retiring internal state changed saved history or current evidence");
     control.id="new-human";control.internal=false;control.content="Fix fullscreen instead.";add(controls,control);
     const nextTurn=projectRequestMessages(controls);
     assert(nextTurn.length==4 && nextTurn[$-1].content==control.content,
@@ -141,7 +141,8 @@ int main()
     const originalLast = rolling.messages[$ - 1].content;
     auto rolled = prepareAgentRequest(rolling, rollingPolicy);
     assert(!rolled.checkpointCreated && rolling.messages.length == 61, "Tool activity overrode the selected context target or destroyed saved history");
-    assert(rolled.messages[$ - 1].content == originalLast, "Rolling checkpoint lost the current native tool result");
+    assert(rolled.messages[$ - 2].content == originalLast && rolled.messages[$ - 1].content.indexOf("# Current task")>=0,
+        "Current task state replaced rather than followed the native tool result");
     rollingPolicy.contextLimit = 32_000;
     assert(prepareAgentRequest(rolling, rollingPolicy).checkpointCreated, "Selected smaller context target was not honored");
     ChatSession pasted;

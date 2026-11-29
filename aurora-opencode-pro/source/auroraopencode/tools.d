@@ -4,6 +4,7 @@ import auroraopencode.planmode : experimentalStrictPlanEnabled, planBlocksTool,
 import auroraopencode.toolstate : ToolState;
 import auroraopencode.inputcontract : requestInputSchema;
 import auroraopencode.verificationrecipe : verificationToolDefinition;
+import auroraopencode.taskstate : taskToolDefinition;
 import auroraopencode.core : imageAttachmentToJson, imageAttachmentFromJson;
 import auroraopencode.imagecontext : retireImagesArgumentsError;
 import auroraopencode.imagenormalization : ImageCrop;
@@ -703,16 +704,16 @@ private OpenCodeToolDef taskBlockerToolDefinition()
 /// stopping automatic continuation.
 private OpenCodeToolDef goalCompleteToolDefinition()
 {
-    return OpenCodeToolDef("goal_complete",
-        "Mark the persistent goal complete after auditing the actual result. Use this only " ~
-        "when every requested outcome is finished and required checks pass. A goal whose " ~
-        "requested outcome is unmet or failed is not complete: never use this to record a " ~
-        "failure, a blocker or a failed audit; keep working on the unfinished outcome. Provide a concise " ~
-        "summary of the achieved result. Action goals also require concrete evidence: successful tool-call IDs or accepted check receipts. " ~
-        "For an answer-only goal, evidence is optional when no tool work was needed. " ~
-        "Attempted actions, open checklist items or outstanding verification are not " ~
-        "completion. This does not finish a paused goal.",
-        `{"type":"object","properties":{"summary":{"type":"string","description":"Concise statement of the verified result"},"evidence":{"type":"array","items":{"type":"string"},"description":"Successful tool-call IDs or accepted check receipts; required for action goals, optional for answer-only goals"}},"required":["summary"]}`);
+    auto definition = taskToolDefinition();
+    definition.name = "goal_complete";
+    definition.description = "Complete the active persistent goal with the same outcome coverage and integration/design assessment as task complete. " ~
+        "Retain every requested outcome and current behavioral check; a blocker or incomplete result keeps the goal open.";
+    auto schema = parseJSON(definition.parametersJson);
+    schema["properties"].object.remove("action");
+    schema["required"] = JSONValue(["summary"]);
+    schema["properties"]["evidence"] = parseJSON(`{"type":"array","items":{"type":"string"}}`);
+    definition.parametersJson = schema.toString();
+    return definition;
 }
 
 /// Record the visible plan, with at most one step in progress.
@@ -753,7 +754,7 @@ private OpenCodeToolDef updatePlanToolDefinition()
         "The plan is a live snapshot: add discovered work and reorder freely; explain a dropped unfinished outcome, changed acceptance, or reopened work. " ~
         "Prefer plan_mode patch for changed rows; omitted fields persist. work_items and work_context are optional " ~
         "for a real detour or useful detail, not mandatory bookkeeping. Preserve the user's acceptance and current scope.",
-        `{"type":"object","properties":{"objective":{"type":"string","description":"A concise, rewritten statement of the task's goal in your own words, not a copy of the user's message or the chat title"},"explanation":{"type":"string","description":"Why a dropped unfinished outcome, changed acceptance, pause, skip or reopening is needed for the requested goal or a concrete finding."},"reopen_steps":{"type":"array","items":{"type":"string"},"description":"Stable IDs of completed outcomes deliberately reopened; explanation must name the defect or changed requirement."},"replace_entire_plan":{"type":"boolean","description":"True only when replacing the whole plan after an explicit user scope change or a concrete explanation"},"plan_mode":{"type":"string","enum":["full","patch"],"description":"Defaults full. Prefer patch for atomic updates of existing outcomes by stable id; omitted rows and fields persist."},"plan":{"type":"array","items":{"type":"object","properties":{"step":{"type":"string","description":"Task step text"},"status":{"type":"string","enum":["pending","in_progress","completed"],"description":"Step status"},"kind":{"type":"string","enum":["research","edit","verify","answer","other"],"description":"Optional evidence category; omitted infers the action. Verification needs a current accepted check."},"done":{"type":"string","description":"Concrete acceptance condition; preserved on later updates when omitted."},"id":{"type":"string","description":"Stable outcome ID; reuse it when updating this step. Omission reuses the matching existing step or assigns an ID."},"evidence":{"type":"array","items":{"type":"string"},"description":"Optional tool-call IDs. Required only by explicit strict planning mode; ordinary progress updates need no receipt citations."},"blocker":{"type":"string","description":"Specific remaining blocker, when any."}},"anyOf":[{"required":["step","status"]},{"required":["id"]}]},"description":"Full checklist, or changed outcome records in patch mode. Omit for small work records, detours or metadata updates; existing outcomes remain unchanged."},"constraints":{"type":"array","items":{"type":"string"},"description":"Current user constraints, retained when omitted."},"decisions":{"type":"array","items":{"type":"string"},"description":"Established decisions and rejected hypotheses needed after compaction; retained when omitted."},"work_context":{"type":["object","null"],"description":"Durable work position under the current outcome. Omitted fields persist; null clears detour context. Current step is bound automatically.","properties":{"step_id":{"type":"string"},"action":{"type":"string"},"next_action":{"type":"string"},"detour_reason":{"type":"string"},"done_when":{"type":"string"},"return_to":{"type":"string"}}},"work_items":{"type":"array","items":{"type":"object","properties":{"step":{"type":"string","description":"Task step text"},"status":{"type":"string","enum":["pending","in_progress","completed","deferred"],"description":"Step status"},"kind":{"type":"string","enum":["research","edit","verify","answer","other"],"description":"Optional evidence category; omitted infers the action. Verification needs a current accepted check."},"done":{"type":"string","description":"Concrete acceptance condition; preserved on later updates when omitted."},"id":{"type":"string","description":"Stable outcome ID; reuse it when updating this step. Omission reuses the matching existing step or assigns an ID."},"evidence":{"type":"array","items":{"type":"string"},"description":"Optional tool-call IDs. Required only by explicit strict planning mode; ordinary progress updates need no receipt citations."},"blocker":{"type":"string","description":"Specific remaining blocker, when any."},"parent_id":{"type":"string","description":"Stable parent outcome ID. Omit to use the active outcome; empty attaches to the objective."},"origin":{"type":"string","enum":["planned","discovery","recovery"]},"reason":{"type":"string","description":"Why unexpected work is needed, or why a follow-up is outside the current objective."},"required":{"type":"boolean","description":"Defaults true. Required work must finish. False records an optional follow-up without expanding current scope."}}},"description":"Incremental small actions/discoveries/recovery work. Existing IDs update in place; new records append; omitted records persist. New records need step text; existing records can be updated by id alone."}},"anyOf":[{"required":["plan"]},{"required":["work_items"]},{"required":["work_context"]},{"required":["objective"]},{"required":["constraints"]},{"required":["decisions"]}]}`
+        `{"type":"object","properties":{"objective":{"type":"string","description":"A concise, rewritten statement of the task's goal in your own words, not a copy of the user's message or the chat title"},"explanation":{"type":"string","description":"Why a dropped unfinished outcome, changed acceptance, pause, skip or reopening is needed for the requested goal or a concrete finding."},"reopen_steps":{"type":"array","items":{"type":"string"},"description":"Stable IDs of completed outcomes deliberately reopened; explanation must name the defect or changed requirement."},"replace_entire_plan":{"type":"boolean","description":"True only when replacing the whole plan after an explicit user scope change or a concrete explanation"},"plan_mode":{"type":"string","enum":["full","patch"],"description":"Defaults full. Prefer patch for atomic updates of existing outcomes by stable id; omitted rows and fields persist."},"plan":{"type":"array","items":{"type":"object","properties":{"step":{"type":"string","description":"Task step text"},"status":{"type":"string","enum":["pending","in_progress","completed"],"description":"Step status"},"kind":{"type":"string","enum":["research","edit","verify","answer","other"],"description":"Optional evidence category; omitted infers the action. Verification needs a current accepted check."},"done":{"type":"string","description":"Concrete acceptance condition; preserved on later updates when omitted."},"id":{"type":"string","description":"Stable outcome ID; reuse it when updating this step. Omission reuses the matching existing step or assigns an ID."},"evidence":{"type":"array","items":{"type":"string"},"description":"Optional tool-call IDs. Required only by explicit strict planning mode; ordinary progress updates need no receipt citations."},"blocker":{"type":"string","description":"Specific remaining blocker, when any."}},"anyOf":[{"required":["step","status"]},{"required":["id"]}]},"description":"Full checklist, or changed outcome records in patch mode. Omit for small work records, detours or metadata updates; existing outcomes remain unchanged."},"constraints":{"type":"array","items":{"type":"string"},"description":"Current user constraints, retained when omitted."},"decisions":{"type":"array","items":{"type":"string"},"description":"Established decisions and rejected hypotheses needed after compaction; retained when omitted."},"work_context":{"type":["object","null"],"description":"Durable work position under the current outcome. Omitted fields persist; null clears detour context. Current step is bound automatically.","properties":{"step_id":{"type":"string"},"action":{"type":"string"},"next_action":{"type":"string"},"detour_reason":{"type":"string"},"done_when":{"type":"string"},"return_to":{"type":"string"}}},"work_items":{"type":"array","items":{"type":"object","properties":{"step":{"type":"string","description":"Task step text"},"status":{"type":"string","enum":["pending","in_progress","completed","deferred"],"description":"Step status"},"kind":{"type":"string","enum":["research","edit","verify","answer","other"],"description":"Optional evidence category; omitted infers the action. Verification needs a current accepted check."},"done":{"type":"string","description":"Concrete acceptance condition; preserved on later updates when omitted."},"id":{"type":"string","description":"Stable outcome ID; reuse it when updating this step. Omission reuses the matching existing step or assigns an ID."},"evidence":{"type":"array","items":{"type":"string"},"description":"Optional tool-call IDs. Required only by explicit strict planning mode; ordinary progress updates need no receipt citations."},"blocker":{"type":"string","description":"Specific remaining blocker, when any."},"parent_id":{"type":"string","description":"Stable parent outcome ID. Omit to use the active outcome; empty attaches to the objective."},"origin":{"type":"string","enum":["planned","discovery","recovery"]},"reason":{"type":"string","description":"Why unexpected work is needed, or why a follow-up is outside the current objective."},"required":{"type":"boolean","description":"Defaults true: relevant to the current work. Advisory unless strict planning is enabled; user scope and delivery are assessed separately. False records an optional follow-up."}}},"description":"Incremental small actions/discoveries/recovery work. Existing IDs update in place; new records append; omitted records persist. New records need step text; existing records can be updated by id alone."}},"anyOf":[{"required":["plan"]},{"required":["work_items"]},{"required":["work_context"]},{"required":["objective"]},{"required":["constraints"]},{"required":["decisions"]}]}`
     );
 }
 
@@ -1038,6 +1039,7 @@ public OpenCodeToolDef[] builtinToolDefinitions()
         editToolDefinition(),
         applyPatchToolDefinition(),
         updatePlanToolDefinition(),
+        taskToolDefinition(),
         readPlanToolDefinition(),
         readHistoryToolDefinition(),
         goalCompleteToolDefinition(),
@@ -1124,6 +1126,7 @@ public OpenCodeToolDef[] nativeOnlyToolDefinitions()
         editToolDefinition(),
         applyPatchToolDefinition(),
         updatePlanToolDefinition(),
+        taskToolDefinition(),
         readPlanToolDefinition(),
         readHistoryToolDefinition(),
         goalCompleteToolDefinition(),
@@ -6843,7 +6846,7 @@ public ToolExecution executeTool(const OpenCodeToolCall call,
         auto leasePaths = targets.dup;
         const control = call.name == "calculate" || call.name == "process" || call.name == "tool_status" ||
             call.name == "update_plan" || call.name == "update_subplan" ||
-            call.name == "goal_complete" || call.name == "open" ||
+            call.name == "goal_complete" || call.name == "task" || call.name == "open" ||
             call.name == "retire_images" || call.name == "task_blocker" ||
             call.name == "request_input" || call.name == "assign" ||
             call.name == "ask_user" || call.name == "finish";
@@ -7531,6 +7534,8 @@ private ToolExecution dispatchTool(const OpenCodeToolCall call,
             return ToolExecution("read_plan", "Reading this conversation's durable task state.", false);
         case "update_plan":
             return runUpdatePlan(call.arguments, workspace);
+        case "task":
+            return ToolExecution("task", "Task transition submitted for validation against user scope and recorded evidence.", false);
         case "goal_complete":
         {
             JSONValue value;

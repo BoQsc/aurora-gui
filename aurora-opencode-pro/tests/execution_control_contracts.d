@@ -158,6 +158,11 @@ int main()
     s.taskSteps[0].status="completed"; s.verificationStatus="passed";
     append(s,"tool","Changed the requested implementation",false,"edit");
     s.messages[$-1].diffAdditions=1; s.messages[$-1].workspaceChanged=true;
+    import task_delivery_support : deliveryAssessment;
+    import auroraopencode.taskstate : taskControlError, applyTaskControl;
+    auto delivered=deliveryAssessment(s,s.messages[$-1].id);
+    assert(!taskControlError(s,delivered.toString()).length);
+    applyTaskControl(s,delivered.toString(),"fixture-assessment");
     append(s,"assistant","The requested outcomes and checks are complete.");
     assert(decideTurn(s,p).action == TurnAction.settle, executionState(s).remaining);
     writeln("PASS progressing outcomes have no fixed request or tool budget");
@@ -179,8 +184,11 @@ int main()
     TaskWorkItem requiredOutcome;
     requiredOutcome.step = s.taskSteps[$-1]; requiredOutcome.required = true;
     s.contract.workItems ~= requiredOutcome;
+    import auroraopencode.planmode : setStrictPlanSetting;
+    setStrictPlanSetting(true);
     assert(!executionReadyToAnswer(s) && prepareAgentRequest(s,finishedPolicy).tools.length==1,
         "Final answer handoff hid tools while a real outcome remained");
+    setStrictPlanSetting(false);
     writeln("PASS a question answers directly; work that still needs tools is not cut off with no result");
 
     // A tool-less request that returns an empty reply must not settle as a

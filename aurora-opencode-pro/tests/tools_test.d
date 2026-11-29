@@ -30,6 +30,7 @@ import std.string : indexOf, replace, strip;
 import std.utf : validate;
 import core.thread : Thread;
 import core.time : msecs;
+import std.uuid : randomUUID;
 
 private OpenCodeToolCall makeCall(string name, string args)
 {
@@ -52,10 +53,10 @@ int main(string[] args)
 {
     const helper = runFilesystemHelperMode(args);
     if (helper >= 0) return helper;
-    const dir = buildPath(tempDir(), "aurora-opencode-tools-test");
-    if (exists(dir)) rmdirRecurse(dir);
+    const dir = buildPath(tempDir(), "aurora-opencode-tools-test-" ~ randomUUID().toString());
     mkdirRecurse(dir);
-    setOpencodeStateDirectoryForTesting(buildPath(dir, "state"));
+    // Protocol scratch must not become part of the directory being searched.
+    setOpencodeStateDirectoryForTesting(dir ~ "-state");
     mkdirRecurse(buildPath(dir, "src"));
     write(buildPath(dir, "src", "main.d"), "import std.stdio;\nvoid main() {}\n");
     write(buildPath(dir, "README.md"), "aurora tools test\n");
@@ -1145,12 +1146,12 @@ int main(string[] args)
     }
     const contract = toolSteeringPrompt(false);
     assert(contract.indexOf("smallest complete solution") >= 0 &&
-        contract.indexOf("Preserve unrelated edits, history and user-owned tests") >= 0 &&
-        contract.indexOf("relevant behavior checks on the actual execution path") >= 0 &&
-        contract.indexOf("Keep the user's constraints, corrections, existing work and scope authoritative") >= 0,
+        contract.indexOf("preserve unrelated changes") >= 0 &&
+        contract.indexOf("execution checks establish the behavior they exercise") >= 0 &&
+        contract.indexOf("user-owned fact") >= 0,
         "The steering prompt must keep the execution contract");
     assert(toolSteeringPrompt(false).indexOf("# Environment") >
-        toolSteeringPrompt(false).indexOf("# Communication"),
+        toolSteeringPrompt(false).indexOf("# Conversation"),
         "Dynamic environment should follow stable instructions for caching");
 
     // A request assembled a few milliseconds later must retain an identical
@@ -1193,7 +1194,7 @@ int main(string[] args)
         // before the dynamic Environment block, so the cacheable prefix and
         // the per-request tail both keep their positions.
         assert(concise.indexOf("# Response style") >
-            concise.indexOf("# Communication") &&
+            concise.indexOf("# Conversation") &&
             concise.indexOf("# Response style") <
             concise.indexOf("# Environment"),
             "The response-style section must stay out of the dynamic tail");
@@ -1242,7 +1243,7 @@ int main(string[] args)
     // The app can edit its own source; the prompt must forbid the agent from
     // building or killing the process that hosts its session.
     assert(toolSteeringPrompt(false).indexOf(
-        "never kill it or overwrite its live executable") >= 0,
+        "Do not overwrite a live executable") >= 0,
         "Steering prompt must protect the live host process");
     writeln("Default vs native-only toolset shapes OK");
 

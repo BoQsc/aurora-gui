@@ -110,6 +110,8 @@ bool planNeedsRefresh(const ref ChatSession session)
 /// provider request. The owner appends this only after every result is paired.
 string planProgressGuidance(const ref ChatSession session)
 {
+    import auroraopencode.planmode : experimentalStrictPlanEnabled;
+    if (!experimentalStrictPlanEnabled()) return "";
     import auroraopencode.contextpolicy : latestActualUserRequest;
     import auroraopencode.requestintent : answerOnlyRequest;
     import auroraopencode.taskflow : taskInvestigation;

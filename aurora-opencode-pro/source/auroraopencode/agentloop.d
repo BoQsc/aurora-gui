@@ -57,32 +57,16 @@ AgentRecovery recoverAgent(const ref ChatSession session, string cause, int atte
     // Productive work never waits, and no number of failed repairs ends work.
     result.delayMs = count < 2 ? 0 : count < 7 ? 500 << (count - 2) : 30_000;
     result.guidance = outputRecoveryMarker ~ " attempt=" ~ to!string(result.attempt) ~
-        " cause=" ~ cause ~ "\n" ~
-        "Resume the authorized task from saved successful results. The previous response did not advance it. " ~
-        "Use only the supplied structured tool channel; printed XML/DSML is text and executes nothing. " ~
-        "Do not repeat the last answer, request permission for routine choices, or ask the user to retry. ";
-    switch (count % 4)
-    {
-        case 0:
-            result.guidance ~= "Take one concrete action on the next open outcome. Repair the actual tool name and JSON arguments using its supplied schema. ";
-            break;
-        case 1:
-            result.guidance ~= "Change approach: inspect the specific failed dependency or result with a different available tool, then act on that observation. ";
-            break;
-        case 2:
-            result.guidance ~= "Reduce the next step to one small, verifiable action. Do independent work while unavailable dependencies recover. ";
-            break;
-        default:
-            result.guidance ~= "Reconcile current external state before retrying a mutation whose outcome is unknown. Reuse successful actions and checks; do not replay their side effects. ";
-            break;
-    }
-    if (cause == "unfinished_outcome" || cause == "tool_action_missing")
-        result.guidance ~= "The outcome ledger still names an explicit gap. Address that gap with a concrete action or recorded check correction before another final reply. ";
+        " cause=" ~ cause ~ "\n";
+    if (cause == "unfinished_outcome" || cause == "goal_without_action" || cause == "tool_action_missing" ||
+        cause == "scope_interpretation" || cause == "delivery_assessment" || cause == "external_dependency")
+        result.guidance ~= "Reassess the unresolved user outcome using its current evidence and dependencies. " ~
+            "Do not add unrelated work or replay an already delivered summary.\n";
+    else if (cause == "empty_answer")
+        result.guidance ~= "No usable reply was delivered. Answer the current request using the preserved evidence.\n";
     else
-        result.guidance ~= "If the outcome is already achieved, report it using the existing evidence" ~
-            (session.goalStatus == "active" ? " and call goal_complete" : "") ~ ". ";
-    result.guidance ~= "Planning records the work; updating a checklist is not a prerequisite to taking action.\n" ~
-        "Current request: " ~ taskExcerpt(latestActualUserRequest(session), 1200);
+        result.guidance ~= "The provider attempt failed. Preserve successful results and retry the pending request. " ~
+            "For malformed tool output use its actual structured schema; inspect uncertain side effects before repeating them.\n";
     return result;
 }
 
@@ -205,10 +189,7 @@ string stagnantToolGuidance(const ref ChatSession session)
 {
     const state = observationRecovery(session);
     if (state.repeats < 3 || (state.notices && state.sinceNotice < 3)) return "";
-    return recoverAgent(session, "unchanged_tool_results", state.notices).guidance ~
-        "\nThe same unchanged observation has already been returned " ~ to!string(state.repeats) ~
+    return "Observation state: the same unchanged result was returned " ~ to!string(state.repeats) ~
         " times: " ~ state.tool ~ " " ~ taskExcerpt(state.arguments, 500) ~
-        ". Reloading it does not add evidence. Use the retained checkpoint and results. " ~
-        "Run the next declared behavioral check, or apply the specific needed change now; " ~
-        "let a concrete checker failure select further inspection. Do not reconstruct the same source inventory again.";
+        ". Its retained evidence is available. Reassess the unresolved question rather than reconstructing the inventory.";
 }

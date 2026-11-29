@@ -5,11 +5,13 @@ import auroraopencode.requestpolicy;
 import auroraopencode.controlhistory : controlStateKind, ControlStateKind;
 import auroraopencode.turnpolicy;
 import auroraopencode.tools : nativeOnlyToolDefinitions;
+import auroraopencode.planmode : setStrictPlanSetting;
 import std.conv : to;
 import std.string : indexOf, startsWith;
 import std.stdio : writeln;
 void main()
 {
+    setStrictPlanSetting(false);
     ChatSession s;
     void add(string role, string text, string tool="", bool internal=false)
     {
@@ -21,7 +23,11 @@ void main()
     RequestPolicy policy;policy.toolsEnabled=true;policy.availableTools=nativeOnlyToolDefinitions();
     auto initial=prepareAgentRequest(s,policy);bool suggestion;
     foreach(m;initial.messages)if(m.content.indexOf(initialPlanSuggestion)>=0)suggestion=true;
-    assert(suggestion,"First response lacks optional planning suggestion");
+    assert(!suggestion,"Default flow injected a separate planning instruction");
+    foreach(_;0..20)add("tool","Source","read");
+    assert(!planProgressGuidance(s).length,"Default flow injected a plan reminder");
+    s.messages=s.messages[0..1];s.activeLeafId=first;
+    setStrictPlanSetting(true);
     foreach(_;0..2)add("tool","Source","read");assert(!planProgressGuidance(s).length);
     add("tool","Source","read");auto reminder=planProgressGuidance(s);
     assert(reminder.startsWith(planProgressMarker) && reminder.indexOf("consider")>=0);
@@ -29,7 +35,7 @@ void main()
     assert(!planProgressGuidance(s).length);auto restored=s;assert(!planProgressGuidance(restored).length);
     auto wire=prepareAgentRequest(s,policy);bool visible;
     foreach(m;wire.messages)if(m.content.indexOf(planProgressMarker)>=0)visible=true;
-    assert(visible,"New advisory was filtered out");
+    assert(!visible,"Historical advisory instructions were replayed");
     assert(wire.tools.length==initial.tools.length && !planReconciliationDue(s),"Review became a tool gate");
     foreach(_;0..4)add("tool","Edited","edit");assert(!planProgressGuidance(s).length);
     add("tool","Edited","edit");assert(planProgressGuidance(s).length,"Ignoring reminder disabled subsequent reviews");
@@ -77,7 +83,8 @@ void main()
     assert(planProgress(s).results==0);auto next=prepareAgentRequest(s,policy);
     foreach(m;next.messages)assert(m.content.indexOf(planProgressMarker)<0);
     TurnPolicy turn;turn.toolsEnabled=true;s.taskSteps=null;
+    setStrictPlanSetting(false);
     add("assistant","The requested answer is complete.");
     assert(decideTurn(s,turn).action==TurnAction.settle,"Missing optional plan prevented completion");
-    writeln("PASS optional initial planning; early unplanned suggestion; phase-timed and five-result reviews; reset/reload/branch safety; unchanged tools and no completion debt");
+    writeln("PASS no default plan nudges; explicit strict-mode reminders; reset/reload/branch safety; unchanged tools and no completion debt");
 }

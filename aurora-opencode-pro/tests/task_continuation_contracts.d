@@ -31,8 +31,14 @@ ChatSession pending()
 
 int main()
 {
+    import auroraopencode.planmode : setStrictPlanSetting;
+    setStrictPlanSetting(false);
     auto session = pending();
+    assert(taskContinuation(session,true).action == TaskContinuationAction.settle,
+        "An advisory plan acquired completion authority");
+    setStrictPlanSetting(true);
     assert(taskContinuation(session, true).action == TaskContinuationAction.continueWork);
+    setStrictPlanSetting(false);
     assert(taskContinuation(session, false).action == TaskContinuationAction.settle);
     session.taskSteps = null;
     session.objective = "Implement the feature";
@@ -63,7 +69,7 @@ int main()
     assert(taskBlockerError(`{"reason":"Verification pending","required_fact":"Permission","question":"Should I run tests?","checked":["Tests exist"],"independent_work_complete":true}`).length);
     assert(taskBlockerError(`{"reason":"Implementation choice unresolved","required_fact":"Preferred implementation approach","question":"Which approach should I use?","checked":["Source inspected"],"independent_work_complete":true}`).length,
         "A routine implementation choice was accepted as missing user information");
-    assert(taskBlockerError(`{"reason":"UI verification is pending","required_fact":"Whether the app window must be in the foreground before verification","question":"Does the test need the app window in the foreground?","checked":["A programmatic check is available"],"independent_work_complete":true}`).indexOf("foreground") >= 0,
+    assert(taskBlockerError(`{"reason":"UI verification is pending","required_fact":"Whether the app window must be in the foreground before verification","question":"Does the test need the app window in the foreground?","checked":["A programmatic check is available"],"independent_work_complete":true}`).length,
         "Foreground placement was accepted as missing user information");
     assert(taskBlockerError(`{"kind":"input","reason":"Deployment address missing"}`).length);
     assert(taskBlockerError(`{"kind":"external","reason":""}`).length);

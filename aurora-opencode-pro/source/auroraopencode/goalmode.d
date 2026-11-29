@@ -4,6 +4,7 @@ import auroraopencode.core : ChatSession, GoalHistoryEntry, activeMessagePath;
 import auroraopencode.requestintent : answerOnlyRequest, requestIntent,
     RequestIntent, controlInstructionText;
 import std.array : appender, join, split;
+import std.conv : to;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.regex : matchAll, matchFirst, regex;
 import std.string : indexOf, replace, splitLines, startsWith, endsWith, strip, toLower;
@@ -272,12 +273,13 @@ public bool goalActive(const ref ChatSession session)
     return session.goal.length > 0 && session.goalStatus == "active";
 }
 
-/// Every durable outcome a goal still owns. A goal is never finished while a
-/// recorded plan step, nested plan, work item or required check is open. A
-/// deferred item is open work, not completion: the goal contract does not allow
-/// parking work for a later turn.
+/// Actual checks and dependencies stay binding; plan status is advisory unless
+/// the user explicitly enabled strict planning.
 public bool goalOutstandingWork(const ref ChatSession session)
 {
+    import auroraopencode.planmode : experimentalStrictPlanEnabled;
+    if (experimentalStrictPlanEnabled())
+    {
     foreach (step; session.taskSteps)
         if (step.status != "completed") return true;
     foreach (plan; session.nestedPlans)
@@ -285,8 +287,9 @@ public bool goalOutstandingWork(const ref ChatSession session)
             if (step.status != "completed") return true;
     foreach (item; session.contract.workItems)
         if (item.required && item.step.status != "completed") return true;
+    }
     return session.verificationStatus == "required" ||
-        session.verificationStatus == "failed";
+        session.verificationStatus == "failed" || session.contract.dependency.length > 0;
 }
 
 /// The goal block is dynamic request context, deliberately outside the cached
@@ -294,117 +297,21 @@ public bool goalOutstandingWork(const ref ChatSession session)
 /// continuity but never drive an automatic turn.
 public string goalPromptBlock(const ref ChatSession session)
 {
-    if (session.goal.length == 0) return "";
-    const status = session.goalStatus.length ? session.goalStatus : "active";
-    auto output = appender!string();
-    output.put("\n\n# Persistent goal\n");
-    output.put("Status: " ~ status ~ "\n");
-    output.put("Goal: " ~ session.goal ~ "\n");
-    output.put("Later user-supplied facts and corrections supersede outdated assumptions in the original goal wording. " ~
-        "Use those supplied values; do not ask the user to confirm an already supplied fact.\n");
-    switch (status)
-    {
-        case "active":
-            output.put("This goal is a standing work contract, not a chat topic. It is complete only when the " ~
-                "requested outcome exists and every recorded outcome, plan step, work item and required check is finished. " ~
-                "Never mark it complete while anything remains, is deferred, postponed or left for later. " ~
-                "The goal is not complete until all of it is complete. " ~
-                "Work through every plan: finish planned outcomes, close discovered work, and resolve blockers with the available tools. " ~
-                "No part of this work may be put on hold while the goal is active: after each result, continue with the next real action. " ~
-                "Do not stop to hand the goal back, replace action with a summary, or wait for the app to prompt you again. " ~
-                "Testing is ordinary authorized work. Verifying a change never requires the user to bring a window to the " ~
-                "foreground, focus it, click it or be present: use the app's programmatic checks, a detached or background run, " ~
-                "or the available computer-use tools. Never stop or ask for that. " ~
-                "Decide routine implementation, testing, tool, file and design choices yourself. " ~
-                "If a genuinely user-owned fact is missing, finish the independent work, continue with the best supported " ~
-                "default, record the assumption once with request_input, and keep the goal running. " ~
-                "Call goal_complete with a concise summary and accepted toolCallId evidence only when everything is done; " ~
-                "an answer-only goal needs no receipt. Its validator refuses pending, deferred or unverified items. " ~
-                "Starting, resuming, or answering a new request is not completion: prior completed outcomes " ~
-                "are evidence of earlier work, not the whole goal. Do the work the request asks for before " ~
-                "calling goal_complete. " ~
-                "Never call goal_complete to record a failure, a blocker or a failed audit. " ~
-                "Use the user's declared acceptance check as the first integration check once its required artifacts exist. " ~
-                "Add focused tests for uncovered requirements, using the documented interface and independently derived expectations. " ~
-                "Run a custom acceptance command through verify with its real inputs, or run with check and inputs, on its first invocation. " ~
-                "Keep current accepted receipts: a successful check needs no second execution inside another verification wrapper. " ~
-                "After acceptance passes, inspect only a concrete uncovered requirement or contradiction, reconcile the plan, and complete. " ~
-                "Don't add hypothetical future work or repeat passing checks for completion bookkeeping.\n");
-            break;
-        case "paused":
-            // The user paused this goal; the app never pauses it on the model's
-            // behalf. This state is not evidence that the user stopped the
-            // current request. Telling the model
-            // "the user paused this goal" made it refuse the next request
-            // ("the goal is paused, so I'm not running another test or
-            // changing the build") while the task state still recorded an
-            // active deliverable. The pause withholds self-started goal turns
-            // only; the user's current message still owns this turn.
-            output.put("The goal's automatic continuation is paused; its recorded work waits for " ~
-                "the user to press Start. The pause stops self-started goal turns only. " ~
-                "It is not a stop of the user's current message: answer it, investigate with " ~
-                "the available tools, and finish every outcome it asks for. Never use the paused " ~
-                "goal, its checklist or its required verification as a reason to refuse, defer " ~
-                "or narrow that work. Do not carry the paused goal's remaining work into a later " ~
-                "turn by calling it deferred: finish it now or state the exact unresolved outcome.\n");
-            break;
-        case "completed":
-            output.put("This goal was completed. Do not resume it unless the user edits " ~
-                "or starts it again.\n");
-            break;
-        default:
-            output.put("This goal is not active. Do not continue it automatically.\n");
-            break;
-    }
-    return output.data;
+    if (!session.goal.length) return "";
+    return "\n# Persistent goal\nStatus: " ~ session.goalStatus ~ "\nGoal: " ~ session.goal ~ "\n";
 }
 
 /// Text appended as a hidden user turn when an active goal needs another turn.
 public string goalContinuationInstruction(const ref ChatSession session)
 {
-    const answerGoal = goalIsAnswerTurn(session);
-    return goalContinuationHeader(session) ~
-        "The goal stays active until the requested outcome is complete or the user pauses it. " ~
-        "Continue from the recorded work and current evidence. Do work rather than " ~
-        "restating the goal. Finish every recorded outcome, plan step and required check; " ~
-        "nothing may be deferred, postponed or left for later, and no part of the work may be put on hold. " ~
-        "If the plan only covers a local symptom, widen it to the " ~
-        "general cause and the whole objective before the next action; generalize the " ~
-        "fix and its checks rather than patching one instance. Reconcile update_plan with the remaining work before " ~
-        "continuing, explaining any changed path. Testing never requires the user to bring a window " ~
-        "to the foreground, focus it, click it or be present; use programmatic checks, a detached or " ~
-        "background run, or the available computer-use tools. Do not stop for a test, a window, " ~
-        "a routine tool, file or design choice. If the goal is now demonstrably complete, call " ~
-        "`goal_complete` with a concise summary" ~
-        (answerGoal
-            ? "; no tool receipt is required for this answer goal. Otherwise keep "
-            : " and concrete evidence; otherwise keep ") ~
-        "advancing the unfinished outcomes. Do not close the goal as a failure: an audit that " ~
-        "finds the outcome unmet, blocked or not achieved means more work, not completion. Do not stop " ~
-        "the goal for a question: decide routine implementation, testing and design choices yourself. " ~
-        "If this turn starts, resumes, or answers a new request, prior outcomes are evidence, not the whole " ~
-        "goal: do the work the request asks for before calling goal_complete. " ~
-        "If a genuinely user-owned fact is missing, record it once with request_input and continue with " ~
-        "the best supported default; the app keeps the goal running until it is complete. " ~
-        "Do not repeat completed work just to avoid this boundary. " ~
-        "The user can pause this goal at any time.";
+    return goalContinuationHeader(session) ~ "The user outcome remains open. Continue from the recorded scope, evidence and dependencies; assess delivery when it is achieved.";
 }
 
 /// Text appended after a goal continuation that replied with prose only. The
 /// app never pauses the goal on the agent's behalf; it spends the next turn on a
 /// concrete action or an explicit completion instead. There is no stop after a
 /// fixed number of attempts: the work is never parked while the goal is active.
-public enum goalAuditRecoveryInstruction = " The previous goal continuation " ~
-    "replied with prose only and took no action. Do not restate the goal, the " ~
-    "summary, or the remaining work. Take one concrete action with the " ~
-    "available tools and report what actually changed. If the goal is " ~
-    "demonstrably complete, call `goal_complete` with a concise summary and " ~
-    "accepted evidence: that tool is offered in this request, so never answer " ~
-    "that it is unavailable and never ask the user to pause or stop the goal. " ~
-    "Do not stop for a question: decide routine choices yourself and continue " ~
-    "with the best supported default. Testing never requires the user to bring a " ~
-    "window to the foreground. The app keeps this goal active until it is " ~
-    "validated complete or the user pauses it.";
+public enum goalAuditRecoveryInstruction = " The prior goal reply supplied no new outcome evidence. Reassess the open outcome and recorded dependency.";
 
 /// Directive for a goal that keeps replying without a useful action. The app
 /// never pauses or completes the user's goal on the model's behalf, so the
@@ -412,23 +319,7 @@ public enum goalAuditRecoveryInstruction = " The previous goal continuation " ~
 /// recovery turns already spent on this stall.
 public string goalStallInstruction(const ref ChatSession session, int round)
 {
-    if (round < 2) return goalAuditRecoveryInstruction;
-    if (round < 4)
-        return " Progress audit: this goal turn again produced no useful action. " ~
-            "Restating or summarizing the work is not progress, and the app will not " ~
-            "pause or complete the goal for you. Either call `goal_complete` with " ~
-            "validated evidence for the whole goal, or make one concrete tool call that " ~
-            "advances the smallest open outcome. If the current route is blocked, change " ~
-            "route: a different tool, file, command or smaller verifiable step. Reduce the " ~
-            "next step until it can be finished and verified now. Never answer that " ~
-            "completion is impossible and never ask the user to pause the goal. Testing " ~
-            "never requires the user to bring a window to the foreground.";
-    return " Progress audit after repeated turns without an action: act now on the " ~
-        "smallest unfinished outcome. Use the tools this request offers, including " ~
-        "`goal_complete` when the whole goal is genuinely finished; its validator names " ~
-        "the exact remaining item when it is not. If a tool is failing, read its error and " ~
-        "use a different one. Nothing may be deferred or left for a later turn, and the " ~
-        "goal stays active until it validates complete or the user pauses it.";
+    return "Goal review interval " ~ to!string(round) ~ ": the outcome evidence has not changed. Reassess the recorded dependency or approach; preserve the original scope.";
 }
 
 /// Added to ordinary execution recovery while an active goal still owns
@@ -436,25 +327,13 @@ public string goalStallInstruction(const ref ChatSession session, int round)
 /// the user's goal: the decision keeps requesting work instead of settling.
 public string goalExecutionEscalation(const ref ChatSession session, int attempts)
 {
-    if (attempts < 2) return "";
-    return " Persistent goal recovery: the same unresolved outcome has now failed " ~
-        "repeated completion attempts. Do not end this turn with a summary and do not " ~
-        "defer any part of the work. Change the approach, take the smallest concrete " ~
-        "action that advances the open outcome, and verify it on the actual execution " ~
-        "path. Testing never requires the user to bring a window to the foreground. " ~
-        "The goal stays active until every outcome is finished and validated.";
+    return attempts < 2 ? "" : "Goal evidence remains unresolved; use the recorded failure and current task state.";
 }
 
 /// Added when the agent asked for input inside an active goal. The request
 /// stays in the transcript as recorded context, but a goal chat never settles
 /// into "waiting for information": the next turn acts on the best evidence.
-public enum goalInputContinuesInstruction = " The previous goal turn requested user input. " ~
-    "This goal does not stop for a question: keep the request in context, do not repeat it, " ~
-    "and take the next concrete action with the available tools. Decide routine " ~
-    "implementation, testing and design questions yourself from the local evidence. " ~
-    "If the missing fact is genuinely user-owned, proceed with the best supported default, " ~
-    "state that assumption in the result, and keep advancing the unfinished outcomes. " ~
-    "Call `goal_complete` only once the requested outcome and its checks are complete.";
+public enum goalInputContinuesInstruction = " An input request is recorded. Do feasible independent work; never guess an essential user-owned fact or erase its dependency.";
 
 /// Retained for reading and retiring control history from older builds.
 public enum goalCompletionAuditMarker = "Persistent goal completion audit:\n";
@@ -679,6 +558,7 @@ private bool goalWorkProven(const ref ChatSession session, const string[] ids)
 
 public string goalCompletionError(const ref ChatSession session, string arguments)
 {
+    import auroraopencode.taskstate : taskCompletionNeeded, taskCompletionValid, taskControlError;
     if (session.goal.length == 0) return "There is no persistent goal to complete.";
     if (session.goalStatus != "active")
         return "The persistent goal is " ~
@@ -748,7 +628,7 @@ public string goalCompletionError(const ref ChatSession session, string argument
         if (evidence.type != JSONType.array)
             return "goal_complete evidence must be an array of tool-call IDs.";
     import auroraopencode.planmode : experimentalStrictPlanEnabled;
-    if (experimentalStrictPlanEnabled() || session.verificationStatus != "passed")
+    if (experimentalStrictPlanEnabled())
     {
         foreach (step; session.taskSteps)
             if (step.status != "completed")
@@ -758,7 +638,7 @@ public string goalCompletionError(const ref ChatSession session, string argument
                 if (step.status != "completed")
                     return "A nested plan still has unfinished steps. Finish them before completing the goal.";
     }
-    foreach (item; session.contract.workItems)
+    if (experimentalStrictPlanEnabled()) foreach (item; session.contract.workItems)
         if (item.required && item.step.status != "completed")
         {
             import auroraopencode.taskcontext : taskExcerpt;
@@ -784,5 +664,16 @@ public string goalCompletionError(const ref ChatSession session, string argument
                 "Finish it with tools or record it as an outcome with update_plan and " ~
                 "complete it with evidence, then call goal_complete again.";
     }
+    if (taskCompletionNeeded(session) && !taskCompletionValid(session))
+    {
+        try
+        {
+            auto assessment = parseJSON(arguments); assessment["action"] = "complete";
+            const error = taskControlError(session, assessment.toString());
+            if (error.length) return error;
+        }
+        catch (Exception) { return "Goal delivery requires a structured outcome assessment."; }
+    }
+
     return "";
 }

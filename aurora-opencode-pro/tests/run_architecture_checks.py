@@ -31,6 +31,7 @@ git_executable = resolve_git()
 # and asserts the provider round counts, so a mixed fixture list delegates
 # instead of failing on a missing AURORA_CONTRACT_PROVIDER_BASE.
 provider_harnesses = {
+    'agent_rewrite_actor_contracts': 'test_agent_rewrite_actor.py',
     'resume_tool_handoff_contracts': 'test_resume_tool_handoff.py',
     'recovery_graceful_ui_contracts': 'recovery_graceful_fixture.py',
     'auto_retry_duration_contracts': 'auto_retry_fixture.py',
@@ -53,7 +54,7 @@ parser.set_defaults(fixtures=parser.get_default('fixtures') + [
     'failed_check_observation_contracts',
     'failed_check_guidance_contracts',
     'numerical_grounding_contracts', 'numerical_claims_contracts', 'read_only_diagnosis_contracts', 'observation_completion_contracts', 'simple_request_completion_contracts', 'goal_followup_contracts',
-    'working_set_overflow_contracts', 'source_snapshot_contracts', 'filesystem_retry_contracts', 'acceptance_retry_contracts', 'native_assertion_contracts', 'desktop_route_contracts', 'research_completion_contracts', 'operation_dispatch_contracts', 'operation_dispatch_transport', 'webfetch_contracts', 'live_file_context_contracts', 'patch_payload_ui_contracts', 'composer_turn_queue_contracts', 'intent_scope_contracts', 'completion_integrity_contracts'])
+    'working_set_overflow_contracts', 'source_snapshot_contracts', 'filesystem_retry_contracts', 'acceptance_retry_contracts', 'native_assertion_contracts', 'desktop_route_contracts', 'research_completion_contracts', 'operation_dispatch_contracts', 'operation_dispatch_transport', 'webfetch_contracts', 'live_file_context_contracts', 'patch_payload_ui_contracts', 'composer_turn_queue_contracts', 'intent_scope_contracts', 'completion_integrity_contracts', 'agent_rewrite_contracts', 'agent_rewrite_actor_contracts'])
 args = parser.parse_args()
 if args.keep_runs < 1:
     parser.error('--keep-runs must be at least 1')
@@ -101,6 +102,10 @@ for fixture in ['filesystem_host', *args.fixtures]:
         harness = package / 'tests' / provider_harnesses[fixture]
         harness_output = directory / (fixture + '-harness') / 'result.json'
         print('HARNESS', fixture, 'via', harness.name, flush=True)
+        if fixture == 'agent_rewrite_actor_contracts':
+            subprocess.run([sys.executable, str(harness)], cwd=package, check=True, timeout=150)
+            print('PASS', fixture, flush=True)
+            continue
         subprocess.run([sys.executable, str(harness), '--build',
                         '--output', str(harness_output)],
                        cwd=package, check=True, timeout=900)

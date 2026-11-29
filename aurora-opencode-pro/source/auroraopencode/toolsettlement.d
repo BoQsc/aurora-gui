@@ -66,6 +66,8 @@ ToolSettlement settleToolResult(const ref ChatSession session,
     }
     const planError = !event.toolFailed && event.toolName == "update_plan"
         ? planReplacementError(session, toolArgs) : "";
+    import auroraopencode.taskstate : taskControlError;
+    const taskError = !event.toolFailed && event.toolName == "task" ? taskControlError(session, toolArgs) : "";
     const subplanError = !event.toolFailed &&
         event.toolName == "update_subplan"
         ? nestedPlanError(session, toolArgs, policy.nestedPlans) : "";
@@ -79,11 +81,11 @@ ToolSettlement settleToolResult(const ref ChatSession session,
         ? taskInputError(session, toolArgs) : "";
     const goalError = !event.toolFailed && event.toolName == "goal_complete"
         ? goalCompletionError(session, toolArgs) : "";
-    const toolFailed = event.toolFailed || planError.length > 0 ||
+    const toolFailed = event.toolFailed || taskError.length > 0 || planError.length > 0 ||
         subplanError.length > 0 || imageError.length > 0 ||
         blockerError.length > 0 || goalError.length > 0 ||
         planViewError.length > 0 || routingError.length > 0;
-    string toolText = routingError.length > 0 ? routingError : planViewError.length > 0 ? planViewError : planError.length > 0 ? planError :
+    string toolText = taskError.length ? taskError : routingError.length > 0 ? routingError : planViewError.length > 0 ? planViewError : planError.length > 0 ? planError :
         subplanError.length > 0 ? subplanError :
         imageError.length > 0 ? imageError :
         blockerError.length > 0 ? blockerError :
@@ -217,22 +219,84 @@ bool advanceToolTaskState(ref ChatSession session, const ref ToolSettlement sett
     }
     import auroraopencode.toolprogresspolicy : isPlainDocumentMutation, isSubstantiveMutation;
     import auroraopencode.turnpolicy : hasIncompleteTaskSteps;
-    import auroraopencode.taskflow : taskInvestigation;
+    import auroraopencode.taskflow : taskInvestigation, taskMessagePath;
     const oldStatus = session.verificationStatus;
     const oldTask = session.taskStatus;
     void requireCheck()
     {
+        session.contract.completion = "";
         session.verificationStatus = "required";
         if (session.taskStatus != "waiting_input") session.taskStatus = "active";
     }
     void passCheck()
     {
         session.verificationStatus = "passed";
-        if (session.taskStatus != "waiting_input" && !taskInvestigation(session))
-            session.taskStatus = hasIncompleteTaskSteps(session) ? "active" : "completed";
+        if (session.taskStatus != "waiting_input" && session.taskStatus != "waiting_dependency" &&
+            session.taskStatus != "completed") session.taskStatus = "active";
+    }
+    import auroraopencode.taskstate : applyTaskControl, observedTaskPaths;
+    if (!settled.message.failed && event.toolName == "task") applyTaskControl(session, arguments, event.toolCallId);
+    if (!settled.message.failed && event.toolName != "task" && session.contract.dependency.length)
+        try
+        {
+            const dependency = parseJSON(session.contract.dependency);
+            if (dependency["kind"].str == "external")
+                foreach (id; dependency["evidence"].array)
+                    foreach (i; taskMessagePath(session))
+                    {
+                        const ref previous = session.messages[i];
+                        if ((previous.id == id.str || previous.toolCallId == id.str) && previous.failed &&
+                            previous.toolName == event.toolName && previous.toolArgs == arguments)
+                        { session.contract.dependency = ""; session.contract.blocker = ""; }
+                    }
+        }
+        catch (Exception) {}
+    if (!settled.message.failed && event.toolName == "goal_complete")
+    {
+        auto assessment = parseJSON(arguments);
+        if ("coverage" in assessment.object)
+        {
+            assessment["action"] = "complete";
+            applyTaskControl(session, assessment.toString(), event.toolCallId);
+        }
+    }
+    // Bind the actual source being changed, rather than making the model copy
+    // it into the launch workspace to satisfy receipt bookkeeping.
+    import auroraopencode.workspaceeffects : observedWorkspaceMutation;
+    const actualMutation = observedWorkspaceMutation(settled.message) ||
+        event.toolName == "edit" || event.toolName == "write" || event.toolName == "apply_patch";
+    if (!settled.message.failed && !session.contract.workspaceEvidence.length &&
+        actualMutation)
+    {
+        import auroraopencode.checkout : checkoutIdentity;
+        import std.file : isDir;
+        import std.path : dirName;
+        foreach (path; observedTaskPaths(settled.message, session.contract.workspace))
+        {
+            session.contract.workspace = checkoutIdentity(isDir(path) ? path : dirName(path));
+            session.contract.workspaceEvidence = event.toolCallId;
+            session.contract.completion = "";
+            break;
+        }
+    }
+    if (!settled.message.failed && actualMutation)
+    {
+        import auroraopencode.contextpolicy : latestActualUserRequest;
+        import auroraopencode.requestintent : workRestrictionRequest;
+        if (!workRestrictionRequest(latestActualUserRequest(session)))
+        {
+            session.contract.intent = session.contract.currentIntent = "implementation";
+            session.contract.purpose = "implementation";
+            if (session.taskStatus != "waiting_input" && session.taskStatus != "waiting_dependency") session.taskStatus = "active";
+            foreach_reverse (i; taskMessagePath(session))
+                if (session.messages[i].role == "user" && !session.messages[i].internal)
+                {
+                    if (!session.contract.scopeIds.canFind(session.messages[i].id)) session.contract.scopeIds ~= session.messages[i].id;
+                    break;
+                }
+        }
     }
     const prose = !settled.message.failed && isPlainDocumentMutation(event.toolName, arguments);
-    import auroraopencode.workspaceeffects : observedWorkspaceMutation;
     import std.algorithm : canFind;
     const observation = (!session.contract.id.length && !session.goal.length) ||
         (["analysis", "clarification", "conversation"].canFind(session.contract.intent) &&
@@ -248,7 +312,7 @@ bool advanceToolTaskState(ref ChatSession session, const ref ToolSettlement sett
         if (session.contract.intent != "analysis" || session.contract.currentIntent != "analysis") requireCheck();
     }
     else if (settled.acceptedVerification) passCheck();
-    else if (settled.checkerAttempt && !settled.scopedVerification &&
+    else if (settled.checkerAttempt && !settled.scopedVerification && !observation &&
         !(priorStatus == "passed" && priorScope == session.verificationScope)) requireCheck();
     // A changed workspace is not necessarily a changed deliverable. Explicit
     // receipt inputs decide whether generated output or probe cleanup actually
@@ -258,5 +322,33 @@ bool advanceToolTaskState(ref ChatSession session, const ref ToolSettlement sett
         const coverage = verificationCoverage(session);
         if (coverage.length > "verify:".length && satisfiesEvidence(coverage, requiredEvidence(session))) passCheck();
     }
-    return oldStatus != session.verificationStatus || oldTask != session.taskStatus;
+    if (settled.acceptedVerification)
+        try
+        {
+            auto args = parseJSON(arguments);
+            if (auto value = "delivery" in args.object)
+            {
+                auto assessment = *value;
+                void substitute(ref JSONValue v)
+                {
+                    if (v.type == JSONType.string && v.str == "$check") v = event.toolCallId;
+                    else if (v.type == JSONType.array) foreach (ref entry; v.array) substitute(entry);
+                    else if (v.type == JSONType.object) foreach (key, ref entry; v.object) substitute(entry);
+                }
+                substitute(assessment); assessment["action"] = "complete";
+                import auroraopencode.taskstate : taskControlError;
+                const error = taskControlError(session, assessment.toString());
+                if (!error.length) applyTaskControl(session, assessment.toString(), event.toolCallId);
+                else foreach_reverse (ref m; session.messages)
+                    if (m.toolCallId == event.toolCallId)
+                    { m.content ~= "\nDelivery assessment remains open: " ~ error; break; }
+            }
+        }
+        catch (Exception error)
+        {
+            foreach_reverse (ref m; session.messages)
+                if (m.toolCallId == event.toolCallId)
+                { m.content ~= "\nDelivery assessment could not be applied: " ~ error.msg; break; }
+        }
+    return event.toolName == "task" || oldStatus != session.verificationStatus || oldTask != session.taskStatus;
 }

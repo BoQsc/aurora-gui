@@ -117,12 +117,9 @@ struct ExecutionState
         JSONValue state;
         state["fingerprint"] = fingerprint;
         state["attempts"] = attempts + 1;
-        const action = attempts ?
-            "The previous completion attempt did not resolve an outcome. Reproduce the reported failure, test a different hypothesis, and resolve the specific gap below. " :
-            "The requested work has an unresolved outcome. Complete the specific gap below. ";
-        return executionRecoveryMarker ~ state.toString() ~ "\n" ~ action ~
+        return executionRecoveryMarker ~ state.toString() ~ "\n" ~
             (failure.length ? "Observed obstacle: " ~ failure ~ "\n" : "") ~ remaining ~
-            " Reuse current passing checks. A plan update is needed only when the actual work changes.";
+            "\nThese are the recorded gaps. Reassess their cause and feasible route using existing evidence; do not substitute unrelated activity.";
     }
 }
 
@@ -395,15 +392,14 @@ ExecutionState executionState(const ref ChatSession session, bool strictPlan = f
     }
     // A stale advisory checklist cannot reopen delivered, verified work.
     // Required actions and current verification remain separate obligations.
-    const reconcilePlan = !strictPlan && session.verificationStatus == "passed" && taskHasActionEvidence(session);
-    if (!reconcilePlan)
+    if (strictPlan)
     {
         foreach (step; session.taskSteps)
             outcome(step.id, step.text, step.done, supportedStep(session, step, proofs), step.evidence);
         foreach (plan; session.nestedPlans) foreach (step; plan.steps)
             outcome(step.id, step.text, step.done, supportedStep(session, step, proofs), step.evidence);
     }
-    foreach (item; session.contract.workItems) if (item.required)
+    if (strictPlan) foreach (item; session.contract.workItems) if (item.required)
         outcome(item.step.id, item.step.text, item.step.done, supportedStep(session, item.step, proofs), item.step.evidence);
     import auroraopencode.taskflow : taskRequiresPlan;
     if (strictPlan && taskRequiresPlan(session, true) && !session.taskSteps.length)
@@ -680,6 +676,8 @@ bool executionShouldContinue(const ref ChatSession session, bool toolsEnabled, c
         (session.contract.currentIntent == "analysis" && session.contract.intent == "analysis")) return false;
     const request = latestActualUserRequest(session);
     const parsed = requestIntent(request);
+    import auroraopencode.taskstate : taskCompletionValid;
+    if (taskCompletionValid(session)) return state.pendingChecks.length > 0 || state.verificationRequired;
     if (answerOnlyRequest(request) ||
         ((parsed == RequestIntent.conversation || parsed == RequestIntent.indeterminate) &&
          session.contract.currentIntent != "continuation" &&

@@ -7,7 +7,7 @@ import auroraopencode.goalmutation : resetTaskForNewGoal;
 import auroraopencode.outputrecovery : goalAuditStalled, goalAuditRecoveryCount;
 import auroraopencode.outputguard : outputRecoveryMarker;
 import auroraopencode.turnpolicy : decideTurn, TurnPolicy, TurnAction;
-import std.json : JSONValue, parseJSON;
+import std.json : JSONValue, JSONType, parseJSON;
 import auroraopencode.runtime : AgentEventKind, AgentRuntimeEvent,
     projectAgentRuntimeEvents;
 import auroraopencode.tools : builtinToolDefinitions, executeTool,
@@ -22,6 +22,21 @@ import std.stdio : writeln;
 import std.string : indexOf;
 import std.utf : toUTF32;
 import std.uuid : randomUUID;
+
+// These legacy scenarios exercise goal guards with a real delivery assessment.
+// The rewrite/actor fixtures separately exercise missing and rejected assessments.
+string assessedGoalCompletion(const ref ChatSession session, string arguments)
+{
+    import task_delivery_support : deliveryAssessment;
+    auto args = parseJSON(arguments);
+    if (auto evidence = "evidence" in args.object)
+        if (evidence.type == JSONType.array && evidence.array.length && evidence.array[0].type == JSONType.string)
+        {
+            auto assessment = deliveryAssessment(session, evidence.array[0].str);
+            foreach (key; ["coverage", "review", "remaining"]) args[key] = assessment[key];
+        }
+    return goalCompletionError(session,args.toString());
+}
 
 void require(bool condition, string message)
 {
@@ -96,54 +111,53 @@ int main()
     session.goal = "Ship the goal bar";
     session.goalStatus = "active";
     auto prompt = goalPromptBlock(session);
-    require(prompt.indexOf("request_input") >= 0 && goalContinuationInstruction(session).indexOf("request_input") >= 0,
-        "Goal instructions omitted the validated input boundary");
+    require(goalContinuationInstruction(session).indexOf("dependencies") >= 0,
+        "Goal continuation omitted recorded dependencies");
     require(prompt.indexOf("Ship the goal bar") >= 0 &&
-        prompt.indexOf("goal_complete") >= 0,
-        "active-goal prompt lacks the goal or completion instruction");
+        prompt.indexOf("Status: active") >= 0,
+        "active-goal state lacks the goal or status");
     session.goalStatus = "paused";
     prompt = goalPromptBlock(session);
     require(prompt.indexOf("user paused") < 0,
         "an automatically settled goal was reported as paused by the user");
     require(prompt.indexOf("do not start another turn") < 0,
         "the paused goal still told the agent to stop working");
-    require(prompt.indexOf("not a stop of the user's current message") >= 0 &&
-        prompt.indexOf("refuse") >= 0,
-        "the paused goal did not authorize the user's current request");
+    require(prompt.indexOf("Status: paused") >= 0,
+        "paused goal state was lost");
     writeln("PASS prompt state follows active/paused goals");
 
     session.goalStatus = "active";
     session.verificationStatus = "required";
-    const recovery = goalCompletionError(session,
+    const recovery = assessedGoalCompletion(session,
         `{"summary":"Archive passed manual checks","evidence":["CRC and hashes PASS"]}`);
     require(recovery.indexOf("Call verify") >= 0 && recovery.indexOf("not a successful recorded result") < 0,
         "Completion sent the agent hunting receipt IDs before reporting the actual remaining verification work");
     session.verificationStatus = "not_required";
-    require(goalCompletionError(session,
+    require(assessedGoalCompletion(session,
         `{"summary":"done","evidence":["call-1"]}`).length > 0,
         "invented completion evidence was accepted");
     auto receipt = msg("tool", "Saved the requested change");
     receipt.toolName = "write"; receipt.toolCallId = "call-1";
     session.messages ~= receipt;
     ensureMessageGraph(session);
-    require(goalCompletionError(session,
+    require(assessedGoalCompletion(session,
         `{"summary":"done","evidence":["call-1"]}`).length == 0,
         "a verified, evidence-backed completion was rejected");
     session.messages[$ - 1].failed = true;
-    require(goalCompletionError(session,
+    require(assessedGoalCompletion(session,
         `{"summary":"done","evidence":["call-1"]}`).length > 0,
         "failed completion evidence was accepted");
     session.messages[$ - 1].failed = false;
-    require(goalCompletionError(session,
+    require(assessedGoalCompletion(session,
         `{"summary":"done","evidence":[]}`).length > 0,
         "completion without evidence was accepted");
     session.taskSteps = [TaskStep("finish the UI", "pending")];
-    require(goalCompletionError(session,
-        `{"summary":"done","evidence":["call-1"]}`).length > 0,
-        "completion with an open checklist item was accepted");
+    require(assessedGoalCompletion(session,
+        `{"summary":"done","evidence":["call-1"]}`).length == 0,
+        "an advisory checklist blocked an evidenced outcome");
     session.taskSteps = null;
     session.verificationStatus = "required";
-    require(goalCompletionError(session,
+    require(assessedGoalCompletion(session,
         `{"summary":"done","evidence":["call-1"]}`).length > 0,
         "completion with outstanding verification was accepted");
     session.verificationStatus = "not_required";
@@ -172,15 +186,15 @@ int main()
         "Result: patched.\nRemaining: the suite is unverified.");
     limited.messages ~= msg("user", goalCompletionAuditMarker ~ limited.goal, true);
     ensureMessageGraph(limited);
-    require(goalCompletionError(limited,
+    require(assessedGoalCompletion(limited,
         `{"summary":"Patched the parser","evidence":["call-fix"]}`)
         .indexOf("unresolved work") >= 0,
         "completion was accepted while its answer declared remaining work");
-    require(goalCompletionError(limited,
+    require(assessedGoalCompletion(limited,
         `{"summary":"Patched the parser.\nLimitations: the GUI is still unverified.","evidence":["call-fix"]}`)
         .length > 0,
         "completion was accepted with a limitation in its summary");
-    require(goalCompletionError(limited,
+    require(assessedGoalCompletion(limited,
         `{"summary":"Patched the parser.\nFollow-up: run the full suite.","evidence":["call-fix"]}`)
         .length > 0,
         "completion was accepted with a follow-up in its summary");
@@ -210,12 +224,12 @@ int main()
     limited.messages ~= rerun;
     limited.activeLeafId = rerun.id;
     ensureMessageGraph(limited);
-    const emptyRemaining = goalCompletionError(limited,
+    const emptyRemaining = assessedGoalCompletion(limited,
         `{"summary":"Patched the parser.\nRemaining: none.","evidence":["call-fix"]}`);
     require(emptyRemaining.length == 0,
         "a completion whose remaining section is explicitly empty was rejected: " ~
         emptyRemaining);
-    require(goalCompletionError(limited,
+    require(assessedGoalCompletion(limited,
         `{"summary":"Patched the parser and reran the suite.","evidence":["call-fix"]}`)
         .length == 0,
         "completion after acting on the declared work was rejected");
@@ -234,7 +248,7 @@ int main()
         JSONValue args;
         args["summary"] = summary;
         args["evidence"] = JSONValue(["call-fix"]);
-        const error = goalCompletionError(limited, args.toString());
+        const error = assessedGoalCompletion(limited, args.toString());
         require(error.indexOf("unmet or failed") >= 0,
             "completion was accepted for an unmet goal (" ~ summary ~ "); result: " ~ error);
     }
@@ -247,7 +261,7 @@ int main()
         JSONValue args;
         args["summary"] = summary;
         args["evidence"] = JSONValue(["call-fix"]);
-        const error = goalCompletionError(limited, args.toString());
+        const error = assessedGoalCompletion(limited, args.toString());
         require(error.length == 0, "a legitimate completion was rejected (" ~ summary ~ "); result: " ~ error);
     }
     // The unmet declaration is audited before receipt bookkeeping: a goal the
@@ -256,7 +270,7 @@ int main()
     {
         JSONValue args;
         args["summary"] = "The strict goal is not achieved.";
-        const error = goalCompletionError(limited, args.toString());
+        const error = assessedGoalCompletion(limited, args.toString());
         require(error.indexOf("unmet or failed") >= 0,
             "a missing receipt hid the unmet goal declaration; result: " ~ error);
     }
@@ -267,11 +281,11 @@ int main()
     ChatSession answerGoal;
     answerGoal.goal = "What is compaction?";
     answerGoal.goalStatus = "active";
-    require(goalCompletionError(answerGoal,
+    require(assessedGoalCompletion(answerGoal,
         `{"summary":"Compaction summarizes older context."}`).length == 0,
         "an answer-only goal was blocked for lacking a tool receipt");
     answerGoal.goal = "Remember this reference for later.";
-    require(goalCompletionError(answerGoal,
+    require(assessedGoalCompletion(answerGoal,
         `{"summary":"Noted for this conversation."}`).length == 0,
         "a conversational goal was blocked for lacking a tool receipt");
     writeln("PASS answer-only goals complete from their answer");
@@ -290,7 +304,7 @@ int main()
             "an outcome-shaped goal was still treated as answer-only");
         require(!goalIsAnswerTurn(outcome.goal),
             "an outcome-shaped goal stopped acquiring work turns");
-        require(goalCompletionError(outcome,
+        require(assessedGoalCompletion(outcome,
             `{"summary":"Done. All complete."}`).indexOf("concrete evidence") >= 0,
             "an outcome-shaped goal completed from prose alone");
         OpenCodeEvent premature;
@@ -305,14 +319,14 @@ int main()
         ChatMessage inspected = msg("tool", "Read the renderer");
         inspected.toolName = "read"; inspected.toolCallId = "call-read";
         appendLinked(outcome, inspected);
-        const inspection = goalCompletionError(outcome,
+        const inspection = assessedGoalCompletion(outcome,
             `{"summary":"Inspected the renderer.","evidence":["call-read"]}`);
         require(inspection.indexOf("inspection or planning") >= 0,
             "reading a file counted as the goal's delivered outcome: " ~ inspection);
         ChatMessage changed = msg("tool", "Changed the frame pacing");
         changed.toolName = "apply_patch"; changed.toolCallId = "call-edit";
         appendLinked(outcome, changed);
-        require(goalCompletionError(outcome,
+        require(assessedGoalCompletion(outcome,
             `{"summary":"Changed the frame pacing and reran the check.",` ~
             `"evidence":["call-edit"]}`).length == 0,
             "an evidence-backed outcome completion was rejected");

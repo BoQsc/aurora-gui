@@ -79,15 +79,19 @@ void finishPlan(ref ChatSession s)
 
 void complete(ref ChatSession s)
 {
+    import task_delivery_support : deliveryAssessment;
+    import auroraopencode.taskstate : applyTaskControl;
     const call = s.messages[$-1].toolCallId;
     add(s, "assistant", "The parser and its checks are complete.");
-    const error = goalCompletionError(s, `{"summary":"Parser implemented and verified","evidence":["` ~ call ~ `"]}`);
+    auto assessment=deliveryAssessment(s,call);
+    const error = goalCompletionError(s, assessment.toString());
     check(!error.length, "verified goal completes: " ~ error);
     if (error.length) return;
     // Apply the accepted completion as the owner would; this fixture models
     // policy and trusted receipts, without a provider or a production process.
     s.goalStatus = s.taskStatus = "completed";
     add(s, "tool", "Goal completed", "goal_complete");
+    applyTaskControl(s,assessment.toString(),s.messages[$-1].toolCallId);
     add(s, "assistant", "The goal is complete.");
     const end = decideTurn(s, policy());
     check(end.action == TurnAction.settle && end.taskStatus == "completed" && !end.continues(),

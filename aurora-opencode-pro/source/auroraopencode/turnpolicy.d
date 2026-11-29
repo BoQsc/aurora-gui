@@ -131,9 +131,24 @@ TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
         return result;
     }
     const humanRequest = latestActualUserRequest(session);
+    import auroraopencode.taskstate : taskConstraintPending, taskCompletionNeeded, taskCompletionValid, taskExternalDependency, taskMeaningNeeded;
+    if (taskConstraintPending(session) && !workRestrictionRequest(humanRequest))
+    {
+        result.action = TurnAction.waitInput;
+        result.turnStatus = "completed"; result.taskStatus = "waiting_dependency";
+        result.status = session.contract.blocker;
+        return result;
+    }
+    const dependency = taskExternalDependency(session);
+    if (dependency.length && !workRestrictionRequest(humanRequest))
+    {
+        request(recoverAgent(session,"external_dependency").guidance ~ "Retry or inspect this recorded external dependency using its exact evidence. Preserve the user scope; " ~
+            "do not repeat a summary or add unrelated work.\n" ~ dependency, "Waiting for the recorded dependency…", 30000);
+        return result;
+    }
     const ownsGoal = goalActive(session) && policy.toolsEnabled &&
         !goalIsAnswerTurn(session) && !workRestrictionRequest(humanRequest);
-    if (goalNeedsHumanInput(session) && !ownsGoal)
+    if (goalNeedsHumanInput(session))
     {
         result.action = TurnAction.waitInput;
         result.turnStatus = "completed";
@@ -169,6 +184,15 @@ TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
         result.clearNextSpeaker = router;
     }
     result.clearDiagnostic = true;
+    if (policy.toolsEnabled && taskMeaningNeeded(session))
+    {
+        const recovery=recoverAgent(session,"scope_interpretation");
+        request(recovery.guidance ~ "Interpret the current request in its surrounding discussion. Its lexical hint is unresolved. " ~
+            "Use task action=scope with the current request_id and the actual purpose; reference the adopted discussion " ~
+            "when this continues project work. A request to apply an explained concept is not satisfied by explaining it again.",
+            "Resolving the request in context…",recovery.delayMs);
+        return result;
+    }
     if (unfinished)
     {
         const intent = requestIntent(humanRequest);
@@ -181,18 +205,15 @@ TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
             result.status = "Answer complete · goal remains paused.";
             return result;
         }
-        const recovery = recoverAgent(session, "unfinished_outcome", execution.attempts);
-        request(execution.guidance() ~ "\n" ~ recovery.guidance,
+        request(execution.guidance(),
             execution.attempts ? "Recovering the unresolved outcome…" : "Completing the requested outcome…",
-            recovery.delayMs);
-        result.operationRequired = true;
+            recoverAgent(session,"unfinished_outcome",execution.attempts).delayMs);
         result.advanceGoal = ownsGoal;
         if (execution.attempts == 1 && policy.diagnosticAvailable) result.diagnosticRequests = 1;
         return result;
     }
     if (ownsGoal)
     {
-        result.operationRequired = true;
         result.advanceGoal = true;
         if (goalNeedsHumanInput(session))
         {
@@ -205,6 +226,15 @@ TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
             request(recovery.guidance, "Recovering the goal…", recovery.delayMs);
         }
         else request(goalContinuationInstruction(session), "Continuing toward the goal…");
+        return result;
+    }
+    if (policy.toolsEnabled && taskCompletionNeeded(session) && !taskCompletionValid(session))
+    {
+        const recovery=recoverAgent(session,"delivery_assessment");
+        request(recovery.guidance ~ "Delivery has not been assessed against the user's scope. Use task action=complete with the " ~
+            "delivered outcomes, current evidence, integration/design review and remaining=[] only when nothing material is unfinished. " ~
+            "If a constraint prevents an outcome, record the actual dependency. A passed checker or completed plan does not establish delivery.",
+            "Assessing the requested outcome…",recovery.delayMs);
         return result;
     }
     if (!goalActive(session) && completionHandoffPending(session) &&
@@ -236,7 +266,7 @@ TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
         result.taskStatus = "completed";
     else if (session.verificationStatus == "required" || session.verificationStatus == "failed")
         result.taskStatus = "verifying";
-    else if (taskInvestigation(session) || requiredWorkRemaining(session) ||
+    else if (taskInvestigation(session) ||
         (policy.strictPlan && hasIncompleteTaskSteps(session))) result.taskStatus = "active";
     else result.taskStatus = "completed";
     if (goalActive(session) && !session.queuedFollowUps.length && goalIsAnswerTurn(session) &&

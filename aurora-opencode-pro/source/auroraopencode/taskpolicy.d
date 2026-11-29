@@ -22,6 +22,10 @@ string taskWorkspace(const ref ChatSession session, string projectWorkspace)
 
 private string observedTaskWorkspace(const ref ChatSession session, string projectWorkspace)
 {
+    // Native source evidence is stronger than a folder merely mentioned in a
+    // discussion. Rebinding an observed project goes through task scope.
+    if (session.contract.workspaceEvidence.length && session.contract.workspace.length)
+        return session.contract.workspace;
     // Widget reconstruction asks for the same scope many times. Cache the
     // durable branch tip before walking a long transcript, not after it.
     static string[string] byLeaf;
@@ -30,7 +34,7 @@ private string observedTaskWorkspace(const ref ChatSession session, string proje
     {
         import std.conv : to;
         leafKey = session.id ~ "\n" ~ projectWorkspace ~ "\n" ~ session.activeLeafId ~
-            "\n" ~ to!string(session.messages.length);
+            "\n" ~ session.contract.workspace ~ "\n" ~ session.contract.workspaceEvidence ~ "\n" ~ to!string(session.messages.length);
         if (auto cached = leafKey in byLeaf) return *cached;
     }
     void remember(string value)
@@ -50,7 +54,8 @@ private string observedTaskWorkspace(const ref ChatSession session, string proje
     import std.digest.sha : sha256Of;
     import std.digest : toHexString;
     static string[string] resolved;
-    const cacheKey = sha256Of(session.id ~ "\n" ~ projectWorkspace ~ "\n" ~ latest).toHexString().idup;
+    const cacheKey = sha256Of(session.id ~ "\n" ~ projectWorkspace ~ "\n" ~ session.contract.workspace ~
+        "\n" ~ session.contract.workspaceEvidence ~ "\n" ~ latest).toHexString().idup;
     if (auto cached = cacheKey in resolved) { remember(*cached); return *cached; }
     string selected = session.contract.workspace;
     foreach (index; path)

@@ -41,18 +41,22 @@ the pending message's explicit Send now action remains an interruption.
   confidence or to restate what is already known.
 - Complete the requested outcome and its relevant verification. Do not finish
   on unapplied edits, an unverified mutation, or a bookkeeping-only remainder.
-- A request such as "resolve these problems" retains the findings it refers
-  to through compaction and reload. Agent-written expectations, non-goals and
-  passing checks cannot silently narrow the user's requested outcomes. Keep
-  qualifications in the findings; do not invent extra requirements. A user
-  disputing completion corrects the existing task; a status question or an
-  explicit explanation-only/hold request does not authorize renewed edits.
-- A correction that disputes delivered behavior makes older passing receipts
-  historical until the corrected claim is checked. Plan updates, reads and
-  unchanged artifact hashes cannot restore that claim. Keep unaffected evidence
-  reusable; feedback about excessive checking must not itself cause retesting.
-  Product revision requests retain the adopted scope, and a delivered phase
-  must not be reported as whole-product completeness.
+- Agent control has three independent facts: actual user scope, current
+  verification, and delivery assessment. `taskstate.d` owns scope/dependency/
+  delivery transitions; `turnpolicy.d` owns continuation. A passing check or
+  plan update never establishes whole-task completion. Bind receipts to the
+  actual source checkout; never copy a project to satisfy receipt bookkeeping.
+- Interpret follow-ups using the conversation. Keyword intent is a hint, not
+  authorization or completion. Preserve original user message IDs and adopted
+  findings through discussion, compaction and reload. A disputed claim needs
+  fresh relevant evidence; an unchanged observation needs no repeated check.
+- Plans and work items are advisory by default. Keep real failed checks and
+  unfinished user outcomes binding. Use an evidenced dependency for a real
+  user constraint or unavailable external prerequisite after independent work;
+  do not replace it with unrelated tool activity or fabricate completion.
+- Keep recovery policy in the shared owner. Historical control messages stay
+  saved, but provider requests contain one fresh task state rather than stacked
+  checkpoint instructions. See [agent control](docs/agent-control-rewrite.md).
 - Ordinary direct test commands produce verification receipts. Use a tracked
   custom check once when needed; do not rerun passing commands through another
   framework solely to make their results count.

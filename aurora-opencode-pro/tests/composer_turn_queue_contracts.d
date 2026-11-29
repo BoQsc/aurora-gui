@@ -90,6 +90,13 @@ int main()
     root.appendOwnedToolResultForTesting("implementation", "edit", "Applied the implementation.", "{}", 1, 0, "+implemented");
     root.setTaskStateForTesting(objective, "completed", "passed");
     root.setGoalForTesting("Deliver the parser and its checks", "completed");
+    root.injectToolResultForTesting("verify","Checked",false,"{}",0,0,"",null,"verify:tests");
+    import auroraopencode.core : ChatSession;
+    import auroraopencode.conversationcodec : decodeSessionMetadata;
+    import task_delivery_support : deliveryAssessment;
+    ChatSession assessed; decodeSessionMetadata(parseJSON(root.sessionMetadataJsonForTesting(root.currentSessionForTesting())), assessed);
+    root.injectToolResultForTesting("task", "Delivered", false, deliveryAssessment(assessed,"implementation").toString());
+    assert(root.lastToolResultForTesting().indexOf("requires")<0,root.lastToolResultForTesting());
     root.addConversationForTesting(["assistant"], ["The implementation and checks are complete."]);
     assert(!root.completionWouldContinueForTesting(), "The completed task did not reach its terminal boundary");
     root.settleTaskAfterDoneForTesting();

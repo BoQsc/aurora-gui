@@ -87,7 +87,8 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     import auroraopencode.goalmode : goalContinuationActive;
     // Admission is shared by the desktop and actors. Persist the goal's work
     // role once its answered side request has crossed the durable boundary.
-    if (goalContinuationActive(session)) session.contract.currentIntent = "continuation";
+    if (goalContinuationActive(session))
+    { session.contract.currentIntent = "continuation"; session.contract.purpose = "implementation"; }
     import auroraopencode.executioncontrol : executionReadyToAnswer, executionState, pendingCheckPrompt;
     import auroraopencode.contextpolicy : latestActualUserRequest;
     const requestText = latestActualUserRequest(session);
@@ -137,19 +138,9 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
                     "parent_step. This adds one collapsible level without " ~
                     "replacing the main plan. Keep the parent step " ~
                     "in_progress until its outcome is complete.\n";
-            import auroraopencode.planprogress : initialPlanSuggestion;
-            if (!policy.diagnosticReview && !focus)
-                foreach (tool; policy.availableTools)
-                    if (tool.name == "update_plan") { system.content ~= "\n" ~ initialPlanSuggestion ~ "\n"; break; }
             system.content ~= policy.planPrompt;
             if (focus)
-                system.content ~= "\nRepeated unchanged inspection has not advanced the task. " ~
-                    "For this decision use a command/check or a small necessary edit. Run the next " ~
-                    "declared acceptance check" ~ (trackedChecks ? " through verify" : "") ~
-                    ", or implement its specific missing behavior. Repeated passing checks and " ~
-                    "Python/shell file viewers do not advance this outcome. " ~
-                    "All tools remain available. Inspect a missing range or changed dependency when necessary; " ~
-                    "reuse unchanged source already supplied. Do not ask for Continue or routine approval.\n";
+                system.content ~= "\nObservation state: unchanged source has already been inspected repeatedly. Reuse its retained contents; identify the actual missing fact before requesting another observation.\n";
         }
         system.content ~= policy.identityBlock ~ sessionInstructionsBlock(session);
         result.messages ~= system;
@@ -172,7 +163,7 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
         review.content = "Perform an independent read-only diagnosis. Identify the exact failing outcome, " ~
             "contradictory evidence, rejected hypotheses and a reduced reproducer or concrete next fix. " ~
             "Do not edit files or mark the task complete. Report your findings for the main model to apply. " ~
-            "Use at most four focused tool rounds. Source and screenshots are evidence; prior claims are not proof.";
+            "Source and screenshots are evidence; prior claims are not proof.";
         result.messages ~= review;
     }
     const desktop = desktopRoute(session);
@@ -191,20 +182,9 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
         }
     if (policy.orchestratorEnabled)
         result.tools = experimentalOrchestratorFilterTools(result.tools, policy.orchestratorRouter);
-    import auroraopencode.turnpolicy : operationRecoveryNeeded;
-    result.operationDispatch = result.tools.length && !policy.diagnosticReview &&
-        !finalAnswer && !policy.summaryOnly && operationRecoveryNeeded(session, policy.toolsEnabled);
-    if (result.operationDispatch)
-    {
-        ChatRequestMessage operation;
-        operation.role = "system";
-        operation.content = "Select and invoke the next grounded tool operation for the outstanding outcome. " ~
-            "Use the current failure, exact pending invocation and existing evidence. Preserve every verification " ~
-            "requirement and all original inputs. Reuse successful observations and side effects. " ~
-            "Complete the operation before returning another final answer; make routine choices without requesting approval. " ~
-            "Planning records the work and is optional when the next action is already clear.";
-        result.messages ~= operation;
-    }
+    // Native pending work controls settlement, not tool_choice. A semantic
+    // reassessment may need reasoning rather than an arbitrary mutation.
+    result.operationDispatch = false;
 
 
     // The answer contract is fixed for this user request. Keep it ahead of
@@ -258,6 +238,13 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
         ChatRequestMessage evidence; evidence.role = "system"; evidence.content = initialSourceMemory;
         result.messages ~= evidence;
     }
+    // Current task data lives once at the request tail. Reserve its bytes now
+    // so compaction keeps evidence, without replaying old control policies or
+    // rewriting the stable system prefix after every tool result.
+    const stateIndex = result.messages.length;
+    ChatRequestMessage currentState; currentState.role = "system";
+    currentState.content = durableTaskPrompt(session, policy.nestedPlans);
+    result.messages ~= currentState;
     auto fixedBytes = requestMessageBytes(result.messages) + requestToolDefinitionBytes(result.tools) + 64;
     result.summaryByteBudget = compactionSummaryCapacity(policy.contextLimit, fixedBytes);
     result.oldAnchor = checkpointOnActivePath(session) ? session.compactedThroughMessageId : "";
@@ -322,5 +309,6 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     result.contextCompacted = policy.compactionEnabled &&
         (checkpointOnActivePath(session) || result.fallbackCompacted);
     result.messages ~= history;
+    result.messages = result.messages[0 .. stateIndex] ~ result.messages[stateIndex+1 .. $] ~ currentState;
     return result;
 }

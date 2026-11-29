@@ -31,7 +31,7 @@ int main()
     auto window = new GuiWindow(options, opencodeTheme());
     auto root = new OpenCodeRoot(window);
     window.setRoot(root);
-    scope(exit) root.shutdownClient();
+    scope(exit) { root.shutdownClient(); window.close(); }
     const ready = MonoTime.currTime + 5.seconds;
     while (root.startupPendingForTesting() && MonoTime.currTime < ready)
     {
@@ -50,6 +50,14 @@ int main()
     root.completeTurnInSessionForTesting(sessionIndex);
     window.onNativeTick(0.02);
     assert(root.turnStatusForTesting() == "completed");
+    assert(root.taskStatusForTesting() == "completed" && root.sendButtonTextForTesting() != "Continue",
+        "An advisory stale plan required Continue after the answer finished");
+    import auroraopencode.planmode : setStrictPlanSetting;
+    setStrictPlanSetting(true);
+    root.setTaskStateForTesting("Implement the fixture plan", "active", "not_required");
+    root.applyPlanForTesting(`{"plan":[{"step":"First outcome","status":"in_progress"}]}`);
+    root.completeTurnInSessionForTesting(sessionIndex);
+    window.onNativeTick(0.02);
     assert(root.taskStatusForTesting() == "active");
 
     assert(root.sendButtonTextForTesting() == "Continue",
@@ -65,6 +73,6 @@ int main()
     const continuation = root.messageContentForTesting(before);
     assert(continuation.indexOf("Continuation request: resume the current task") >= 0,
         continuation);
-    writeln("PASS idle Send offers Continue and resumes unfinished plan work without typed text");
+    writeln("PASS default advisory plans need no Continue; explicit strict-plan work can be resumed");
     return 0;
 }

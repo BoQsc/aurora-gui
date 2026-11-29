@@ -102,11 +102,17 @@ size_t[] taskActionPath(const ref ChatSession session)
     {
         const ref message = session.messages[index];
         if (!taskInstruction(session, message)) continue;
-        const intent = requestIntent(message.content);
-        if (intent == RequestIntent.implementation || intent == RequestIntent.diagnosis ||
-            actionApprovalRequest(message.content) ||
-            (intent == RequestIntent.analysis && session.contract.intent == "analysis") ||
-            (verificationDisputedRequest(message.content) && !workRestrictionRequest(message.content))) begin = i + 1;
+        if (session.contract.scopeIds.length)
+        {
+            if (session.contract.scopeIds.canFind(message.id)) begin = i + 1;
+        }
+        else
+        {
+            // Legacy snapshots have no semantic scope record yet.
+            const intent = requestIntent(message.content);
+            if (intent == RequestIntent.implementation || intent == RequestIntent.diagnosis ||
+                actionApprovalRequest(message.content) || verificationDisputedRequest(message.content)) begin = i + 1;
+        }
     }
     return path[begin .. $];
 }
@@ -282,6 +288,31 @@ void acceptTaskRequest(ref ChatSession session, string text, string messageId, b
     // Accepting one as a task used the execution-recovery prose itself as the
     // next objective and started an unrelated verification loop.
     if (controlInstructionText(text)) return;
+    const priorProject = session.goalStatus == "active" || session.contract.intent == "implementation" ||
+        session.contract.purpose == "implementation";
+    scope(exit)
+    {
+        import auroraopencode.taskstate : explicitObservationRequest;
+        const hint = requestIntent(text);
+        session.contract.purpose = workRestrictionRequest(text) ? "reply" : explicitObservationRequest(text) ? "research" : hint == RequestIntent.changeRequest ? "unresolved" : session.contract.currentIntent == "analysis"
+            ? (explicitObservationRequest(text) ? "research" : priorProject ? "unresolved" : "reply")
+            : session.contract.currentIntent == "clarification" || session.contract.currentIntent == "conversation"
+            ? "reply" : "implementation";
+        // Interpretation is provisional. User scope is append-only within a
+        // task; a plan or a side answer cannot replace its original request.
+        if (session.contract.startMessageId.length && !session.contract.scopeIds.canFind(session.contract.startMessageId))
+            session.contract.scopeIds ~= session.contract.startMessageId;
+        if (!answerOnlyRequest(text) && !workRestrictionRequest(text))
+        {
+            session.contract.completion = "";
+            if (verificationDisputedRequest(text) || correctiveFollowUpRequest(text) ||
+                (session.contract.purpose == "implementation" &&
+                 (hint == RequestIntent.implementation || hint == RequestIntent.diagnosis || actionApprovalRequest(text))))
+                if (!session.contract.scopeIds.canFind(messageId)) session.contract.scopeIds ~= messageId;
+            if (hint == RequestIntent.indeterminate && session.contract.currentIntent == "continuation" &&
+                !session.contract.referenceIds.canFind(messageId)) session.contract.referenceIds ~= messageId;
+        }
+    }
     initializeLegacyTask(session);
     // A correction or failure report invalidates an earlier passing check for
     // the same work. A suffix fragment inherits that correction from the
@@ -294,7 +325,7 @@ void acceptTaskRequest(ref ChatSession session, string text, string messageId, b
     // A complaint about work already marked complete resumes it, and is also a
     // report that its passing check did not hold.
     bool resumedComplaint;
-    scope(exit) if ((disputed || resumedComplaint) &&
+    scope(exit) if (disputed &&
         !workRestrictionRequest(text) && session.objective.length)
     {
         session.verificationStatus = "required";
@@ -401,7 +432,8 @@ void acceptTaskRequest(ref ChatSession session, string text, string messageId, b
     const amendment = taskAmendmentRequest(text) && !pausedOwner;
     const fresh = session.objective.length == 0 ||
         (intent != RequestIntent.continuation && !approval && !suppliedFact && !steering &&
-         ((session.taskStatus == "completed" && session.goalStatus != "active" && !amendment) || explicitlyNewTask(text) ||
+         ((session.taskStatus == "completed" && session.goalStatus != "active" && !amendment &&
+           intent != RequestIntent.analysis) || explicitlyNewTask(text) ||
           (intent == RequestIntent.implementation && session.goalStatus != "active" && !amendment)));
     if (fresh)
     {
@@ -473,6 +505,13 @@ void remapTaskContract(ref ChatSession session, string[string] ids)
             foreach (ref evidence; step.evidence) if (auto mapped = evidence in ids) evidence = *mapped;
     foreach (ref item; session.contract.workItems)
         foreach (ref evidence; item.step.evidence) if (auto mapped = evidence in ids) evidence = *mapped;
+    session.contract.scopeIds = session.contract.scopeIds.dup;
+    session.contract.referenceIds = session.contract.referenceIds.dup;
+    foreach (ref id; session.contract.scopeIds) if (auto mapped = id in ids) id = *mapped;
+    foreach (ref id; session.contract.referenceIds) if (auto mapped = id in ids) id = *mapped;
+    if (auto mapped = session.contract.workspaceEvidence in ids) session.contract.workspaceEvidence = *mapped;
+    // A fork reuses successful evidence but re-assesses delivery in its own scope.
+    session.contract.completion = "";
     foreach (ref snapshot; session.taskArchive)
         try
         {

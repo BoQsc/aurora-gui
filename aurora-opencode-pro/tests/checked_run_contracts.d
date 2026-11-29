@@ -133,6 +133,7 @@ void main()
     assert(directReceipt.acceptedVerification, directReceipt.message.content);
     directSession.messages ~= directReceipt.message;
     advanceToolTaskState(directSession, directReceipt, directEvent, directArgs, "required", directSession.verificationScope);
-    assert(directSession.verificationStatus == "passed" && directSession.taskStatus == "completed");
+    assert(directSession.verificationStatus == "passed" && directSession.taskStatus == "active",
+        "A checker result must not complete the task");
     writeln("PASS actual single-process custom check, durable receipt, shared cleanup preservation, deleted-input rejection and failed-check invalidation");
 }

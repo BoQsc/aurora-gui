@@ -673,7 +673,7 @@ public final class ConversationActor
         diagnosticActive = diagnostic && !policy.summaryOnly;
         if (diagnosticActive)
         {
-            --diagnosticRemaining; policy.diagnosticReview = true; policy.compactionEnabled = true;
+            policy.diagnosticReview = true; policy.compactionEnabled = true;
             if (policy.contextLimit <= 0 || policy.contextLimit > 64_000) policy.contextLimit = 64_000;
         }
         else diagnosticRemaining = 0;
@@ -759,7 +759,7 @@ public final class ConversationActor
     private bool beginDiagnostic()
     {
         if (!config.diagnosticModel.length || diagnosticUsed || diagnosticActive) return false;
-        diagnosticRemaining = 4; diagnosticUsed = true; return true;
+        diagnosticRemaining = 1; diagnosticUsed = true; return true;
     }
     private void finishDiagnostic()
     {
@@ -1112,6 +1112,8 @@ public final class ConversationActor
     }
     private void refreshVerification()
     {
+        import auroraopencode.taskpolicy : taskWorkspace;
+        config.workspace = taskWorkspace(session, config.workspace);
         const current = verificationScope(config.workspace, workspaceRevision(config.workspace));
         if (session.verificationStatus == "passed" && session.verificationScope != current)
         { session.verificationStatus = "required"; session.taskStatus = "active"; }

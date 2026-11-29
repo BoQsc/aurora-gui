@@ -73,7 +73,7 @@ void dispute(ref ChatSession s, string text)
     const original = s.contract.id;
     user(s, text);
     assert(s.contract.id == original && s.contract.currentIntent == "continuation" &&
-        s.verificationStatus == "required", "Completion dispute lost its owner or verification obligation");
+        s.verificationStatus == "required", "Completion dispute lost its owner or verification obligation: " ~ text ~ " / " ~ s.contract.intent ~ "/" ~ s.contract.currentIntent ~ "/" ~ s.verificationStatus);
     const oldCall = s.messages[2].toolCallId;
     tool(s, "update_plan", "", plan);
     assert(s.verificationStatus == "required" && verificationCoverage(s) == "verify:",
@@ -102,8 +102,7 @@ int main(string[] args)
 
     foreach (text; [missing, "You omitted the original requirements.",
         "This program is incomplete.", "Your implementation has unfinished deliverables.",
-        "Many required features are still missing.", "There are missing keyboard workflows.",
-        "The program needs to retain imported conversations after restart."])
+        "Many required features are still missing.", "There are missing keyboard workflows."])
     {
         auto s = completed(); dispute(s, text);
         // Unchanged artifact bytes remain reusable, but the disputed behavioral
@@ -114,6 +113,8 @@ int main(string[] args)
             satisfiesEvidence(verificationCoverage(s), requiredEvidence(s)),
             "Fresh behavioral evidence could not resolve a correction without a fake edit");
         tool(s, "update_plan", "", `{"plan":[]}`);
+        import task_delivery_support : deliveryAssessment;
+        tool(s,"task","Assessment",deliveryAssessment(s,s.messages[$-2].toolCallId).toString());
         reply(s, "The reported behavior was checked and the recorded work is complete.");
         TurnPolicy tp; tp.toolsEnabled = true;
         assert(decideTurn(s, tp).action == TurnAction.settle,
@@ -156,7 +157,7 @@ int main(string[] args)
     user(legacy, missing);
     assert(legacy.contract.intent == "implementation" && legacy.verificationStatus == "required",
         "A restored misclassified implementation retained an observation exemption");
-    assert(durableTaskPrompt(legacy, true).canFind("reference product's actual capabilities"),
+    assert(durableTaskPrompt(legacy, true).canFind("User scope "),
         "Broad completion work has no grounded capability-completeness guidance");
 
     if (args.length == 3)

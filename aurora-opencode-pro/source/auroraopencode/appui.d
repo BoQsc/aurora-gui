@@ -27753,7 +27753,7 @@ private void pollButtonSuggestionRequest()
         {
             orchestratorModel = _settings.diagnosticModel;
             _execution.diagnosticUsed = true;
-            --_execution.diagnosticRequestsRemaining;
+            // Diagnostic review ends when it reports, not at a tool-round quota.
             updateStatus("Reviewing the stalled diagnosis with " ~ orchestratorModel ~ "…");
         }
         RequestPolicy policy;
@@ -32580,9 +32580,8 @@ private void pollButtonSuggestionRequest()
         return !sessionIsBusy(sessionIndex);
     }
 
-    /// A settled turn can still own unfinished plan work or a required check.
-    /// That conversation needs the same explicit Continue affordance as an
-    /// interrupted one, even though its last event was a normal done.
+    /// Only unfinished native work/checks or explicitly strict planning can
+    /// require resumption. An advisory plan cannot add Continue after delivery.
     private bool sessionUnfinishedWork(int sessionIndex) const
     {
         if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length)
@@ -32596,11 +32595,15 @@ private void pollButtonSuggestionRequest()
         return session.taskStatus == "active" ||
             session.verificationStatus == "required" ||
             session.verificationStatus == "failed" ||
-            hasIncompleteTaskSteps(session);
+            (experimentalStrictPlanEnabled() && hasIncompleteTaskSteps(session));
     }
 
     private bool sessionCanContinue(int sessionIndex)
     {
+        import auroraopencode.taskstate : taskConstraintPending;
+        import auroraopencode.taskcontinuation : taskAwaitingInput;
+        if (sessionIndex >= 0 && sessionIndex < _sessions.length &&
+            (taskConstraintPending(_sessions[sessionIndex]) || taskAwaitingInput(_sessions[sessionIndex]))) return false;
         return sessionTurnIncomplete(sessionIndex) ||
             sessionUnfinishedWork(sessionIndex);
     }

@@ -41,16 +41,16 @@ int main()
  s.messages[$-1].verificationCheck="verify:tests";s.messages[$-1].verificationScope=s.verificationScope;
  const failedIndex=s.messages.length-1;
  add(s,"assistant","The parser is fixed and all work is complete.");
- assert(operationRecoveryNeeded(s,true)&&!operationRecoveryNeeded(s,false));
+ assert(!operationRecoveryNeeded(s,true)&&!operationRecoveryNeeded(s,false));
  auto request=prepareAgentRequest(s,p);
- assert(request.operationDispatch&&request.tools==p.availableTools,"A rejected completion must retain every available operation");
+ assert(!request.operationDispatch&&request.tools==p.availableTools,"Reassessment must retain every available operation without forcing one");
  assert(s.verificationStatus=="required"&&s.messages[failedIndex].failed,"Recovery waived the outstanding check");
  bool failureRetained;
  foreach(m;request.messages)if(m.content.indexOf("parser still drops quoted fields")>=0)failureRetained=true;
  assert(failureRetained,"Operation selection lost the actual failed evidence");
  const wire=parseJSON(buildChatBody(request.messages,request.tools,"deepseek-v4.1-flash",false,
   "https://opencode.ai/zen/go/v1",false,"",0,false,null,request.operationDispatch));
- assert(wire["tool_choice"].str=="required"&&wire["reasoning_effort"].str=="none");
+ assert(!("tool_choice" in wire.object), "Recovery forced arbitrary tool selection");
  assert(wire["tools"].array.length==p.availableTools.length);
  const native=parseJSON(buildChatBody(request.messages,request.tools,"deepseek-v4-pro",false,
   "https://api.deepseek.com/v1",false,"",0,false,null,true));
@@ -64,7 +64,7 @@ int main()
   "https://opencode.ai/zen/go/v1",false,"high"));
  assert(!("tool_choice" in normalWire.object)&&normalWire["reasoning_effort"].str=="high");
  add(s,"assistant","Everything is complete.");s.verificationStatus="passed";
- assert(operationRecoveryNeeded(s,true),"A passing status erased an unresolved named checker");
+ assert(executionState(s).pendingChecks.length && !operationRecoveryNeeded(s,true),"A passing status erased an unresolved named checker");
  add(s,"tool","All named parser tests passed","run");
  s.messages[$-1].toolArgs=s.messages[failedIndex].toolArgs;
  s.messages[$-1].verificationCheck="verify:tests";s.messages[$-1].verificationScope=s.verificationScope;
@@ -89,6 +89,6 @@ int main()
  assert(requiredToolChoiceRejected("Thinking mode does not support this tool_choice"));
  assert(!requiredToolChoiceRejected("Invalid tool schema: required field missing"));
  assert(!requiredToolChoiceRejected("HTTP 503 temporary outage"));
- writeln("PASS operation recovery selects tools for real pending work; ordinary replies, reasoning, all tools and verification preserved");
+ writeln("PASS outcome recovery retains automatic tool selection, reasoning, all tools and named failed checks");
  return 0;
 }
