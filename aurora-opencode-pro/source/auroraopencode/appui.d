@@ -30,6 +30,7 @@ import auroraopencode.transferprogress : TransferProgress, decodeTransferProgres
     transferProgressText;
 import auroraopencode.searchprogress : SearchProgress, decodeSearchProgress, searchProgressText;
 import auroraopencode.readprogress : ReadProgress, decodeReadProgress, readProgressText;
+import auroraopencode.webfetchsummary : webFetchOutcomeLabel;
 
 import auroraopencode.attachmentstore : AttachmentStore;
 import auroraopencode.attachmentgc : collectAttachmentGarbageIfDue;
@@ -3214,6 +3215,9 @@ private final class MessageBubble : Widget
         // Put the outcome before a possibly long command/path so a collapsed
         // failure remains understandable without relying on its red rail.
         if (_toolDeferred) text ~= " · Deferred";
+        else if (_toolName == "webfetch")
+            text ~= " · " ~ webFetchOutcomeLabel(
+                toUTF8(_content[0 .. minInt(128, cast(int) _content.length)]), _failed);
         else if (_failed) text ~= " · Failed";
         const subtitle = humanToolSubtitle(_toolName, _toolArgs);
         if (subtitle.length > 0) text ~= "  " ~ subtitle;
@@ -5086,6 +5090,13 @@ private string humanToolSubtitle(string toolName, string toolArgs)
             return basenameOf(partialStringArg(toolArgs, "path"));
         case "open":
             return partialStringArg(toolArgs, "target");
+        case "webfetch":
+        {
+            auto url = partialStringArg(toolArgs, "url").strip;
+            if (url.startsWith("https://")) return url[8 .. $];
+            if (url.startsWith("http://")) return url[7 .. $];
+            return url;
+        }
         // experimental: websearch - delete with source/auroraopencode/websearch.d
         case "websearch":
             return partialStringArg(toolArgs, "query");

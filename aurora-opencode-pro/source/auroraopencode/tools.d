@@ -2813,6 +2813,10 @@ private string repositoryFilesFingerprint(string[] gitPrefix, string root, strin
 private ToolExecution runWebFetch(string args, string workspace,
     ToolCancellation cancellation = null, ToolOutputObserver observer = null)
 {
+    import auroraopencode.webfetchsummary : webFetchResultPrefix;
+    import std.string : splitLines;
+    import std.uuid : randomUUID;
+
     JSONValue value;
     try value = parseJSON(args);
     catch (Exception) value = JSONValue.init;
@@ -2845,6 +2849,13 @@ private ToolExecution runWebFetch(string args, string workspace,
     if (timeoutMs <= 0)
         timeoutMs = 30_000;
 
+    // Keep the complete HTTP body separate from process diagnostics. Applying
+    // runProcess's head/tail preview before HTML extraction can discard the
+    // page content or a closing script/style tag and manufacture an empty page.
+    const bodyPath = buildNormalizedPath(buildPath(tempDir(),
+        "aurora-webfetch-" ~ randomUUID().toString() ~ ".body"));
+    scope (exit) if (exists(bodyPath)) collectException(remove(bodyPath));
+    enum metadataMarker = "\nAURORA_WEBFETCH_HTTP\n";
     version (Windows)
         auto argv = ["curl.exe"];
     else
@@ -2853,44 +2864,90 @@ private ToolExecution runWebFetch(string args, string workspace,
     argv ~= "-L";
     argv ~= "--max-time";
     argv ~= to!string((timeoutMs + 999) / 1000);
+    argv ~= ["--output", bodyPath, "--write-out",
+        metadataMarker ~ "%{http_code}\n%{url_effective}\n%{content_type}\n", "--"];
     argv ~= url;
 
     if (observer !is null) observer("Fetching " ~ url ~ "\nStarting HTTP request; waiting for response bytes.");
-    auto result = runProcess(argv, workspace, timeoutMs + 10_000, "webfetch",
-        cancellation, observer);
-    string output = result[0];
-    bool failed = result[1];
-
-    // curl can exit non-zero (for example the schannel close_notify quirk on
-    // some Windows builds) while still delivering a complete body. When a real
-    // body was captured, drop the runner's exit-code note and treat the fetch
-    // as successful so the model does not discard good content.
-    if (failed)
+    ToolOutputObserver fetchObserver;
+    if (observer !is null) fetchObserver = (string detail)
     {
-        const note = lastIndexOf(output, "\nProcess exited with code ");
-        if (note > 0)
+        ulong bytes;
+        try if (exists(bodyPath)) bytes = getSize(bodyPath);
+        catch (Exception) {}
+        observer("Fetching " ~ url ~ "\nReceived " ~ to!string(bytes) ~
+            " response bytes; HTTP request active.");
+    };
+    int exitCode = int.min;
+    auto result = runProcess(argv, workspace, timeoutMs + 10_000, "webfetch",
+        cancellation, fetchObserver, &exitCode);
+    string diagnostic = result[0].replace("\r\n", "\n"), effectiveUrl, contentType;
+    int httpStatus;
+    const marker = lastIndexOf(diagnostic, metadataMarker);
+    if (marker >= 0)
+    {
+        const fields = diagnostic[marker + metadataMarker.length .. $].splitLines;
+        if (fields.length >= 3)
         {
-            const body = output[0 .. cast(size_t) note];
-            if (strip(body).length > 0)
-            {
-                output = body;
-                failed = false;
-            }
+            try httpStatus = to!int(fields[0].strip);
+            catch (Exception) {}
+            effectiveUrl = fields[1].strip;
+            contentType = fields[2].strip;
+        }
+        diagnostic = diagnostic[0 .. marker].strip;
+    }
+
+    string body;
+    ulong bodyBytes;
+    bool failed = result[1];
+    try
+    {
+        if (exists(bodyPath))
+        {
+            bodyBytes = getSize(bodyPath);
+            body = decodeBytesLenient(cast(const(ubyte)[]) read(bodyPath));
         }
     }
-
+    catch (Exception error)
+    {
+        diagnostic ~= "\nCould not read HTTP body: " ~ error.msg;
+        failed = true;
+    }
+    // Retain the known schannel close_notify workaround, but never promote
+    // timeouts, truncated transfers or curl's error text to successful content.
+    if (failed && exitCode == 56 && body.length && httpStatus >= 200 && httpStatus < 300 &&
+        canFind(toLower(diagnostic), "close_notify")) failed = false;
+    const transportFailed = failed;
+    failed = failed || httpStatus < 200 || httpStatus >= 400;
+    string output = body;
+    bool html;
     if (!failed && !raw)
     {
-        const loweredBody = toLower(output);
-        if (canFind(loweredBody, "<html") ||
-            canFind(loweredBody, "<!doctype html"))
-            output = htmlToText(output);
+        const loweredBody = toLower(body);
+        html = canFind(toLower(contentType), "html") || canFind(loweredBody, "<html") ||
+            canFind(loweredBody, "<!doctype html");
+        if (html) output = htmlToText(body);
     }
+    string outcome;
+    if (transportFailed || httpStatus < 200) outcome = "Request failed";
+    else if (httpStatus >= 400) outcome = "HTTP " ~ to!string(httpStatus);
+    else if (!body.length) { outcome = "Empty response"; failed = true; }
+    else if (!output.strip.length) { outcome = "No readable text"; failed = true; }
+    else outcome = raw ? "Response received" : "Text retrieved";
 
-    if (strip(output).length == 0)
-        output = "(empty response body)";
-
-    return ToolExecution("webfetch", truncateOutput(output), failed);
+    auto report = webFetchResultPrefix ~ outcome ~ "\nURL: " ~ url;
+    if (effectiveUrl.length && effectiveUrl != url) report ~= "\nFinal URL: " ~ effectiveUrl;
+    report ~= "\nHTTP: " ~ (httpStatus ? to!string(httpStatus) : "unavailable") ~
+        "\nContent type: " ~ (contentType.length ? contentType : "unspecified") ~
+        "\nBody: " ~ to!string(bodyBytes) ~ " bytes";
+    if (html) report ~= "\nReadable text: " ~ to!string(output.length) ~ " bytes";
+    if (diagnostic.length) report ~= "\nTransport detail: " ~ diagnostic;
+    if (!output.strip.length)
+        report ~= html ? "\n\nThe response contained HTML, but no readable text was extracted. " ~
+            "This result supplies no page-text evidence." :
+            "\n\nThe response contained no usable text. This result supplies no page-text evidence.";
+    else report ~= "\n\n" ~ output;
+    return ToolExecution("webfetch", truncateOutput(report), failed);
 }
 
 /// Reduce an HTML document to readable plain text: tags are dropped, a small
