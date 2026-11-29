@@ -70,11 +70,21 @@ public string durableTaskPrompt(const ref ChatSession session,
         sideRequestAnswered ? session.goal : currentRequest,
         nestedEnabled, 12_000, includeRecentEvidence));
     if (session.contract.intent == "implementation" || session.contract.intent == "diagnosis")
+    {
         prompt.put("Completion is measured against the user's requested outcomes and authoritative updates. " ~
             "An agent-written expectations document, plan, non-goals list or passing subset of checks does not waive " ~
             "material requested outcomes. Revise the approach freely, but narrow user scope only when the user changes it. " ~
             "Keep unmet outcomes recorded and distinguish what a check proves from whole-product completeness. " ~
             "Planning remains optional; the latest explanation-only or hold instruction still governs this reply.\n");
+        import std.regex : matchFirst;
+        const scopeText = (session.contract.requestedOutcome ~ "\n" ~ currentRequest).toLower;
+        if (matchFirst(scopeText, `\b(?:program|app|application|product|software|project)\b`) &&
+            matchFirst(scopeText, `\b(?:complete|completeness|missing|unfulfilled|unfinished)\b`))
+            prompt.put("For product-completeness work, ground acceptance in the requested workflows and any reference product's actual capabilities. " ~
+            "A feature inventory must expose material missing behavior, integration and persistence; completing the easiest subset " ~
+            "or calling the product Lite does not remove requested capabilities. Deliver phases as progress while keeping the remainder open. " ~
+            "Preserve qualifications, make routine implementation choices, and avoid unrelated feature expansion.\n");
+    }
     const evidence = requiredEvidence(session);
     if (evidence.length)
     {

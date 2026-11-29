@@ -47,6 +47,12 @@ the pending message's explicit Send now action remains an interruption.
   qualifications in the findings; do not invent extra requirements. A user
   disputing completion corrects the existing task; a status question or an
   explicit explanation-only/hold request does not authorize renewed edits.
+- A correction that disputes delivered behavior makes older passing receipts
+  historical until the corrected claim is checked. Plan updates, reads and
+  unchanged artifact hashes cannot restore that claim. Keep unaffected evidence
+  reusable; feedback about excessive checking must not itself cause retesting.
+  Product revision requests retain the adopted scope, and a delivered phase
+  must not be reported as whole-product completeness.
 - Ordinary direct test commands produce verification receipts. Use a tracked
   custom check once when needed; do not rerun passing commands through another
   framework solely to make their results count.

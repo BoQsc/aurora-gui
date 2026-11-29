@@ -10,6 +10,9 @@ import std.string : toLower, split, join, startsWith, strip;
 enum RequestIntent { conversation, clarification, diagnosis, analysis, implementation,
     continuation, changeRequest, indeterminate }
 
+private immutable string[] artifactRevisionVerbs = ["revise", "re-envision", "reenvision", "rework",
+    "overhaul", "modernize", "modernise"];
+
 /// Share directive parsing with capability routing. Quoted/source material and
 /// negated verbs must never grant desktop interaction.
 string instructionText(string text) { return requestInstructions(text); }
@@ -349,7 +352,7 @@ private bool calculationResultRequest(string text)
     foreach (i, word; words)
     {
         if (!requestedVerb(words, raw, i)) continue;
-        if (["fix", "repair", "implement", "edit", "change", "refactor", "optimize", "optimise",
+        if (artifactRevisionVerbs.canFind(word) || ["fix", "repair", "implement", "edit", "change", "refactor", "optimize", "optimise",
                 "create", "remove", "delete", "replace", "rename", "move", "save", "commit",
                 "ship", "publish", "deploy", "install", "launch", "start", "update", "build",
                 "improve", "make", "write", "rebuild", "redesign", "generate", "code", "rewrite",
@@ -520,6 +523,7 @@ private bool leadingImperative(string text, const(string)[] words)
         "without", "to", "at", "on", "in", "of", "by", "as", "than", "very",
         "really", "again", "too", "all", "both", "each", "every", "same", "other",
         "another", "next", "last", "first", "second", "third", "status", "recap",
+        "hypothetically", "suppose", "imagine", "assuming", "new", "different",
         "explain", "describe", "summarize", "summarise", "answer", "plan", "analyze",
         "analyse", "review", "inspect", "check", "compare", "evaluate", "diagnose",
         "investigate", "research", "audit", "find", "look", "examine"];
@@ -547,7 +551,8 @@ bool completionDisputeRequest(string text)
     {
         if (["expectations", "requirements", "scope", "completeness", "deliverable", "deliverables",
             "complete", "completed", "finished", "fulfilled", "implemented", "incomplete",
-            "unfinished", "unfulfilled", "unmet"].canFind(word)) outcome = true;
+            "unfinished", "unfulfilled", "unmet", "feature", "features", "functionality",
+            "capability", "capabilities", "workflow", "workflows"].canFind(word)) outcome = true;
         if (["you", "your", "we", "this", "that", "program", "app", "project", "implementation"].canFind(word)) owner = true;
     }
     if (value.startsWith("not all requirements") || value.startsWith("not all expectations")) owner = true;
@@ -657,6 +662,7 @@ RequestIntent requestIntent(string text)
         if (word == "do" && i + 1 < words.length &&
             ["it", "that", "this", "so"].canFind(words[i + 1]))
             return RequestIntent.implementation;
+        if (artifactRevisionVerbs.canFind(word)) return RequestIntent.implementation;
         if (["fix", "repair", "implement", "edit", "apply", "change", "refactor", "optimize", "optimise",
                 "create", "add", "remove", "delete", "replace", "rename", "move", "save", "commit",
                 "ship", "publish", "deploy", "install", "launch", "play", "run", "try",
@@ -723,7 +729,7 @@ RequestIntent requestIntent(string text)
         { target = target[0 .. sourceClause.pre.length]; break; }
         if (matchFirst(target,
             `(?:[\\/]|\b[\w.-]+\.[a-z][a-z0-9]*\b|` ~
-            `\b(?:file|directory|folder|repository|repo|project|package|module|app|application|code|parser|` ~
+            `\b(?:file|directory|folder|repository|repo|project|package|module|app|application|program|software|code|parser|` ~
             `database|printer|panel|widget|button|icon|categories|window|menu|layout|settings|elements|fps|` ~
             `work|outcomes?|deliverables?|requirements)\b|` ~
             `\b(?:it|this|that)\s*[.!?]*$)`)) return RequestIntent.changeRequest;
@@ -1044,9 +1050,9 @@ bool artifactChangeRequested(string text)
     const words = requestWords(text);
     const raw = text.toLower().split();
     foreach (i, word; words)
-        if (["fix", "repair", "implement", "edit", "apply", "change", "refactor", "optimize", "optimise",
+        if ((artifactRevisionVerbs.canFind(word) || ["fix", "repair", "implement", "edit", "apply", "change", "refactor", "optimize", "optimise",
                 "create", "add", "remove", "delete", "replace", "rename", "move", "save", "make", "write",
-                "redesign", "generate", "code", "rewrite", "integrate", "upgrade", "migrate", "configure"].canFind(word) &&
+                "redesign", "generate", "code", "rewrite", "integrate", "upgrade", "migrate", "configure"].canFind(word)) &&
             requestedVerb(words, raw, i)) return true;
     return false;
 }
@@ -1077,6 +1083,9 @@ private bool refinementRequest(string text)
             " change the ", " set the ", " move the ", " resize the ", " rename the ",
             " tweak ", " adjust ", " use the ", " use that "])
         if (value.startsWith(prefix)) return true;
+    import std.regex : matchFirst;
+    if (requestsVerb(text, artifactRevisionVerbs) && matchFirst(value,
+        `\b(?:it|this|that|the (?:program|app|application|project|software))\b`)) return true;
     return false;
 }
 
@@ -1115,4 +1124,16 @@ bool reportedFailureRequest(string text)
     import std.regex : matchFirst;
     const value = text.toLower();
     return cast(bool)matchFirst(value, `\b(?:not fixed|not working|does not work|doesn't work|does nothing|no longer|still broken|still not|incorrect|bugged|regress\w*|speed(?:ed)? up|incredibly fast|selects? (?:the )?wrong)\b`);
+}
+
+/// Corrective feedback also contradicts the old behavioral claim when it uses
+/// no conventional failure phrase. Share this boundary with receipt coverage.
+bool verificationDisputedRequest(string text)
+{
+    if (reportedFailureRequest(text) || completionDisputeRequest(text)) return true;
+    // Feedback about wasted checking changes the agent's approach, not the
+    // truth of an otherwise current receipt. Do not provoke more retesting.
+    const value = paddedLower(requestInstructions(text));
+    if (value.canFind(" testing things that are already known ") || value.canFind(" you keep testing ")) return false;
+    return correctiveFollowUpRequest(text) || (changeCue(text) && requestIntent(text) == RequestIntent.changeRequest);
 }

@@ -8,8 +8,9 @@ import std.file : exists, isDir;
 import std.path : buildPath, dirName, isAbsolute;
 import std.regex : matchAll;
 import std.string : strip, toLower, startsWith, split, join;
-import auroraopencode.taskflow : taskMessagePath, turnHasArtifactEdit;
-import auroraopencode.requestintent : answerOnlyRequest, requestIntent, RequestIntent, reportedFailureRequest, artifactChangeRequested;
+import auroraopencode.taskflow : taskMessagePath, taskInstruction, turnHasArtifactEdit;
+import auroraopencode.requestintent : answerOnlyRequest, requestIntent, RequestIntent, reportedFailureRequest,
+    verificationDisputedRequest, artifactChangeRequested;
 
 /// Only real user messages can retarget a task. Tool output, summaries and
 /// restart reasons cannot change the checkout that owns its effects/evidence.
@@ -233,8 +234,7 @@ string verificationCoverage(const ref ChatSession session, string extraCheck = "
     {
         if (!remaining.length) break;
         const ref message = session.messages[index];
-        if (message.role == "user" && !message.internal &&
-            reportedFailureRequest(message.content)) contradicted = true;
+        if (taskInstruction(session, message) && verificationDisputedRequest(message.content)) contradicted = true;
         // Everything older than a later failure report is already stale.
         if (contradicted) break;
         recipes.observe(message);

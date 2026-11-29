@@ -679,8 +679,10 @@ bool executionShouldContinue(const ref ChatSession session, bool toolsEnabled, c
     if (taskInvestigation(session) ||
         (session.contract.currentIntent == "analysis" && session.contract.intent == "analysis")) return false;
     const request = latestActualUserRequest(session);
+    const parsed = requestIntent(request);
     if (answerOnlyRequest(request) ||
-        (requestIntent(request) == RequestIntent.conversation && session.contract.currentIntent != "continuation" &&
+        ((parsed == RequestIntent.conversation || parsed == RequestIntent.indeterminate) &&
+         session.contract.currentIntent != "continuation" &&
          !actionApprovalRequest(request))) return false;
     return state.remaining.length > 0;
 }

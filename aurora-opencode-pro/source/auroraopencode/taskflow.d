@@ -43,7 +43,7 @@ TaskScopeReference referencedTaskScope(const ref ChatSession session)
         ? session.contract.requestedOutcome : session.objective;
     const reference = cast(bool) matchFirst(outcome.toLower, `\b(?:these|those|that|them|it)\b`);
     const intent = requestIntent(outcome);
-    if ((!reference && !actionApprovalRequest(outcome)) ||
+    if ((!reference && !actionApprovalRequest(outcome) && !taskAmendmentRequest(outcome)) ||
         (![RequestIntent.implementation, RequestIntent.continuation, RequestIntent.changeRequest].canFind(intent) &&
          !actionApprovalRequest(outcome))) return TaskScopeReference.init;
     const anchor = session.contract.startMessageId;
@@ -105,7 +105,8 @@ size_t[] taskActionPath(const ref ChatSession session)
         const intent = requestIntent(message.content);
         if (intent == RequestIntent.implementation || intent == RequestIntent.diagnosis ||
             actionApprovalRequest(message.content) ||
-            (intent == RequestIntent.analysis && session.contract.intent == "analysis")) begin = i + 1;
+            (intent == RequestIntent.analysis && session.contract.intent == "analysis") ||
+            (verificationDisputedRequest(message.content) && !workRestrictionRequest(message.content))) begin = i + 1;
     }
     return path[begin .. $];
 }
@@ -184,8 +185,29 @@ bool initializeLegacyTask(ref ChatSession session)
 {
     if (session.contract.id.length)
     {
+        // A formerly unknown artifact-revision verb must not preserve a
+        // read-only exemption on restored implementation work. The current
+        // explanation/research phase and saved history remain untouched.
+        bool promoted;
+        if (session.contract.intent == "analysis" &&
+            requestIntent(session.contract.requestedOutcome) == RequestIntent.implementation &&
+            artifactChangeRequested(session.contract.requestedOutcome))
+        {
+            foreach (index; activeMessagePath(session))
+            {
+                const ref message = session.messages[index];
+                if (message.id != session.contract.startMessageId || !taskInstruction(session, message) ||
+                    message.content.strip != session.contract.requestedOutcome.strip) continue;
+                session.contract.intent = "implementation";
+                if (session.contract.currentIntent == "analysis" &&
+                    latestTaskRequest(session) == session.contract.requestedOutcome)
+                    session.contract.currentIntent = "implementation";
+                promoted = true;
+                break;
+            }
+        }
         const reconciled = reconcileObservationVerification(session);
-        return restoreObservationIntent(session) || reconciled;
+        return restoreObservationIntent(session) || reconciled || promoted;
     }
     if (!session.objective.length || !session.messages.length) return false;
     const path = activeMessagePath(session);
@@ -267,10 +289,12 @@ void acceptTaskRequest(ref ChatSession session, string text, string messageId, b
     const corrective = correctiveFollowUpRequest(text) ||
         (continuationFragment(text) &&
          correctiveFollowUpRequest(previousUserRequest(session)));
+    const disputed = verificationDisputedRequest(text) ||
+        (continuationFragment(text) && verificationDisputedRequest(previousUserRequest(session)));
     // A complaint about work already marked complete resumes it, and is also a
     // report that its passing check did not hold.
     bool resumedComplaint;
-    scope(exit) if ((reportedFailureRequest(text) || corrective || resumedComplaint) &&
+    scope(exit) if ((disputed || resumedComplaint) &&
         !workRestrictionRequest(text) && session.objective.length)
     {
         session.verificationStatus = "required";
@@ -377,7 +401,7 @@ void acceptTaskRequest(ref ChatSession session, string text, string messageId, b
     const amendment = taskAmendmentRequest(text) && !pausedOwner;
     const fresh = session.objective.length == 0 ||
         (intent != RequestIntent.continuation && !approval && !suppliedFact && !steering &&
-         ((session.taskStatus == "completed" && session.goalStatus != "active") || explicitlyNewTask(text) ||
+         ((session.taskStatus == "completed" && session.goalStatus != "active" && !amendment) || explicitlyNewTask(text) ||
           (intent == RequestIntent.implementation && session.goalStatus != "active" && !amendment)));
     if (fresh)
     {
@@ -601,7 +625,7 @@ string[string] taskEvidenceIndex(const ref ChatSession session, bool currentChec
     foreach_reverse (index; taskMessagePath(session))
     {
         const ref message = session.messages[index];
-        if (message.role == "user" && !message.internal && reportedFailureRequest(message.content)) contradicted = true;
+        if (taskInstruction(session, message) && verificationDisputedRequest(message.content)) contradicted = true;
         if (currentChecks) recipes.observe(message);
         const recipe = currentChecks ? recipes.key(message) : "";
         if (!recipe.length && session.verificationScope.length && message.verificationScope == session.verificationScope &&
