@@ -33,6 +33,7 @@ int main()
     s.taskSteps = [TaskStep("Match the production panel 1:1 to the mockup with custom rows and fresh evidence", "in_progress", "exact", "edit")];
     s.goal = "Ensure 1 on 1 exactness to mockup"; s.goalStatus = "paused";
     s.contract.goal = s.goal;
+    s.contract.contextRevision = 1;
     s.turnStatus = "completed"; s.verificationStatus = "required";
     const old = activeTaskStateJson(s);
     request(s, "Fix fullscreen switching immediately, globally across the running world and map selector.");

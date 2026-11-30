@@ -2,13 +2,14 @@ module auroraopencode_pro_queued_followup_contracts;
 
 import aurora;
 import auroraopencode.appui : OpenCodeRoot;
-import auroraopencode.core : opencodeTheme, setOpencodeStateDirectoryForTesting;
+import auroraopencode.core : opencodeTheme, setOpencodeStateDirectoryForTesting, Settings, saveSettings;
 import core.thread : Thread;
 import core.time : msecs, seconds;
 import std.datetime : Clock;
 import std.file : exists, mkdirRecurse, rmdirRecurse, tempDir;
 import std.path : buildPath;
 import std.stdio : writeln;
+import std.string : indexOf;
 
 int main()
 {
@@ -17,6 +18,8 @@ int main()
     if (exists(stateDir)) rmdirRecurse(stateDir);
     mkdirRecurse(stateDir);
     setOpencodeStateDirectoryForTesting(stateDir);
+    Settings settings; settings.baseUrl="http://127.0.0.1:9"; settings.apiKey="fixture";
+    settings.quickTitle=false; saveSettings(settings);
 
     WindowOptions options;
     options.title = "Aurora OpenCode Pro queued follow-up contracts";
@@ -73,6 +76,18 @@ int main()
     root.appendOwnedToolResultForTesting("implementation", "edit", "Applied the implementation.", "{}", 1, 0, "+implemented");
     root.setTaskStateForTesting("Implement and verify the feature.", "completed",
         "passed");
+    root.startTurnClockForTesting();
+    // Completion needs an actual current scoped receipt and scope assessment;
+    // setting the cached status alone must not discharge unfinished work.
+    root.injectToolResultForTesting("verify","Checked",false,"{}",0,0,"",null,"verify:tests");
+    import auroraopencode.core : ChatSession;
+    import auroraopencode.conversationcodec : decodeSessionMetadata;
+    import task_delivery_support : deliveryAssessment;
+    import std.json : parseJSON;
+    ChatSession assessed;
+    decodeSessionMetadata(parseJSON(root.sessionMetadataJsonForTesting(root.currentSessionForTesting())),assessed);
+    root.injectToolResultForTesting("task","Delivered",false,deliveryAssessment(assessed,"implementation").toString());
+    assert(root.lastToolResultForTesting().indexOf("requires")<0,root.lastToolResultForTesting());
     root.addConversationForTesting(["assistant"], ["Implementation and checks are complete."]);
     assert(!root.completionWouldContinueForTesting(),
         "completed work still reported a scheduled continuation");

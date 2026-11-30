@@ -149,6 +149,7 @@ public final class ConversationActor
     private ThreadEngine engine;
     private bool running;
     private ulong nextRequest;
+    private string requestAssistantId;
     private JSONValue[] trace;
     private size_t traceBytes;
     private bool traceTruncated;
@@ -578,8 +579,13 @@ public final class ConversationActor
     private void ensureAssistant()
     {
         if (!session.messages.length || session.messages[$ - 1].role != "assistant" ||
-            session.messages[$ - 1].failed || session.messages[$ - 1].id != session.activeLeafId || session.messages[$ - 1].toolCalls.length)
-        { ChatMessage message; message.role = "assistant"; if (config.turn.orchestratorEnabled) message.authorId = session.activeAgentId; append(message); }
+            session.messages[$ - 1].failed || session.messages[$ - 1].id != session.activeLeafId ||
+            session.messages[$ - 1].id != requestAssistantId || session.messages[$ - 1].toolCalls.length)
+        {
+            ChatMessage message; message.role = "assistant";
+            if (config.turn.orchestratorEnabled) message.authorId = session.activeAgentId;
+            append(message); requestAssistantId = session.activeLeafId;
+        }
     }
     private void internalNote(string text)
     {
@@ -698,6 +704,7 @@ public final class ConversationActor
             logAgentLifecycle(session.id, id, "operation.dispatch", detail);
         }
         engine.client.setOpenCodeSession(sessionRoutingKey(session));
+        requestAssistantId = "";
         engine.acceptRequest(id); running = true; session.turnStatus = "running";
         metadata();
         if (!replaying)
@@ -1117,9 +1124,8 @@ public final class ConversationActor
         import auroraopencode.taskpolicy : taskWorkspace;
         config.workspace = taskWorkspace(session, config.workspace);
         const current = verificationScope(config.workspace, workspaceRevision(config.workspace));
-        if (session.verificationStatus == "passed" && session.verificationScope != current)
-        { session.verificationStatus = "required"; session.taskStatus = "active"; }
-        session.verificationScope = current;
+        import auroraopencode.verificationstate : reconcileTaskVerification;
+        reconcileTaskVerification(session,current);
     }
     private void toolsRequested(const ref OpenCodeEvent event)
     {
@@ -1267,9 +1273,8 @@ public final class ConversationActor
         const currentScope = verificationScope(workspace, current);
         const priorVerificationStatus = session.verificationStatus;
         const priorVerificationScope = session.verificationScope;
-        if (session.verificationStatus == "passed" && session.verificationScope != currentScope)
-        { session.verificationStatus = "required"; session.taskStatus = "active"; }
-        session.verificationScope = currentScope;
+        import auroraopencode.verificationstate : reconcileTaskVerification;
+        reconcileTaskVerification(session,currentScope);
         const verificationWorkspace = event.verificationWorkspace.length ? event.verificationWorkspace : workspace;
         auto policy = ToolResultPolicy(batchConfig.request.nestedPlans, workspace, verificationWorkspace,
             frameTime, workspaceRevision(verificationWorkspace));
@@ -1393,6 +1398,7 @@ public final class ConversationActor
     {
         ChatMessage summary; summary.role = "assistant"; summary.content = recordedCompletionHandoff(session);
         append(summary);
+        requestAssistantId = session.activeLeafId;
         OpenCodeEvent done; done.kind = OpenCodeEventKind.done; done.requestId = engine.activeRequestId;
         done.finishReason = "stop"; engine.observe(done); completed(done);
     }

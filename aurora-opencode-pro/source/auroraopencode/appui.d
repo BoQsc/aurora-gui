@@ -23646,6 +23646,9 @@ private void pollButtonSuggestionRequest()
             startChatRequest(sessionIndex, false);
             return;
         }
+        import auroraopencode.verificationstate : reconcileTaskVerification;
+        const verificationWorkspace=workspaceForSession(sessionIndex);
+        reconcileTaskVerification(*session,verificationScope(verificationWorkspace,toolWorkspaceRevision(verificationWorkspace)));
         const decision = decideTurn(*session, turnPolicy(sessionIndex, cancelled));
         if (decision.action == TurnAction.failed)
         {
@@ -24873,13 +24876,8 @@ private void pollButtonSuggestionRequest()
         const currentScope = verificationScope(receiptWorkspace, toolWorkspaceRevision(receiptWorkspace));
         const priorVerificationStatus = session.verificationStatus;
         const priorVerificationScope = session.verificationScope;
-        if (priorVerificationStatus == "passed" && priorVerificationScope != currentScope)
-        {
-            session.verificationStatus = "required";
-            session.taskStatus = "active";
-            publishThreadUpdated(*session);
-        }
-        session.verificationScope = currentScope;
+        import auroraopencode.verificationstate : reconcileTaskVerification;
+        if(reconcileTaskVerification(*session,currentScope))publishThreadUpdated(*session);
         const verificationWorkspace = event.verificationWorkspace.length
             ? event.verificationWorkspace : receiptWorkspace;
         const verificationRevision = event.verificationRevision;
@@ -35092,15 +35090,15 @@ private void pollButtonSuggestionRequest()
             observed = currentRevision;
             foreach (i, ref session; _sessions)
             {
-                if (session.verificationStatus != "passed" ||
+                if ((session.verificationStatus != "passed" && session.verificationStatus != "required" &&
+                    session.verificationStatus != "failed") ||
                     buildNormalizedPath(workspaceForSession(cast(int) i)).toLower() != workspace)
                     continue;
                 if (auto runtime = session.id in _conversationRuntimes)
                     if ((*runtime).verificationRecorded &&
                         (*runtime).verifiedWorkspaceRevision >= currentRevision) continue;
-                session.verificationStatus = "required";
-                session.taskStatus = "active";
-                publishThreadUpdated(session);
+                import auroraopencode.verificationstate : reconcileTaskVerification;
+                if(reconcileTaskVerification(session,verificationScope(workspace,currentRevision)))publishThreadUpdated(session);
             }
         }
     }

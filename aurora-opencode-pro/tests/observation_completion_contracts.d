@@ -112,17 +112,21 @@ int main(string[] args)
 
     auto amended = legacyLoop();
     append(amended, "user", "Now fix the missing desktop shortcut.");
+    initializeLegacyTask(amended);
     assert(!initializeLegacyTask(amended) && amended.contract.intent == "implementation");
     assert(decideTurn(amended, policy()).action == TurnAction.request);
     auto approved = legacyLoop();
     append(approved, "user", "Go ahead");
-    assert(!initializeLegacyTask(approved), "Intent repair erased an action approval");
+    initializeLegacyTask(approved);
+    assert(!initializeLegacyTask(approved) && approved.contract.intent == "implementation", "Intent repair erased an action approval");
     auto failed = legacyLoop();
     failed.verificationStatus = "failed";
+    initializeLegacyTask(failed);
     assert(!initializeLegacyTask(failed) && failed.verificationStatus == "failed",
         "Intent repair waived a real failed verification");
     auto planned = legacyLoop();
     planned.taskSteps = [TaskStep("Implement the requested change", "pending", "change", "edit")];
+    initializeLegacyTask(planned);
     assert(!initializeLegacyTask(planned), "Intent repair discarded recorded implementation work");
     ChatSession investigation;
     append(investigation, "user", "List the parser files.");

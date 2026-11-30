@@ -1,6 +1,7 @@
 module operation_dispatch_actor;
 import auroraopencode.core;
 import auroraopencode.conversationactor;
+import auroraopencode.taskstate : taskCompletionValid;
 import auroraopencode.tools : nativeOnlyToolDefinitions,runFilesystemHelperMode;
 import auroraopencode.logging : setLogDirectory,flushLogs;
 import actorview : ActorTestView;
@@ -37,6 +38,8 @@ int main(string[] args)
  }
  assert(completed,"The actor did not finish automatically");
  assert(readText(buildPath(workspace,"report.md"))=="Done","The actor's actual file did not match the request");
+ assert(view.model.verificationStatus=="passed" && taskCompletionValid(view.model),
+  "The actor stopped without current verification and accepted delivery");
  foreach(message;view.model.messages)
   assert(message.content.indexOf("UNDELIVERED_REPEAT")<0,"A rejected operation reply became another visible summary");
  assert(view.model.thinking,"Operation dispatch changed the saved reasoning mode");

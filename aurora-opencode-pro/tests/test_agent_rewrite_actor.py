@@ -11,6 +11,40 @@ import threading
 package = Path(__file__).resolve().parents[1]
 requests = []
 counts = {}
+recovery_fault = False
+
+def recovery_response(request, tool):
+    """No attempt-indexed repair: an unchanged controller gets paraphrases forever."""
+    global recovery_fault
+    text = '\n'.join(m.get('content', '') for m in request['messages'] if isinstance(m.get('content'), str))
+    paths = re.findall(r'Source workspace: ([^;\r\n]+); observed', text)
+    assert paths, 'Authoritative source was absent from recovery request'
+    source = Path(paths[-1]) / 'controller.py'
+    value = source.read_text()
+    choosing = 'Select the next grounded operation for the unresolved outcome' in text
+    failed = any(m.get('role') == 'tool' and m.get('tool_call_id') == 'recovery-edit-failure' for m in request['messages'])
+    if value == 'VALUE = 41\n':
+        if choosing and 'Checks: passed' in text and not recovery_fault:
+            recovery_fault = True
+            tool('edit', {'filePath': 'controller.py', 'oldString': 'VALUE = 999', 'newString': 'VALUE = 42'}, 'recovery-edit-failure')
+        elif failed:
+            tool('edit', {'filePath': 'controller.py', 'oldString': 'VALUE = 41', 'newString': 'VALUE = 42'}, 'recovery-edit')
+        else:
+            return 'The first implementation is live and verified. The persistent goal remains open; the next feature still remains.'
+    elif 'Delivery assessed: yes' not in text:
+        assert 'Checks: required' in text, 'The actual edit retained the old passing proof'
+        ids = list(dict.fromkeys(re.findall(r'User scope ([^:\s]+):', text)))
+        steps = [{'kind': 'tests', 'command': {'program': sys.executable,
+                  'args': ['-B', '-c', "import runpy; assert runpy.run_path('controller.py')['VALUE'] == 42"]}}]
+        delivery = {'summary': 'The actual source provides VALUE=42.',
+                    'coverage': [{'request_id': i, 'outcome': 'VALUE=42 is implemented.', 'evidence': ['$check']} for i in ids],
+                    'review': {'assessment': 'The original module interface is preserved.', 'evidence': ['$check'], 'findings': []}, 'remaining': []}
+        tool('verify', {'inputs': ['controller.py'], 'steps': steps, 'delivery': delivery}, 'recovery-verify')
+    elif any(t['function']['name'] == 'goal_complete' for t in request.get('tools', [])):
+        tool('goal_complete', {'summary': 'VALUE=42 is implemented and checked on its source.', 'evidence': ['recovery-verify']}, 'recovery-goal')
+    else:
+        return 'controller.py now provides VALUE=42; the original goal and its current behavioral check are complete.'
+    return None
 
 class Provider(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -42,7 +76,11 @@ class Provider(http.server.BaseHTTPRequestHandler):
         attempt = number
         if planned and number >= 6:
             number -= 3
-        if planned and attempt == 3:
+        if mode == 'rewrite-recovery':
+            reply = recovery_response(request, tool)
+            if reply is not None:
+                delta = {'content': reply}
+        elif planned and attempt == 3:
             definitions = {t['function']['name']: t['function'] for t in request['tools']}
             assert 'parent_id' in definitions['update_plan']['parameters']['properties']
             tool('update_plan', {'plan': [
@@ -97,7 +135,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
 
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider)
 threading.Thread(target=server.serve_forever, daemon=True).start()
-env = dict(os.environ, AURORA_CONTRACT_PROVIDER_BASE=f'http://127.0.0.1:{server.server_port}/v1')
+env = dict(os.environ, AURORA_CONTRACT_PROVIDER_BASE=f'http://127.0.0.1:{server.server_port}/v1', AURORA_CONTRACT_PYTHON=sys.executable)
 try:
     completed = subprocess.run([sys.executable, 'tests/run_architecture_checks.py', 'agent_rewrite_actor_contracts'],
                                cwd=package, env=env, timeout=900)
@@ -106,12 +144,13 @@ try:
         (folder/'requests.json').write_text(json.dumps(requests,indent=2))
         print('FAILED at',len(requests),'provider attempts; requests saved to',folder,flush=True)
     assert completed.returncode == 0, 'Native actor fixture failed'
-    assert counts == {'rewrite-task': 8, 'rewrite-goal': 9, 'rewrite-restored': 8, 'rewrite-planned': 12}, f'Unexpected work/recovery loop: {counts}'
-    assert all(r.get('tool_choice') != 'required' and not isinstance(r.get('tool_choice'), dict) for r in requests), 'Unfinished work forced tool selection'
-    folder = package / 'build/agent-control-rewrite'; folder.mkdir(exist_ok=True)
+    assert counts == {'rewrite-task': 8, 'rewrite-goal': 9, 'rewrite-restored': 8, 'rewrite-planned': 12, 'rewrite-recovery': 6}, f'Unexpected work/recovery loop: {counts}'
+    assert any(r.get('tool_choice') == 'required' for r in requests if r['model'] == 'rewrite-recovery'), 'The controller never selected an operation for actual unfinished work'
+    folder = package / 'build/recovery-root-cause'; folder.mkdir(exist_ok=True)
     (folder/'offline-actor-requests.json').write_text(json.dumps(requests,indent=2))
-    planning = package / 'build/two-level-planning'; planning.mkdir(exist_ok=True)
-    (planning/'offline-actor-requests.json').write_text(json.dumps(requests,indent=2))
-    print('PASS offline provider: task=8 attempts, goal=9, restored=8, two-level plan=12; provider/tool failures recover on actual source; no required tool choice, Continue or user input')
+    (folder/'offline-actor-result.json').write_text(json.dumps({'passed': True, 'requests': counts,
+        'liveProviderRequests': 0, 'stateDrivenRecovery': True, 'nativeEditFailures': 1,
+        'retainedSummaryUnchanged': True, 'toolLimits': False}, indent=2))
+    print('PASS offline provider: task=8, goal=9, restored=8, two-level plan=12; state-driven recovery=6 with current-proof reuse, provider 503, native edit failure, actual repair/check/goal completion; no replayed summaries, Continue or user input')
 finally:
     server.shutdown()

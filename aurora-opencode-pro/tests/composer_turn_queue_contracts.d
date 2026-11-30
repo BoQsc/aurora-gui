@@ -103,7 +103,9 @@ int main()
     assert(root.lastSubmittedUserMessageForTesting() == "Say NEXT_ONE." && root.queuedFollowUpCountForTesting() == 3 &&
         root.turnBusyForTesting(), "The first queued turn did not start automatically after the complete turn ended");
     root.setInputForTesting(""); root.clickSendButtonForTesting();
-    assert(!root.turnBusyForTesting() && root.queuedFollowUpCountForTesting() == 3, "Explicit Stop failed or discarded later messages");
+    assert(!root.turnBusyForTesting() && root.queuedFollowUpCountForTesting() == 3,
+        "Explicit Stop failed or discarded later messages: busy=" ~ (root.turnBusyForTesting()?"yes":"no") ~
+        " queue=" ~ root.queuedPromptBubbleTextForTesting(0) ~ " status=" ~ root.sendButtonTextForTesting());
     root.persistForTesting();
     bool persisted;
     foreach (saved; parseJSON(readText(buildPath(state, "threads.index.json")))["sessions"].array)

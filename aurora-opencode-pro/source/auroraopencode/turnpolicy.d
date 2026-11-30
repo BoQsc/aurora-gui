@@ -14,6 +14,7 @@ import auroraopencode.requestintent : RequestIntent, actionApprovalRequest, requ
 import auroraopencode.planmode : planModeProposalPending;
 import auroraopencode.outputrecovery : goalAuditStalled, goalAuditRecoveryCount;
 import auroraopencode.agentloop : recoverAgent;
+import auroraopencode.verificationstate : reconcileTaskVerification;
 import std.string : strip;
 
 enum TurnAction { settle, failed, interrupted, applySteering, request, waitInput, waitChildren, reportChild }
@@ -59,6 +60,7 @@ bool hasIncompleteTaskSteps(const ref ChatSession session)
 bool settleDeliveredTurn(ref ChatSession session, bool toolsEnabled)
 {
     if (goalActive(session) || session.queuedGuidance.length || session.queuedFollowUps.length) return false;
+    reconcileTaskVerification(session);
     TurnPolicy policy; policy.toolsEnabled = toolsEnabled;
     foreach_reverse (index; activeMessagePath(session))
     {
@@ -95,6 +97,15 @@ bool operationRecoveryNeeded(const ref ChatSession session, bool toolsEnabled)
 }
 
 TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
+{
+    // Only scalar projection fields change; transcript/contract containers are
+    // shared read-only. Owners also reconcile their durable model at admission.
+    auto current=cast(ChatSession)session;
+    reconcileTaskVerification(current);
+    return decideCurrentTurn(current,policy);
+}
+
+private TurnDecision decideCurrentTurn(const ref ChatSession session, const TurnPolicy policy)
 {
     TurnDecision result;
     result.turnStatus = session.turnStatus;
@@ -191,6 +202,7 @@ TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
             "Use task action=scope with the current request_id and the actual purpose; reference the adopted discussion " ~
             "when this continues project work. A request to apply an explained concept is not satisfied by explaining it again.",
             "Resolving the request in context…",recovery.delayMs);
+        result.operationRequired=true;
         return result;
     }
     if (unfinished)
@@ -208,6 +220,7 @@ TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
         request(execution.guidance(),
             execution.attempts ? "Recovering the unresolved outcome…" : "Completing the requested outcome…",
             recoverAgent(session,"unfinished_outcome",execution.attempts).delayMs);
+        result.operationRequired=true;
         result.advanceGoal = ownsGoal;
         if (execution.attempts == 1 && policy.diagnosticAvailable) result.diagnosticRequests = 1;
         return result;
@@ -215,6 +228,7 @@ TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
     if (ownsGoal)
     {
         result.advanceGoal = true;
+        result.operationRequired=true;
         if (goalNeedsHumanInput(session))
         {
             result.clearBlocker = true;
@@ -230,19 +244,12 @@ TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
     }
     if (policy.toolsEnabled && taskCompletionNeeded(session) && !taskCompletionValid(session))
     {
-        import auroraopencode.outputrecovery:answerReplayed;
-        if(answerReplayed(session))
-        {
-            const replay=recoverAgent(session,"replayed_prose");
-            request(replay.guidance~"The same delivery summary supplied no new outcome evidence. Resolve the recorded rejection or remaining behavior; reuse native evidence already listed in current state.",
-                "Reassessing unchanged delivery…",replay.delayMs);
-            return result;
-        }
         const recovery=recoverAgent(session,"delivery_assessment");
         request(recovery.guidance ~ "Delivery has not been assessed against the user's scope. Use task action=complete with the " ~
             "delivered outcomes, current evidence, integration/design review and remaining=[] only when nothing material is unfinished. " ~
             "If a constraint prevents an outcome, record the actual dependency. A passed checker or completed plan does not establish delivery.",
             "Assessing the requested outcome…",recovery.delayMs);
+        result.operationRequired=true;
         return result;
     }
     if (!goalActive(session) && completionHandoffPending(session) &&

@@ -37,15 +37,31 @@ bool supersededControlState(const ref ChatMessage message)
     return controlStateKind(message) != ControlStateKind.none;
 }
 
-/// Recovery is live until an actual tool result or a new human request owns
-/// the next decision. Checkpoints and summary boundaries cannot supersede it.
+/// A saved recovery is live only while its recorded obligation still exists.
+/// Reconciliation can retire a stale verification flag without another tool
+/// run; replaying that flag's old instruction would recreate the same loop.
 size_t pendingRecoveryIndex(const ref ChatSession session)
 {
     foreach_reverse (index; activeMessagePath(session))
     {
         const ref message = session.messages[index];
         if (message.role == "tool" || (message.role == "user" && !message.internal)) break;
-        if (controlStateKind(message) == ControlStateKind.recovery) return index;
+        if (controlStateKind(message) == ControlStateKind.recovery)
+        {
+            if(message.content.startsWith("Execution recovery:"))
+                try
+                {
+                    import std.json : parseJSON;
+                    import std.string : indexOf;
+                    import auroraopencode.executioncontrol : executionState;
+                    const body=message.content["Execution recovery:".length..$];
+                    const end=body.indexOf('\n');
+                    const record=parseJSON(end<0?body:body[0..end]);
+                    if(record["fingerprint"].str!=executionState(session).fingerprint)return size_t.max;
+                }
+                catch(Exception){} // Older unstructured recovery remains readable.
+            return index;
+        }
     }
     return size_t.max;
 }

@@ -25,14 +25,14 @@ or supplying one with the completion call.
 
 | Former failure | Current behavior |
 | --- | --- |
-| Recovery demanded another operation regardless of relevance | Pending outcomes cause reassessment with actual failure evidence and adaptive backoff. Tool selection stays automatic; there is no tool or round cap. |
+| Recovery allowed unfinished work to become repeated summaries | A terminal reply with a real open obligation enters operation selection against current scope and evidence. Initial requests and tool-result reasoning retain normal choice; all tools remain available and there is no tool or round cap. |
 | Keyword classification owned follow-up behavior | Lexical intent is provisional. Semantic scope records the current user request, purpose and adopted discussion without erasing the parent project. Explicit reply/hold boundaries remain binding. |
 | Passing checks and completed plans meant task completion | Checks establish only their measured behavior. Delivery requires scope coverage, real evidence, an integration review and no unfinished outcomes. |
 | Model-written expectations replaced user requirements | Coverage references original user message IDs. Explicitly adopted discussion follows its saved ownership lineage. Agent plans cannot remove user scope. |
 | Receipts encouraged checking a shadow copy | Source observations and native mutations bind the actual checkout. A receipt from a different checkout cannot verify the bound source. Non-Git files bind their directory. |
 | UI additions accumulated without integration review | Delivery review covers command ownership, reuse and redundancy. Relevant UI changes require observed image evidence as well as applicable behavioral checks. A reported review finding leaves delivery open. |
 | Every real constraint was rejected as something to retry forever | Evidenced constraints retain an open outcome after feasible independent work. External dependencies receive scheduled cancellable retries; the matching successful operation clears them. Essential user facts are not invented. |
-| Multiple policy/checkpoint layers competed | One concise base policy and one fresh task state reach the provider. Historical control instructions stay saved but are not replayed. Default periodic plan nudges and forced-operation dispatch are removed. |
+| Multiple policy/checkpoint layers competed | One concise base policy and one fresh task state reach the provider. Historical recovery instructions expire when their obligation fingerprint changes. Default periodic plan nudges stay removed. |
 
 ## Invariants
 
@@ -49,6 +49,22 @@ or supplying one with the completion call.
 - Cancellation, user constraints, saved history and branch navigation retain
   their ownership. Ordinary failures do not require Continue.
 
+`verificationstate.d` projects verification status from native receipts before
+request preparation and settlement, shared by the desktop and actor. A restart
+or unrelated workspace generation cannot discard proof whose explicit input
+hashes still match. Changed inputs, contradictory observations and actual named
+failed checks remain binding. Passing narrow checks does not establish whole
+task delivery.
+
+When a terminal answer leaves such work open, `requestpolicy.d` selects the next
+operation through the existing provider transport. Unsupported required-tool
+choice uses its compatibility fallback; tool-free output in this phase is a
+logged recoverable error rather than another published progress summary. The
+phase does not change the saved reasoning preference. Ordinary replies,
+tool-result reasoning, diagnostics and explicit user boundaries remain separate.
+Each actor request owns its assistant message, so resuming or retrying cannot
+append tool calls or errors to an earlier completed answer.
+
 ## Deterministic verification
 
 `tests/agent_rewrite_contracts.d` tests the reducer, workspace binding,
@@ -64,14 +80,26 @@ the production asynchronous actor and real native file/check operations. Both
 ordinary and persistent-goal paths encounter HTTP 503, printed DSML instead of
 an executed tool, a failing Python assertion and a false final claim. They
 repair the actual source, pass its behavior check, assess delivery inline and
-finish automatically. The fixture checks exact request counts and automatic
-tool selection, with stale provisional plan rows deliberately left pending.
+finish automatically. A state-driven recovery case retains valid proof and a
+previous completed answer. Its provider returns paraphrases indefinitely unless
+the actual request selects an operation and recognizes the current proof; it
+then injects a real failed native edit before repair, a new check and goal
+completion. This does not prescribe a successful action on a fixed retry count.
+The fixture checks exact request counts, ordinary response boundaries and
+unchanged historical messages, with advisory plan rows deliberately left pending.
 Fixture deadlines and expected request counts detect regressions; they impose
 no production tool limits.
 
 Related scope, composer queue, simple request, recovery, grounding, native
 assertion, receipt revision and history fixtures cover the retained guards.
-Logs and source/binary receipts belong under ignored `build/agent-control-rewrite`.
+`continuation_recovery_contracts.d` covers proof reconciliation, external input
+changes, named failures, stale recovery retirement and ordinary replies. The
+explicit local `replay_continuation_failure.d` fixture loads the original saved
+chat and replays twelve replies from both recorded loop episodes against the
+real retained source hashes. It preserves the transcript, user scope and goal
+pause and never marks partial delivery complete. It is not in the portable
+default suite because it requires that private local chat and checkout.
+Fresh logs and source/binary receipts belong under ignored `build/recovery-root-cause`.
 
 These checks prove native transitions and deterministic recovery, not universal
 model competence. A model can still misjudge semantics, scope coverage or

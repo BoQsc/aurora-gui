@@ -86,6 +86,8 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     PreparedRequest result;
     import auroraopencode.taskflow : initializeLegacyTask;
     initializeLegacyTask(session);
+    import auroraopencode.verificationstate : reconcileTaskVerification;
+    reconcileTaskVerification(session);
     import auroraopencode.goalmode : goalContinuationActive;
     // Admission is shared by the desktop and actors. Persist the goal's work
     // role once its answered side request has crossed the durable boundary.
@@ -176,9 +178,24 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
         }
     if (policy.orchestratorEnabled)
         result.tools = experimentalOrchestratorFilterTools(result.tools, policy.orchestratorRouter);
-    // Native pending work controls settlement, not tool_choice. A semantic
-    // reassessment may need reasoning rather than an arbitrary mutation.
-    result.operationDispatch = false;
+    // A terminal answer cannot advance an unresolved action. Normal requests,
+    // tool-result reasoning, side replies and diagnostics retain normal choice.
+    // Recovery selects an operation against the native obligation, preserving
+    // every available capability and all original verification requirements.
+    import auroraopencode.turnpolicy : operationRecoveryNeeded;
+    result.operationDispatch=policy.toolsEnabled && result.tools.length>0 &&
+        !finalAnswer && !policy.summaryOnly && !policy.diagnosticReview &&
+        operationRecoveryNeeded(session,true);
+    if(result.operationDispatch)
+    {
+        ChatRequestMessage action;
+        action.role="system";
+        action.content="Select the next grounded operation for the unresolved outcome in Current task. "~
+            "Use its actual pending check, failure, missing evidence or remaining user outcome. "~
+            "Existing current receipts need no rerun. Assess delivery with task when the scope is satisfied; "~
+            "otherwise perform the next relevant work. A progress/final summary does not change that state.";
+        result.messages~=action;
+    }
 
 
     // The answer contract is fixed for this user request. Keep it ahead of

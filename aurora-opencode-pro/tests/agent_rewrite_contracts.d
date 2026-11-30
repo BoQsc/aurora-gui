@@ -112,7 +112,7 @@ int main(string[] args)
     assert(s.taskStatus != "completed" && !taskCompletionValid(s), "Checklist rows became delivery authority");
     add(s, "assistant", "All interaction and depth completeness is implemented. Some required behaviors remain missing.");
     auto decision = decideTurn(s, turn());
-    assert(decision.continues() && !decision.operationRequired, "A false completion settled or forced an arbitrary tool");
+    assert(decision.continues() && decision.operationRequired, "A false completion settled or returned to summary generation");
     auto rejected = completion(s, checked); rejected["remaining"] = JSONValue(["Per-message copy and reasoning display are missing"]);
     assert(result(s,"task",rejected.toString()).message.failed, "Partial delivery was accepted as complete");
     rejected = completion(s, checked); rejected["review"]["findings"] = JSONValue(["Permanent settings panels are duplicated"]);
@@ -192,7 +192,7 @@ int main(string[] args)
     follow.messages[$-1].taskStateJson = activeTaskStateJson(follow);
     add(follow,"user","Let's do interaction completeness and depth completeness","adoption");
     assert(follow.contract.id == original && taskScopeIds(follow).canFind("project"), "An ambiguous follow-up archived the project");
-    assert(taskMeaningNeeded(follow) && decideTurn(follow,turn()).continues() && !decideTurn(follow,turn()).operationRequired,
+    assert(taskMeaningNeeded(follow) && decideTurn(follow,turn()).continues() && decideTurn(follow,turn()).operationRequired,
         "A fallback keyword label settled an un-interpreted project follow-up");
     const scoped = `{"action":"scope","request_id":"adoption","intent":"implementation","references":["discussion"]}`;
     assert(!result(follow,"task",scoped).message.failed && follow.contract.currentIntent == "implementation");
@@ -258,7 +258,7 @@ int main(string[] args)
     assert(projection.messages==saved && !planProgressGuidance(projection).length,"Removing policy replay changed history or retained plan nagging");
     RequestPolicy rp;rp.toolsEnabled=true;rp.availableTools=[taskToolDefinition()];rp.baseSystemPrompt="Stable policy";
     const prepared=prepareAgentRequest(s,rp);
-    assert(!prepared.operationDispatch && prepared.tools.length==1,"Recovery forced or hid task capabilities");
+    assert(!prepared.operationDispatch && prepared.tools.length==1,"Normal tool-result reasoning forced an operation or hid task capabilities");
     foreach(i;0..16) assert(!recoverAgent(projection,"unfinished_outcome",i).guidance.canFind("Take one concrete action"));
     ChatSession restored;const encoded=sessionToJson(follow);decodeSessionMetadata(encoded,restored);decodeMessages(encoded["messages"],restored);
     assert(restored.contract.scopeIds==follow.contract.scopeIds&&restored.contract.referenceIds==follow.contract.referenceIds);
@@ -276,13 +276,13 @@ int main(string[] args)
         for(auto i=finalIndex+1;i>0;){const ref m=actual.messages[--i];if(m.taskStateJson.length){restoreActiveTaskState(actual,m.taskStateJson);break;}}
         actual.messages=actual.messages[0..finalIndex+1];actual.activeLeafId=actual.messages[$-1].id;
         const bad=decideTurn(actual,turn());
-        assert(bad.continues()&&!bad.operationRequired,"The exact false-completeness reply was still accepted");
+        assert(bad.continues()&&bad.operationRequired,"The exact false-completeness reply was still accepted");
         assert(initializeLegacyTask(actual),"Saved contracts did not reconcile through production restoration");
         assert(taskScopeIds(actual).canFind("m639315500305837075-800"),"Exact replay lost the original resolve-all-problems request");
         auto partial=completion(actual,"m639315638332332502-225");
         partial["remaining"]=JSONValue(["Per-message Copy", "Jump to latest", "Reasoning display"]);
         assert(taskControlError(actual,partial.toString()).length,"Exact omitted workflows became completion");
-        writeln("PASS EXACT_REPLAY final=m639315638396492939-229 user_scope=",taskScopeIds(actual).join(",")," false_completion=rejected arbitrary_tool_required=false");
+        writeln("PASS EXACT_REPLAY final=m639315638396492939-229 user_scope=",taskScopeIds(actual).join(",")," false_completion=rejected remaining_action_required=true");
         ChatSession latest;decodeMessages(record["messages"],latest);
         latest.activeLeafId=latest.messages[$-1].id;
         foreach_reverse(m;latest.messages)if(m.taskStateJson.length){restoreActiveTaskState(latest,m.taskStateJson);break;}
