@@ -63,6 +63,10 @@ the pending message's explicit Send now action remains an interruption.
 - Ordinary direct test commands produce verification receipts. Use a tracked
   custom check once when needed; do not rerun passing commands through another
   framework solely to make their results count.
+- Generated diagnostics must respect the shared symbol-cache budget and disk
+  reserve. Reuse immutable symbols across test profiles; do not copy PDBs per
+  scenario. Persistent storage warnings are independent of chat status. See
+  [storage budgets](docs/storage-budgets.md).
 
 **A rebuild is a deploy, not a save.** `rebuild` persists the conversation,
 **closes the running app**, runs `dub build`, and relaunches it with whatever the
