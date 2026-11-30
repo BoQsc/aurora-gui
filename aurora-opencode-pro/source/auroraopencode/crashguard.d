@@ -327,12 +327,8 @@ private void archiveSymbols()
             key ~ ".pdb");
         if (!exists(archive))
         {
-            import auroraopencode.symbolarchive : archiveSharedSymbols;
-            import std.process : environment;
-            const local=environment.get("LOCALAPPDATA",opencodeStateDirectory());
-            if(archiveSharedSymbols(pdb,archive,buildPath(local,"AuroraOpenCode","symbol-cache")))
-                logInfo("archived shared crash symbols for this build: " ~ archive);
-            else logInfo("Storage budget: optional crash-symbol archive deferred; 5 GiB reserve and 256 MiB shared-cache limit apply. Current executable symbols remain available.");
+            copy(pdb, archive);
+            logInfo("archived crash symbols for this build: " ~ archive);
         }
         pruneSymbols(buildPath(opencodeStateDirectory(), "logs", "symbols"),
             archive);

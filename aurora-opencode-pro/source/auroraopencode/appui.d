@@ -14434,8 +14434,6 @@ public final class OpenCodeRoot : VBox
     private Button _rejectPlanButton;
     private KeyStatusBadge _keyBadge;
     private Label _status;
-    private Label _storageWarning;
-    private double _storageHealthElapsed=30;
     private TextField _filterField;
     private SearchChatsField _filterBox;
     private int[] _sessionIndices;
@@ -18722,10 +18720,6 @@ private string _suggestExcludeId;
         body.add(projectsColumn);
         body.add(_sessionsSplit);
 
-        _storageWarning=add(new Label(""));
-        _storageWarning.setId("oc-storage-warning");
-        _storageWarning.layoutHints().preferredHeight=24;
-        _storageWarning.setScale(1);_storageWarning.setVisible(false);
         _status = add(new Label("Ready"));
         _status.setId("oc-status");
         _status.layoutHints().preferredHeight = 24;
@@ -35708,14 +35702,6 @@ private void pollButtonSuggestionRequest()
     protected override void onTick(double deltaSeconds)
     {
         if (pollExitCheckpoint()) return;
-        _storageHealthElapsed+=deltaSeconds;
-        if(_storageHealthElapsed>=30)
-        {
-            _storageHealthElapsed=0;
-            import auroraopencode.storagehealth : inspectStorage;
-            const storage=inspectStorage(opencodeStateDirectory(),buildPath(opencodeStateDirectory(),"runtime-events.jsonl"));
-            showStorageHealth(storage.message,storage.critical);
-        }
         // Emergency freeze detection: stamp the frame, publish what the UI is
         // doing, service any stall the watchdog reported while the UI was stuck,
         // and (when enabled) let the overseer look for a runaway conversation.
@@ -36148,19 +36134,6 @@ private void pollButtonSuggestionRequest()
     public bool exitCheckpointCommittedForTesting() const { return _exitCheckpointCommitted; }
     public bool hasLiveBubbleForTesting() const { return _streamBubble !is null; }
     public bool storageBlockedForTesting() const { return _durabilityBlocked; }
-    private void showStorageHealth(string message,bool critical)
-    {
-        if(_storageWarning is null)return;
-        _storageWarning.setText(message);_storageWarning.setColor(critical?Color(235,100,100):Color(225,180,95));
-        _storageWarning.setVisible(message.length>0);
-    }
-    public void storageHealthForTesting(ulong freeBytes,ulong journalBytes)
-    {
-        import auroraopencode.storagehealth : assessStorage;
-        const health=assessStorage(freeBytes,journalBytes);showStorageHealth(health.message,health.critical);
-    }
-    public string storageWarningForTesting() const
-    {return _storageWarning is null || !_storageWarning.visible()?"":to!string(_storageWarning.text());}
     public size_t materializedTranscriptRowsForTesting()
     {
         size_t count;
