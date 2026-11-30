@@ -5,6 +5,7 @@ import auroraopencode.appui : OpenCodeRoot;
 import auroraopencode.core;
 import auroraopencode.logging : setLogDirectory, flushLogs;
 import core.thread : Thread;
+import core.sync.semaphore : Semaphore;
 import core.time : MonoTime, msecs, seconds;
 import std.file : getcwd, mkdirRecurse, readText;
 import std.json : parseJSON;
@@ -99,13 +100,24 @@ int main()
     assert(root.lastToolResultForTesting().indexOf("requires")<0,root.lastToolResultForTesting());
     root.addConversationForTesting(["assistant"], ["The implementation and checks are complete."]);
     assert(!root.completionWouldContinueForTesting(), "The completed task did not reach its terminal boundary");
+    // Replay the previously intermittent ordering: the promoted queued turn
+    // has entered its durable callback but has not started the transport.
+    auto entered=new Semaphore(), release=new Semaphore();
+    bool released;
+    scope(exit) if(!released) release.notify();
+    root.beforeProviderStartForTesting(delegate(){entered.notify();release.wait();});
     root.settleTaskAfterDoneForTesting();
+    assert(entered.wait(5.seconds),"The queued turn did not reach provider admission");
     assert(root.lastSubmittedUserMessageForTesting() == "Say NEXT_ONE." && root.queuedFollowUpCountForTesting() == 3 &&
         root.turnBusyForTesting(), "The first queued turn did not start automatically after the complete turn ended");
     root.setInputForTesting(""); root.clickSendButtonForTesting();
     assert(!root.turnBusyForTesting() && root.queuedFollowUpCountForTesting() == 3,
         "Explicit Stop failed or discarded later messages: busy=" ~ (root.turnBusyForTesting()?"yes":"no") ~
         " queue=" ~ root.queuedPromptBubbleTextForTesting(0) ~ " status=" ~ root.sendButtonTextForTesting());
+    release.notify(); released=true; root.flushJournalForTesting();
+    assert(!root.turnBusyForTesting() && root.queuedFollowUpCountForTesting()==3,
+        "The stopped queued turn restarted after admission: " ~ root.sessionBusyDetailsForTesting(session));
+    root.beforeProviderStartForTesting(null);
     root.persistForTesting();
     bool persisted;
     foreach (saved; parseJSON(readText(buildPath(state, "threads.index.json")))["sessions"].array)

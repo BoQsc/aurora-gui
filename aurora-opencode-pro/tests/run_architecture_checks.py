@@ -37,6 +37,7 @@ provider_harnesses = {
     'auto_retry_duration_contracts': 'auto_retry_fixture.py',
     'actor_recovery_contracts': 'test_actor_recovery.py',
     'operation_dispatch_transport': 'test_operation_dispatch.py',
+    'stop_admission_contracts': 'test_stop_admission.py',
 }
 parser = argparse.ArgumentParser()
 parser.add_argument('--release', action='store_true', help='Measure optimized fixtures using release compiler flags')
@@ -52,7 +53,7 @@ parser.add_argument('fixtures', nargs='*', default=['liveness_contracts', 'execu
 parser.set_defaults(fixtures=parser.get_default('fixtures') + [
     'two_level_plan_contracts', 'two_level_plan_ui_contracts',
     'active_observation_contracts', 'source_observation_contracts',
-    'failed_check_observation_contracts', 'continuation_recovery_contracts',
+    'failed_check_observation_contracts', 'continuation_recovery_contracts', 'stop_admission_contracts',
     'failed_check_guidance_contracts',
     'numerical_grounding_contracts', 'numerical_claims_contracts', 'read_only_diagnosis_contracts', 'observation_completion_contracts', 'simple_request_completion_contracts', 'goal_followup_contracts',
     'working_set_overflow_contracts', 'source_snapshot_contracts', 'filesystem_retry_contracts', 'acceptance_retry_contracts', 'native_assertion_contracts', 'desktop_route_contracts', 'research_completion_contracts', 'operation_dispatch_contracts', 'operation_dispatch_transport', 'webfetch_contracts', 'live_file_context_contracts', 'patch_payload_ui_contracts', 'composer_turn_queue_contracts', 'intent_scope_contracts', 'completion_integrity_contracts', 'agent_rewrite_contracts', 'agent_rewrite_actor_contracts'])

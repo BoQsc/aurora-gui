@@ -14562,6 +14562,7 @@ private string _suggestExcludeId;
     // Recycled by OpenCodeClient.drain. Keeping it on the root makes event
     // delivery allocation-free after the queue reaches its normal capacity.
     private ulong _nextRequestId;
+    private void delegate() _beforeProviderStartForTesting;
     // Tool results often arrive together after a parallel read lane. Defer the
     // expensive full transcript reconstruction until the drained batch ends.
     // A live turn requests a transcript rebuild from many events (each tool
@@ -25132,7 +25133,11 @@ private void pollButtonSuggestionRequest()
         return false;
     }
 
-    /// Retire the currently loaded client when its worker is still streaming.
+    /// Permanently fence the stopped turn's client, including idle admission.
+    /// Durable admission may already have started its callback without yet
+    /// entering startChatMessages. cancel() alone can be reset by that start;
+    /// closeSession() and startChatMessages share the transport mutex, so either
+    /// the old request is cancelled or its late start is rejected as closed.
     /// A synchronous WinINet read is not reliably unblocked by closing its
     /// handle from another thread, so `busy()` can stay true for seconds after
     /// a cancel. Waiting on that read is what left the composer stuck in
@@ -25140,9 +25145,9 @@ private void pollButtonSuggestionRequest()
     /// and installing a fresh client releases the composer at once; the
     /// retired daemon worker keeps unwinding on its own and its event queue is
     /// never drained again, so late output cannot reach the UI.
-    private void retireBusyClient()
+    private void retireTurnClient()
     {
-        if (_client is null || !_client.busy()) return;
+        if (_client is null) return;
         auto retired = _client;
         retired.closeSession();
         _client = new OpenCodeClient(_settings.baseUrl,
@@ -25185,7 +25190,7 @@ private void pollButtonSuggestionRequest()
         _client.cancel();
         // Do not gate the composer on the cancelled worker. Complete the
         // stop now so Send is usable again on this very click.
-        retireBusyClient();
+        retireTurnClient();
         _stopPending = false;
         _stopRequestedAt = MonoTime.currTime;
 
@@ -27886,8 +27891,10 @@ private void pollButtonSuggestionRequest()
         const requestThinking = requestMode != "off" && !operationDispatch;
         const requestEffort = requestThinking ? requestMode : "";
         const requestBudget = llamaCpp && requestThinking ? reasoningControl.budgetTokens : 0;
+        auto beforeStart = _beforeProviderStartForTesting;
         const queued = _execution.dispatchAfterCommit(cast(RepositoryRuntime) _runtime,
             requestId, delegate() {
+                if (beforeStart !is null) beforeStart();
                 const started = receiver.startChatMessages(messages, tools, orchestratorModel,
                     requestThinking, requestId, requestEffort,
                     requestBudget, llamaCpp, preparationStartedTicks, operationDispatch);
@@ -35556,7 +35563,7 @@ private void pollButtonSuggestionRequest()
             // not own the composer forever. Detach its daemon worker and give
             // subsequent turns a fresh client; the retired client's queue is
             // no longer drained, so it cannot leak late output into the UI.
-            retireBusyClient();
+            retireTurnClient();
             _stopPending = false;
             updateStatus("Stopped.");
             updateSendButton();
@@ -36177,6 +36184,8 @@ private void pollButtonSuggestionRequest()
     public void flushJournalForTesting() { _repository.flush(); }
     public bool queueRepositoryWorkForTesting(void delegate() work)
     { return _repository.submit(work); }
+    public void beforeProviderStartForTesting(void delegate() work)
+    { _beforeProviderStartForTesting = work; }
     public void reloadStartupAsyncForTesting()
     {
         _startupLoadPending = true;

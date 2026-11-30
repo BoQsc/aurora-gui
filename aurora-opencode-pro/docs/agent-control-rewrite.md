@@ -65,6 +65,13 @@ tool-result reasoning, diagnostics and explicit user boundaries remain separate.
 Each actor request owns its assistant message, so resuming or retrying cannot
 append tool calls or errors to an earlier completed answer.
 
+Desktop Stop also permanently retires the turn's transport when it appears
+idle. Durable admission can enter its callback before `startChatMessages`
+acquires the client mutex. Cancelling only a busy client allowed that late start
+to reset cancellation and make an interrupted turn busy again. Closing the old
+client fences both orderings under that mutex; subsequent work gets a fresh
+client. This does not change scope, verification, retries or tool availability.
+
 ## Deterministic verification
 
 `tests/agent_rewrite_contracts.d` tests the reducer, workspace binding,
@@ -100,6 +107,14 @@ real retained source hashes. It preserves the transcript, user scope and goal
 pause and never marks partial delivery complete. It is not in the portable
 default suite because it requires that private local chat and checkout.
 Fresh logs and source/binary receipts belong under ignored `build/recovery-root-cause`.
+
+`composer_turn_queue_contracts.d` now holds the promoted queued request at that
+exact admission boundary before clicking Stop. `test_stop_admission.py` runs a
+loopback-only desktop fixture covering Stop before durable acknowledgement,
+after admission but before transport start, and during streaming. It checks
+immediate composer release, no late restart or old output, preserved queued
+work and three subsequent replies completing normally. Receipts belong under
+ignored `build/stop-admission`.
 
 These checks prove native transitions and deterministic recovery, not universal
 model competence. A model can still misjudge semantics, scope coverage or
