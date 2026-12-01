@@ -19,6 +19,13 @@ import std.string : strip;
 
 enum TurnAction { settle, failed, interrupted, applySteering, request, waitInput, waitChildren, reportChild }
 
+/// A recorded external dependency is retried automatically while a real retry
+/// can change the evidence. A model that only restates its summary cannot clear
+/// it, so an unbounded retry loop spends one full provider request per
+/// repetition (one chat reached attempt 106). Bound the automatic retries and
+/// then keep the blocker visible for an actual user or tool action.
+enum externalDependencyRecoveryLimit = 3;
+
 struct TurnPolicy
 {
     bool cancelled, toolsEnabled, orchestratorEnabled, pendingChildren, diagnosticAvailable;
@@ -153,7 +160,19 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
     const dependency = taskExternalDependency(session);
     if (dependency.length && !workRestrictionRequest(humanRequest))
     {
-        request(recoverAgent(session,"external_dependency").guidance ~ "Retry or inspect this recorded external dependency using its exact evidence. Preserve the user scope; " ~
+        const recovery = recoverAgent(session,"external_dependency");
+        if (recovery.attempt > externalDependencyRecoveryLimit)
+        {
+            // Repeated prose-only recovery cannot clear the dependency. Stop
+            // re-opening turns and keep the recorded blocker visible instead of
+            // paying for another identical provider round.
+            result.action = TurnAction.waitInput;
+            result.turnStatus = "completed";
+            result.taskStatus = "waiting_dependency";
+            result.status = "Recorded dependency still unresolved · retry or resolve it, then continue.";
+            return result;
+        }
+        request(recovery.guidance ~ "Retry or inspect this recorded external dependency using its exact evidence. Preserve the user scope; " ~
             "do not repeat a summary or add unrelated work.\n" ~ dependency, "Waiting for the recorded dependency…", 30000);
         return result;
     }
