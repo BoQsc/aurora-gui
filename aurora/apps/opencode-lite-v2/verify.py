@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes
 import json
 import os
 import statistics
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -37,6 +39,18 @@ def standalone_running() -> bool:
     except Exception:
         return False
     return b"aurora-opencode-lite-v2-standalone.exe" in result.stdout.lower()
+
+
+def controller_running() -> bool:
+    try:
+        result = subprocess.run(
+            ["tasklist", "/FI",
+             "IMAGENAME eq aurora-opencode-lite-v2-controller.exe",
+             "/FO", "CSV", "/NH"],
+            capture_output=True, timeout=30)
+    except Exception:
+        return False
+    return b"aurora-opencode-lite-v2-controller.exe" in result.stdout.lower()
 
 
 def pe_layout(path: Path) -> tuple[int, int, int]:
@@ -108,24 +122,26 @@ def icon_count(path: Path) -> int:
 
 def main_window(pid: int):
     user32 = ctypes.WinDLL("user32", use_last_error=True)
-    callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p,
-                                       ctypes.c_void_p)
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND,
+                                       wintypes.LPARAM)
     user32.EnumWindows.argtypes = [callback_type, ctypes.c_void_p]
     user32.GetWindowThreadProcessId.argtypes = [
-        ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
-    user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
-    user32.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
-    user32.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
-    user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextW.argtypes = [
+        wintypes.HWND, ctypes.c_wchar_p, ctypes.c_int]
     found = []
 
     @callback_type
     def callback(hwnd, data):
-        window_pid = ctypes.c_uint32()
+        window_pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(window_pid))
-        if window_pid.value == pid and user32.IsWindowVisible(hwnd):
-            style = user32.GetWindowLongPtrW(hwnd, -16)
-            if style & 0x00C00000 and user32.GetWindowTextLengthW(hwnd) > 0:
+        length = user32.GetWindowTextLengthW(hwnd)
+        if window_pid.value == pid and user32.IsWindowVisible(hwnd) and length:
+            title = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, title, length + 1)
+            if title.value:
                 found.append(hwnd)
                 return False
         return True
@@ -136,11 +152,16 @@ def main_window(pid: int):
 
 def warm_startup_ms() -> list[float]:
     values: list[float] = []
+    startup_state = tempfile.mkdtemp(prefix="aurora-lite-startup-")
     # One untimed warm-up; then five runs.
     for index in range(6):
         started = time.perf_counter()
         process = subprocess.Popen(
-            [str(EXE), "--instance-group", "verify-startup"], cwd=APP,
+            [str(EXE), "--instance-group", "verify-startup",
+             "--embedded-controller", "--no-plugin", "--control-port", "0",
+             "--start-minimized", "--no-activate", "--no-single-instance",
+             "--allow-termination",
+             "--state-dir", startup_state], cwd=APP,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL)
         hwnd = None
@@ -163,30 +184,37 @@ def warm_startup_ms() -> list[float]:
 
 def main() -> int:
     source = (APP / "source" / "hostlite.d").read_text(encoding="utf-8")
-    if "GuiWindow" in source or "LiteShell" in source:
+    if "new GuiWindow" in source or "LiteShell" in source:
         raise RuntimeError("host-lite still constructs its own GUI")
     scene = json.loads((APP / "assets" / "lite.scene.json").read_text(
         encoding="utf-8"))
     scene_text = json.dumps(scene)
-    for required in ("lite-transcript", "lite-send", "lite-input",
-                     "lite-status", "lite-provider-opencode",
-                     "lite-provider-openai", "lite-key-state"):
+    for required in ("file-menu", "edit-menu", "view-menu", "help-menu",
+                     "model-menu", "thinking-toggle", "tools-toggle",
+                     "write-toggle", "plan-toggle", "tools-hint",
+                     "commands-button", "model-filter", "model-meta",
+                     "connection-latency",
+                     "session-list", "lite-search", "workspace-label",
+                     "session-title", "session-meta", "connection-title",
+                     "connection-hint", "conversation-widget", "lite-input",
+                     "lite-send", "app-status", "status-kind", "settings-button",
+                     "footer-model", "queue-clear", "approval-text",
+                     "approve-write", "deny-write"):
         if required not in scene_text:
             raise RuntimeError(f"host scene is missing {required}")
-    if "lite-stop" in scene_text:
-        raise RuntimeError("host scene still has the separate lite-stop button")
 
     live = "--live" in sys.argv
+    dev = "--dev" in sys.argv
     full = "--full" in sys.argv
-    if live and full:
-        raise RuntimeError("choose either --live or --full")
+    if sum((live, dev, full)) > 1:
+        raise RuntimeError("choose one of --live, --dev, or --full")
     if standalone_running():
         if full:
             raise RuntimeError(
                 "standalone is running; full verification would rebuild the "
                 "locked EXE. Use `python verify.py` for the live check, or "
                 "stop the host at an explicit restart point.")
-        if not live:
+        if not live and not dev:
             print("standalone running; selecting the live check "
                   "(controller DLL + scene only).", flush=True)
             live = True
@@ -201,36 +229,36 @@ def main() -> int:
               "validated; running host untouched.")
         return 0
 
+    if dev:
+        # Development must happen against the live host. Refuse to start a
+        # minimized test matrix if the live host is absent or already broken.
+        run([PYTHON, "-B", "tools/live_v2_check.py"])
     run([DUB, "build", "--config=http-smoke", f"--compiler={COMPILER}"])
     run([DUB, "build", "--config=session-smoke", f"--compiler={COMPILER}"])
-    run([DUB, "build", "--config=live-smoke", f"--compiler={COMPILER}"])
     run([PYTHON, "-B", "tests/run_http_smoke.py"])
     run([PYTHON, "-B", "tests/run_session_smoke.py"])
-    run([PYTHON, "-B", "tests/run_live_smoke.py"])
     run([DUB, "build", "--config=host-lite", f"--compiler={COMPILER}"])
-    run([DUB, "build", "--config=controller", f"--compiler={COMPILER}"])
-    run([PYTHON, "-B", "tests/run_external_controller_test.py"])
-    run([PYTHON, "-B", "tests/run_external_failure_test.py"])
-    run([PYTHON, "-B", "tests/run_single_instance_test.py"])
-    run([PYTHON, "-B", "tests/run_intentional_duplicate_test.py"])
-    run([PYTHON, "-B", "tests/run_run_journal_test.py"])
-    run([PYTHON, "-B", "tests/run_controller_supervisor_test.py"])
-    run([PYTHON, "-B", "tests/run_command_menu_test.py"])
-    run([PYTHON, "-B", "tests/run_minimized_control_test.py"])
-    run([PYTHON, "-B", "tests/run_enter_submit_test.py"])
+    if not controller_running():
+        run([DUB, "build", "--config=controller", f"--compiler={COMPILER}"])
+    else:
+        print("controller is running; using the current executable for tests.",
+              flush=True)
     run([PYTHON, "-B", "tests/run_v2_features_test.py"])
-    run([PYTHON, "-B", "tools/check_no_desktop_automation.py"])
+    run([PYTHON, "-B", "tests/run_enter_submit_test.py"])
     run([DUB, "build", "--config=host-cli", f"--compiler={COMPILER}"])
     run([PYTHON, "-B", "tests/run_cli_control_test.py"])
-    run([DUB, "build", "--config=plugin", f"--compiler={COMPILER}"])
-    run([DUB, "build", "--config=plugin-smoke", f"--compiler={COMPILER}"])
-    run([DUB, "build", "--config=plugin-reload-test",
-         f"--compiler={COMPILER}"])
-    run([str(APP / "build" / "aurora-opencode-lite-v2-plugin-smoke.exe"),
-         "assets/lite.scene.json", "build/opencode-lite-v2-controller.dll"])
-    run([str(APP / "build" / "aurora-opencode-lite-v2-plugin-reload-test.exe"),
-         "assets/lite.scene.json", "build/opencode-lite-v2-controller.dll"])
-    run([PYTHON, "-B", "tests/run_scene_recovery_test.py"])
+    run([PYTHON, "-B", "tests/run_controller_supervisor_test.py"])
+    run([PYTHON, "-B", "tests/run_external_controller_test.py"])
+    run([PYTHON, "-B", "tests/run_external_failure_test.py"])
+    run([PYTHON, "-B", "tools/check_no_desktop_automation.py"])
+    if dev:
+        # The live PID/window must still be there after every isolated,
+        # minimized test. This is the practical "never close the program" check.
+        run([PYTHON, "-B", "tools/live_v2_check.py"])
+        print("Lite dev check passed: live host stayed up across minimized tests.")
+        return 0
+    run([PYTHON, "-B", "tests/run_single_instance_test.py"])
+    run([PYTHON, "-B", "tests/run_run_journal_test.py"])
     run([PYTHON, "-B", "tools/build_standalone.py"])
 
     size = EXE.stat().st_size

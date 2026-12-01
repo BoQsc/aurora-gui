@@ -1218,14 +1218,26 @@ public size_t nestedPlanParentIndex(const ref NestedPlan plan, const(TaskStep)[]
 
 public NestedPlan[] nestedPlansFromJson(JSONValue value, const(TaskStep)[] parents)
 {
-    auto plans = nestedPlansFromJson(value, parents.length);
     NestedPlan[] result;
-    foreach (plan; plans)
+    if (value.type != JSONType.array) return result;
+    foreach (item; value.array)
     {
+        if (item.type != JSONType.object) continue;
+        // nestedPlansToJson always writes parentId, even when empty. Its
+        // presence marks app-written data that must round-trip unchanged; an
+        // absent field is a pre-field snapshot whose parent and detail
+        // identities still need to be derived from parentStep.
+        const modern = ("parentId" in item.object) !is null;
+        auto single = JSONValue.emptyArray;
+        single.array ~= item;
+        auto parsed = nestedPlansFromJson(single, parents.length);
+        if (!parsed.length) continue;
+        auto plan = parsed[0];
         const legacy = !plan.parentId.length;
         const parent = nestedPlanParentIndex(plan, parents);
         if (parent == size_t.max) continue;
         plan.parentStep = parent + 1;
+        if (modern) { result ~= plan; continue; }
         plan.parentId = parents[parent].id;
         ensurePlanStepIds(plan.steps, plan.parentId);
         if (legacy && plan.steps.length)

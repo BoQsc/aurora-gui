@@ -1,5 +1,11 @@
 # Aurora OpenCode V2 — Next 100 Live Development Changes
 
+> Status: historical backlog. The current build has a real session rail,
+> structured turns, Markdown/code rendering, provider settings, a multiline
+> Enter-to-send composer, and a passing full verification gate. Items below
+> that are marked as future UI work are retained for reference; the transcript
+> text-area replacement and session/provider phases are implemented.
+
 ## Scope and constraints
 
 - One canonical app: `aurora/apps/opencode-lite-v2`.

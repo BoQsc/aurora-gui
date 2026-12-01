@@ -8,7 +8,7 @@ import socket
 from ctypes import wintypes
 
 PORT = 8792
-TITLE = "Aurora OpenCode Lite V2"
+TITLE = "Aurora OpenCode Lite"
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 
 
@@ -62,15 +62,20 @@ def main() -> int:
     finally:
         sock.close()
     nodes = {node["id"]: node for node in tree["nodes"]}
-    required = ["lite-version", "lite-session", "lite-clear", "lite-retry",
-                "lite-status", "lite-transcript", "lite-input", "lite-send"]
+    required = ["file-menu", "model-menu", "thinking-toggle", "tools-toggle",
+                "write-toggle", "plan-toggle", "tools-hint",
+                "commands-button", "model-filter", "model-meta",
+                "connection-latency",
+                "workspace-label", "session-list", "lite-search",
+                "session-title", "session-meta", "connection-title",
+                "conversation-widget", "lite-input", "lite-send",
+                "app-status", "status-kind", "queue-clear", "approval-text",
+                "approve-write", "deny-write"]
     missing = [node for node in required if node not in nodes]
     if missing:
         raise RuntimeError(f"missing v2 nodes: {missing}")
-    if nodes["lite-version"].get("text") != "v2":
-        raise RuntimeError("v2 version label is missing")
-    if nodes["lite-session"].get("text", "").startswith("Session") is False:
-        raise RuntimeError("v2 session label is missing")
+    if not nodes["session-title"].get("text"):
+        raise RuntimeError("session title is empty")
     print(f"live v2 passed: one window, {len(nodes)} nodes, no helper window")
     return 0
 

@@ -96,6 +96,9 @@ struct EditorTextStyle
     size_t start;
     size_t end;
     Color color;
+    Color background;
+    bool hasBackground;
+    bool accent;
 }
 
 /**
@@ -132,6 +135,7 @@ class HostTextEditor : Widget
     private bool _showBorder = true;
     private bool _customTextColor;
     private Color _textColor;
+    private dstring _placeholder;
     private int _fontPixelSize;
     private EditorTextStyle[] _textStyles;
     private int _padding = 8;
@@ -150,6 +154,9 @@ class HostTextEditor : Widget
 
     void delegate() onChanged;
     void delegate() onCursorMoved;
+    /// Optional submit hook for chat-style multiline inputs. Enter submits
+    /// without a newline; Shift+Enter keeps the normal newline behavior.
+    void delegate() onSubmitted;
 
     this(string text = "", bool multiline = true)
     {
@@ -195,6 +202,15 @@ class HostTextEditor : Widget
     size_t cursorIndex() const @safe pure nothrow @nogc { return _cursor; }
     size_t selectionAnchor() const @safe pure nothrow @nogc { return _anchor; }
     int scrollLine() const @safe pure nothrow @nogc { return _scrollLine; }
+    bool atEnd()
+    {
+        return _scrollLine >= maxScrollLine();
+    }
+
+    void scrollToEnd()
+    {
+        restoreScrollLine(maxScrollLine());
+    }
 
     void restoreScrollLine(int line)
     {
@@ -274,6 +290,12 @@ class HostTextEditor : Widget
         _scrollX = 0;
         rebuildRowMap();
         ensureCursorVisible();
+        invalidate();
+    }
+
+    void setPlaceholder(string value)
+    {
+        _placeholder = toUTF32(value);
         invalidate();
     }
 
@@ -859,6 +881,17 @@ class HostTextEditor : Widget
     private void drawRow(ref Canvas canvas, size_t start, size_t end,
         TextLayout layout, int x, int y, Color foreground)
     {
+        foreach (style; _textStyles)
+        {
+            if (!style.hasBackground || style.end <= start ||
+                style.start >= end)
+                continue;
+            canvas.fillRect(Rect(0, y, bounds().width,
+                measuredRowHeight()), style.background);
+            if (style.accent)
+                canvas.fillRect(Rect(0, y, 3, measuredRowHeight()),
+                    style.color);
+        }
         if (_textStyles.length == 0)
         {
             canvas.drawLayout(Point(x, y), layout, foreground);
@@ -1110,6 +1143,13 @@ class HostTextEditor : Widget
             content.fillRect(Rect(_gutterWidth - 1, 0, 1, bounds().height),
                 palette.border);
 
+        if (_buffer.length == 0 && _placeholder.length > 0 && !focused())
+        {
+            auto placeholder = shapeText(_placeholder);
+            content.drawLayout(Point(_padding, _padding), placeholder,
+                palette.textMuted);
+        }
+
         foreach (row; first .. last)
         {
             size_t start;
@@ -1237,6 +1277,11 @@ class HostTextEditor : Widget
     override bool onKeyDown(ref Event event)
     {
         const shortcut = event.control() || event.meta();
+        if (event.key == Key.enter && !event.shift() && onSubmitted !is null)
+        {
+            onSubmitted();
+            return true;
+        }
         if (shortcut)
         {
             switch (event.key)

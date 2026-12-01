@@ -164,9 +164,6 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
         result.messages ~= review;
     }
     const desktop = desktopRoute(session);
-    ChatRequestMessage desktopPolicy;
-    desktopPolicy.role = "system"; desktopPolicy.content = desktopRoutePrompt(desktop);
-    result.messages ~= desktopPolicy;
     if (policy.toolsEnabled && !finalAnswer && !policy.summaryOnly)
         foreach (tool; policy.availableTools)
         {
@@ -204,6 +201,12 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     ChatRequestMessage contract;
     contract.role = "system"; contract.content = responseContract;
     result.messages ~= contract;
+    // The answer contract governs this reply, so it leads the auxiliary policy
+    // blocks. Emitting desktop routing ahead of it let background guidance
+    // displace the human's requested format in the message order.
+    ChatRequestMessage desktopPolicy;
+    desktopPolicy.role = "system"; desktopPolicy.content = desktopRoutePrompt(desktop);
+    result.messages ~= desktopPolicy;
     if (policy.toolsEnabled && !policy.diagnosticReview && !finalAnswer && !policy.summaryOnly)
     {
         import std.algorithm : min;
@@ -255,7 +258,7 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     const stateIndex = result.messages.length;
     ChatRequestMessage currentState; currentState.role = "system";
     currentState.content = durableTaskPrompt(session, policy.nestedPlans);
-    result.messages ~= currentState;
+    if (currentState.content.length) result.messages ~= currentState;
     auto fixedBytes = requestMessageBytes(result.messages) + requestToolDefinitionBytes(result.tools) + 64;
     result.summaryByteBudget = compactionSummaryCapacity(policy.contextLimit, fixedBytes);
     result.oldAnchor = checkpointOnActivePath(session) ? session.compactedThroughMessageId : "";

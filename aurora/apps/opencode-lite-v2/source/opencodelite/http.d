@@ -5,7 +5,8 @@ import core.sys.windows.winhttp;
 import core.sys.windows.windows : DWORD, ERROR_HANDLE_EOF, GetLastError;
 import std.algorithm.searching : startsWith;
 import std.conv : to;
-import std.string : indexOf, lastIndexOf, strip, toLower;
+import std.json : JSONType, JSONValue, parseJSON;
+import std.string : indexOf, lastIndexOf, strip, stripRight, toLower;
 import std.utf : toUTF16z;
 
 /// Thread-safe cancellation shared by the UI thread and the stream worker.
@@ -29,6 +30,12 @@ struct SseResult
     uint status;
     int events;
     bool canceled;
+    string error;
+}
+
+struct ModelsResult
+{
+    string[] models;
     string error;
 }
 
@@ -79,6 +86,120 @@ private ParsedUrl parseUrl(string url)
 private string winError(string operation)
 {
     return operation ~ " failed (Win32 error " ~ to!string(GetLastError) ~ ")";
+}
+
+/// Fetch an OpenAI-compatible `/models` catalog. This is intentionally a
+/// short-lived synchronous request: the controller process can block briefly
+/// without freezing the host window.
+ModelsResult fetchModels(string baseUrl, string apiKey)
+{
+    ModelsResult result;
+    ParsedUrl target;
+    try
+        target = parseUrl(baseUrl.stripRight("/") ~ "/models");
+    catch (Exception error)
+    {
+        result.error = error.msg;
+        return result;
+    }
+
+    HINTERNET session;
+    HINTERNET connect;
+    HINTERNET request;
+    scope (exit)
+    {
+        if (request !is null) WinHttpCloseHandle(request);
+        if (connect !is null) WinHttpCloseHandle(connect);
+        if (session !is null) WinHttpCloseHandle(session);
+    }
+
+    session = WinHttpOpen(toUTF16z("AuroraOpenCodeLiteV2/0.1"),
+        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+        WINHTTP_NO_PROXY_BYPASS, 0);
+    if (session is null)
+    {
+        result.error = winError("WinHttpOpen");
+        return result;
+    }
+    WinHttpSetTimeouts(session, 3000, 3000, 3000, 5000);
+    connect = WinHttpConnect(session, toUTF16z(target.host), target.port, 0);
+    if (connect is null)
+    {
+        result.error = winError("WinHttpConnect");
+        return result;
+    }
+    request = WinHttpOpenRequest(connect, toUTF16z("GET"),
+        toUTF16z(target.path), null, null, null,
+        target.secure ? WINHTTP_FLAG_SECURE : 0);
+    if (request is null)
+    {
+        result.error = winError("WinHttpOpenRequest");
+        return result;
+    }
+    string headers = "Accept: application/json\r\n";
+    if (apiKey.length > 0)
+        headers ~= "Authorization: Bearer " ~ apiKey ~ "\r\n";
+    if (!WinHttpSendRequest(request, toUTF16z(headers), cast(DWORD) -1,
+            null, 0, 0, 0))
+    {
+        result.error = winError("WinHttpSendRequest");
+        return result;
+    }
+    if (!WinHttpReceiveResponse(request, null))
+    {
+        result.error = winError("WinHttpReceiveResponse");
+        return result;
+    }
+
+    DWORD status;
+    DWORD statusSize = DWORD.sizeof;
+    if (!WinHttpQueryHeaders(request,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            null, &status, &statusSize, null))
+    {
+        result.error = winError("WinHttpQueryHeaders");
+        return result;
+    }
+    string body;
+    while (body.length < 2_000_000)
+    {
+        ubyte[4096] buffer;
+        DWORD read;
+        if (!WinHttpReadData(request, buffer.ptr,
+                cast(DWORD) buffer.length, &read) || read == 0)
+            break;
+        body ~= cast(string) buffer[0 .. read];
+    }
+    if (status < 200 || status >= 300)
+    {
+        result.error = "HTTP status " ~ to!string(status) ~
+            (body.length > 0 ? ": " ~ body[0 ..
+                (body.length > 400 ? 400 : body.length)].strip : "");
+        return result;
+    }
+    try
+    {
+        const document = parseJSON(body);
+        if (auto data = "data" in document.object)
+            if (data.type == JSONType.array)
+                foreach (entry; data.array)
+                {
+                    if (entry.type != JSONType.object)
+                        continue;
+                    if (auto value = "id" in entry.object)
+                        if (value.type == JSONType.string)
+                            result.models ~= value.str;
+                    if (auto value = "name" in entry.object)
+                        if (value.type == JSONType.string &&
+                            result.models.length == 0)
+                            result.models ~= value.str;
+                }
+        if (result.models.length == 0)
+            result.error = "Provider returned no models";
+    }
+    catch (Exception error)
+        result.error = "Could not parse model list: " ~ error.msg;
+    return result;
 }
 
 /// Perform one blocking SSE POST. Cancellation is checked between events.

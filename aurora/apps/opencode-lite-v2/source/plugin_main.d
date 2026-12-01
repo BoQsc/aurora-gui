@@ -3,6 +3,7 @@ module plugin_main;
 import opencodelite.controller : LiteController, LiteView;
 import opencodelite.pluginloader : LitePluginApi;
 import opencodelite.settings : loadSettings;
+import std.json : JSONValue;
 import std.string : fromStringz, toStringz;
 
 private __gshared LitePluginApi api;
@@ -34,6 +35,16 @@ final class PluginView : LiteView
         return true;
     }
 
+    bool setVisible(string id, bool visible)
+    {
+        return false;
+    }
+
+    bool setHeight(string id, int height)
+    {
+        return false;
+    }
+
     bool setActive(string id, bool active)
     {
         return false;
@@ -42,6 +53,16 @@ final class PluginView : LiteView
     bool activate(string id)
     {
         return false;
+    }
+
+    bool setMenu(string id, JSONValue[] items)
+    {
+        return false;
+    }
+
+    string pickFile(string title, string initialPath)
+    {
+        return "";
     }
 
     bool closeHost()

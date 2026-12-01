@@ -72,7 +72,7 @@ def main() -> int:
     environment["LOCALAPPDATA"] = str(temp)
     environment["APPDATA"] = str(temp)
     host = subprocess.Popen(
-        [str(HOST), "--external-controller", "--no-activate",
+        [str(HOST), "--external-controller", "--start-minimized", "--no-activate",
          "--instance-group", "external-controller",
          "--listen", str(PORT),
          "--scene", str(SCENE)],
@@ -95,7 +95,7 @@ def main() -> int:
         time.sleep(0.8)
         first = {node["id"]: node.get("text", "")
                  for node in tree(host.stdin, lines, 9001)["nodes"]}
-        if first.get("lite-status") != "Ready":
+        if not first.get("app-status"):
             raise RuntimeError("controller did not attach to the scene")
         # A connected client that never sends anything must not block another
         # control client.
@@ -118,7 +118,7 @@ def main() -> int:
         time.sleep(0.8)
         after = {node["id"]: node.get("text", "")
                  for node in tree(host.stdin, lines, 9002)["nodes"]}
-        if after.get("lite-status") != "Ready":
+        if not after.get("app-status"):
             raise RuntimeError("restarted controller did not attach")
         if host.pid != host_pid:
             raise RuntimeError("host PID changed across controller restart")

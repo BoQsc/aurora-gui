@@ -44,30 +44,30 @@ def main() -> int:
         if not path.is_file():
             raise RuntimeError(f"missing executable/asset: {path}")
     temp = Path(tempfile.mkdtemp(prefix="aurora-cli-control-"))
+    state = temp / "state"
+    state.mkdir()
     scene_path = temp / "cli.scene.json"
     scene = json.loads(SCENE.read_text(encoding="utf-8"))
     scene["window"]["title"] = TITLE
     scene_path.write_text(json.dumps(scene), encoding="utf-8")
-    environment = os.environ.copy()
-    environment["APPDATA"] = str(temp)
-    environment["LOCALAPPDATA"] = str(temp)
     host = subprocess.Popen(
-        [str(HOST), "--external-controller", "--start-minimized",
+        [str(HOST), "--embedded-controller", "--no-plugin",
+         "--start-minimized",
          "--no-activate", "--instance-group", "cli-control",
-         "--listen", str(PORT), "--scene", str(scene_path)],
-        cwd=str(APP), env=environment, stdout=subprocess.DEVNULL,
+         "--state-dir", str(state), "--control-port", str(PORT),
+         "--scene", str(scene_path)],
+        cwd=str(APP), stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL)
     try:
         wait_for_port()
         listing = cli("list")
-        if "lite-input" not in listing or "\ttextField" not in listing:
+        if "lite-input" not in listing or "\ttextArea" not in listing:
             raise RuntimeError(f"CLI list missing lite-input: {listing}")
         if cli("set", "lite-input", "from-cli").strip() != "ok":
             raise RuntimeError("CLI set did not return ok")
         if cli("get", "lite-input").strip() != "from-cli":
             raise RuntimeError("CLI get did not return the set value")
-        if cli("trigger", "lite-provider-openai",
-               "preset-openai").strip() != "ok":
+        if cli("trigger", "new-session", "session-new").strip() != "ok":
             raise RuntimeError("CLI trigger did not return ok")
         if host.poll() is not None:
             raise RuntimeError("host exited during CLI control")

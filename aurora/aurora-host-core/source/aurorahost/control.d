@@ -485,6 +485,12 @@ class ControlServer
                 case "setEnabled":
                     setEnabled(requestId, document);
                     break;
+                case "setVisible":
+                    setVisible(requestId, document);
+                    break;
+                case "setHeight":
+                    setHeight(requestId, document);
+                    break;
                 case "getText":
                     getText(requestId, document);
                     break;
@@ -1208,6 +1214,37 @@ class ControlServer
         const node = requireString(document, "node");
         const action = requireString(document, "action");
         _registry.dispatchAction(node, action);
+        respond(id, true);
+    }
+
+    private void setVisible(long id, JSONValue document)
+    {
+        const node = requireString(document, "node");
+        auto value = "visible" in document.object;
+        enforce(value !is null && ((*value).type == JSONType.true_ ||
+            (*value).type == JSONType.false_),
+            "visible must be a boolean");
+        if (!_registry.setVisible(node, (*value).boolean))
+        {
+            respond(id, false, "unknown node: " ~ node);
+            return;
+        }
+        respond(id, true);
+    }
+
+    private void setHeight(long id, JSONValue document)
+    {
+        const node = requireString(document, "node");
+        auto value = "height" in document.object;
+        enforce(value !is null && (*value).type == JSONType.integer,
+            "height must be an integer");
+        enforce((*value).integer >= 0 && (*value).integer <= 10000,
+            "height must be between 0 and 10000");
+        if (!_registry.setHeight(node, cast(int) (*value).integer))
+        {
+            respond(id, false, "unknown node: " ~ node);
+            return;
+        }
         respond(id, true);
     }
 

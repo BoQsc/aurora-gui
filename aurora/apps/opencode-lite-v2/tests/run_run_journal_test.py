@@ -56,7 +56,8 @@ def run_state(temp: Path) -> dict:
 
 def start(environment: dict[str, str], scene: Path):
     return subprocess.Popen(
-        [str(HOST), "--no-plugin", "--no-activate",
+        [str(HOST), "--no-plugin", "--embedded-controller",
+         "--start-minimized", "--no-activate", "--control-port", "0",
          "--instance-group", GROUP, "--scene", str(scene)],
         cwd=str(APP), env=environment, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL)

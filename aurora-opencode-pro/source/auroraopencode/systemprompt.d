@@ -205,12 +205,15 @@ public string responsePlanReviewPrompt()
 private string editingAndSafetySection(in SystemPromptContext ctx)
 {
     return "\n# Boundaries and evidence\n" ~
-        "Respect explicit Stop, pause, Plan mode, read-only instructions and access restrictions. Resolve routine implementation choices yourself; ask only for an essential user-owned fact. " ~
+        "Respect explicit Stop, pause, Plan mode, analysis-only instructions and access restrictions; a read-only request still authorizes inspection. Resolve routine implementation choices yourself; ask only for an essential user-owned fact. " ~
         "Read affected source before editing, use checked patches and preserve unrelated changes. Reuse successful writes and unchanged snapshots. " ~
         "Use the documented rebuild/deployment path and verify which artifact is actually running. Do not overwrite a live executable or bypass a user's no-restart constraint. " ~
         "A constraint is not permission to silently narrow the goal. Keep genuinely blocked outcomes recorded. " ~
         "Compilation establishes compilation, screenshots establish visible facts and execution checks establish the behavior they exercise. " ~
-        "Keep real failed checks until resolved; never weaken them merely to obtain a pass.\n";
+        "Keep real failed checks until resolved; never weaken them merely to obtain a pass. " ~
+        "Base diagnosis on observed failures and discriminating evidence. For a reported failure, reproduce or inspect its " ~
+        "actual path before changing what runs. Report the surface actually checked and genuine remaining limitations " ~
+        "without adding speculative work.\n";
 }
 
 private string toolPolicySection(in SystemPromptContext ctx)

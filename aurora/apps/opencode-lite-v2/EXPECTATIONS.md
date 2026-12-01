@@ -1,0 +1,168 @@
+# Aurora OpenCode Lite — Product and Development Expectations
+
+This file is the contract for Lite. A feature is not “done” because code exists;
+it is done when the expectation below has an implementation and a check that can
+fail. New work must update this file when the contract changes.
+
+## Product scope
+
+Lite is a complete single-window, host-rendered, OpenAI-compatible
+**workspace-enabled agent chat product**: sessions, search, navigation menus,
+Markdown, streaming, provider model discovery, connection testing,
+import/export, copy/regenerate, settings, an honest first-run state, and a
+bounded workspace tool loop. Computer-use, subagents, and the full Pro
+orchestration stack remain Pro features. These are explicit non-goals:
+
+- no computer-use or desktop automation;
+- no subagents or full Pro orchestration;
+- no file/terminal attachments;
+- no dedicated multi-result search page (search selects the next matching
+  conversation instead);
+- no custom themes or plugin marketplace;
+- no second app window or helper console.
+
+Lite's bounded workspace tools (`list_files`, `read_file`, `search_files`,
+`write_file`) and agent loop are implemented; computer-use, subagents, and the
+full Pro orchestration stack remain Pro features.
+
+## Functional expectations
+
+| ID | Expectation | Implementation | Check |
+| --- | --- | --- | --- |
+| P1 | Launch one titled window, restore a sane size, no console window. | `hostlite.d`, scene window min size | `verify.py --live`; `warm_startup_ms` |
+| P2 | Keep one live host; duplicate launches must not create a second window. | `HostInstance`, single-instance policy | `run_single_instance_test.py` (release gate) |
+| P3 | Persist named sessions; create, select, rename, delete, and restore the active session. | `store.d`, `controller.d`, `sessionlist.d` | `run_v2_features_test.py` |
+| P4 | Migrate legacy `workspace.json` transcripts once; never overwrite an existing session store. | `store.migrateLegacy` | production migration + `run_v2_features_test.py` |
+| P5 | Store structured messages, not a parsed flat transcript. | `store.d`, `controller.d` | `run_v2_features_test.py` assertion on `sessions.json` |
+| P6 | Render Markdown: headings, lists, inline code, fenced code, links and proportional prose. | `markdown.d`, `messageview.d` | `run_v2_features_test.py` screenshot; production pixel check |
+| P7 | Stream assistant text, show busy state, and keep the composer usable. | `session.d`, `controller.d`, `messageview.d` | HTTP/session smoke; slow-stream stop check |
+| P8 | Stop an in-flight reply and persist a `stopped` message. | `ChatSession.cancel`, controller stop | `run_v2_features_test.py` slow-stream case |
+| P9 | Retry a failed turn without duplicating the user message. | `controller.retry` | `run_v2_features_test.py` failure/retry case |
+| P10 | Show provider failure detail in the failed message. | `store.LiteMessage.error`, `messageview.d` | `run_v2_features_test.py` failure case |
+| P11 | Multiline composer: Enter sends, Shift+Enter adds a line, empty sends are ignored. | `textArea.submitAction`, `HostTextEditor.onSubmitted`, `controller.send` | `run_enter_submit_test.py` |
+| P12 | Settings: base URL, model, API key; presets fill only; Save applies; Clear removes keys; key is never displayed. | `settings_modal.d`, `settings.d` | settings round-trip + fresh-key check; visual modal check |
+| P13 | Fresh install is honest: no key produces “Add an API key in Settings”, not a failed request. | `controller` constructor + `send` guard | `run_v2_features_test.py` fresh-settings case |
+| P14 | Persist every turn and restore it after controller/host reload. | `store.d`, `controller.d` | `run_v2_features_test.py`; controller restart tests |
+| P15 | Export the active transcript as Markdown with a timestamped file. | `controller.exportSession` | `run_v2_features_test.py` export case |
+| P16 | Control/CLI path: status, set/get text, trigger actions, screenshot, close. | `cli_main.d`, host control protocol | `run_cli_control_test.py` |
+| P17 | No fake demo data or dead controls. Visible controls do what they say or are removed. | `lite.scene.json`, `controller.d` | scene check + production screenshot |
+| P18 | Isolate a controller crash/restart without closing the host window. | `ControllerSupervisor`, external controller | `run_controller_supervisor_test.py`, `run_external_controller_test.py` |
+| P19 | A failed send cannot kill the host. | controller process isolation | `run_external_failure_test.py` |
+| P20 | Standalone EXE: zero-CRT build, OS-only imports, icon, subsystem 2, startup ≤ 250 ms. | `tools/build_standalone.py`, `verify.py` | `verify.py --full` |
+| P21 | Text and controls fit the supported window sizes; no accidental clipping. | scene layout, host text fit | `verify.py` scene checks; screenshots |
+| P22 | Real menu navigation for File, Edit, View, and Help with working actions. | `lite.scene.json` menus, `controller.handleAction` | production screenshot; search/copy/import action checks |
+| P23 | Search conversations by title and message content; repeated search advances to the next match. | `controller.searchSessions`, `lite-search` field | `run_v2_features_test.py` search case |
+| P24 | Discover provider models and test the connection without fake status. | `fetchModels`, `model-menu`, `refresh-models`, `test-connection` | `run_v2_features_test.py` model-list case |
+| P25 | Import a Markdown/JSON conversation, copy the last reply, regenerate the last turn. | `importSession`, `copyLastReply`, `retry`/regenerate action | `run_v2_features_test.py` import/copy cases |
+| P26 | Show connection readiness, model, key presence, and chat count in persistent onboarding/status surfaces. | connection card, footer, `refreshView` | production screenshot; live tree check |
+| P27 | Settings can be opened from the menus and sidebar, not only the header. | `settings-open`, second `opencode.settings` component | visual modal check |
+| P28 | A real Thinking toggle updates settings and survives relaunch. | `thinking-toggle`, `controller.toggleThinking` | `run_v2_features_test.py` thinking case |
+| P29 | Queue a follow-up while a reply is streaming; it sends automatically when the reply ends. | `queue-prompt`, `_queuedPrompt`, controller service loop | `run_v2_features_test.py` queue case |
+| P30 | Preserve a per-session composer draft when switching conversations. | `LiteSession.draft`, `selectSession` | `run_v2_features_test.py` draft case |
+| P31 | Remember model and Thinking choice per conversation. | `LiteSession.model/thinkingOn`, controller preference handoff | live session switch; store fields |
+| P32 | Command surface includes Copy transcript, Clear search, a visible connection Test, and a live queue-count label. | `copy-transcript`, `clear-search`, `connection-test`, `queue` | `run_v2_features_test.py` copy/test/clear/queue cases |
+| P33 | Depth states are guarded: no search match, empty import, and deleting the last conversation. | controller search/import/delete guards | `run_v2_features_test.py` no-match/empty-import/last-session cases |
+| P34 | A real workspace tool loop: `list_files`, `read_file`, `search_files`, `write_file`, with path containment and tool traces. | `session.d` agent loop, tools | `run_v2_features_test.py` tool round trip |
+| P35 | Tools and workspace are user-visible and persisted; workspace path is editable. | Tools toggle, workspace field, settings | live tree; settings modal |
+| P36 | Host-side Copy, Jump to latest, reasoning block, and session timestamps are part of the message surface. | `messageview.d`, `sessionlist.d` | production frame + component source |
+| P37 | Command owners are non-duplicated, and the follow-up queue is visible and clearable. | scene/controller cleanup, `clear-queue` | `run_v2_features_test.py`; live scene check |
+| P38 | Workspace writes require explicit Writes consent; missing workspace is visible and tool calls fail cleanly. | `allowWrites`, Writes toggle, workspace validation | `run_v2_features_test.py` write round trip; live scene check |
+| P39 | Workspace Browse, status severity, and collapsible reasoning/tool traces are part of the live surface. | `settings_modal.d`, scene status badge, `messageview.d` | `run_v2_features_test.py`; live scene check |
+| P40 | `write_file` pauses for explicit Approve/Deny with a target/content preview before writing. | session approval gate, scene approval row | `run_v2_features_test.py` write approval round trip |
+| P41 | Settings is anchored, scrollable, and masks the API key field. | `settings_modal.d` SecretField/ScrollView | settings screenshot; focused suite |
+| P42 | Model filter and a single Commands surface are available. | model filter action/menu, Commands menu | `run_v2_features_test.py` model filter; live scene check |
+| P43 | The Commands surface is a searchable palette with clean labels and live actions. | `commandpalette.d`, `commands-button` component | live palette screenshot; focused suite |
+| P44 | Structured tool-call history persists and restores across session switches/restarts. | `providerHistory` store/controller | `run_v2_features_test.py` providerHistory + restore assertion |
+| P45 | Model count, active model, and filter are visible in the sidebar. | `model-meta`, model filter/controller | live scene check; focused suite |
+| P46 | Message right-click actions and session duplication are available. | `messageview.d`, `sessionlist.d` | focused suite; live scene check |
+| P47 | Sessions can be pinned persistently from the rail. | `pinned` store field, session-list context action | focused suite; live scene check |
+| P48 | Sessions can be archived/unarchived persistently from the rail. | `archived` store field, session-list context action | live rail interaction; focused suite |
+| P49 | Hover tooltips explain primary controls and rail actions. | scene tooltip fields, host tooltip | live tooltipState/text check |
+| P50 | Session rail supports keyboard navigation. | session-list key routing | live Down-key frame comparison |
+| P51 | Conversation Home, PageDown, PageUp, and End keyboard scrolling are verified. | message-list key handler | live Home/PageDown/PageUp/End frame comparisons |
+| P52 | Native Ctrl+N creates a chat and Ctrl+P opens the Commands palette. | window global key handler, hostlite shortcuts | native key test; palette screenshot |
+| P53 | Tab moves focus to a visible focus ring. | host focus traversal | native Tab frame |
+| P54 | Connection test shows busy state and latency, then restores the button. | controller testConnection, connection-latency label | `run_v2_features_test.py` latency assertion |
+| P55 | Settings Save is disabled until a field changes and shows unsaved/saved state. | settings dirty tracking | focused suite; live Settings frame |
+| P56 | Message context menus show Copy code; clipboard copy is not yet verified. | messageview fencedCode/context menu | live code-message menu; clipboard pending |
+| P57 | Primary header and Session controls have separate hierarchy. | scene session-bar | live 63-node frame |
+| P58 | Session rail uses Pinned/Recent/Archived sections. | sessionlist sections | live rail |
+| P59 | Provider card is compact with explicit Details expansion. | connection-card visibility/height | live collapsed/expanded card |
+| P60 | Approval row is hidden until a write is pending. | approval-row visibility | focused suite; live composer |
+| P61 | Queue/Clear queue are hidden when inactive. | queue visibility | live composer |
+| P62 | Composer secondary actions live in More; Send is primary. | composer-more menu | live composer |
+| P63 | Message context menus open at the pointer with full labels and Copy code reaches the clipboard. | messageview globalPosition, short labels | live menu + clipboard |
+| P64 | Message headers have no duplicate inline Copy; copy lives in the context menu. | messageview layout | live message header |
+| P65 | Settings groups provider and workspace/authentication sections; Save stays gated. | settings_modal sections | live Settings modal |
+| P66 | Session rail sections show counts. | sessionlist section headers | live sidebar |
+| P67 | Session deletion offers an Undo that restores the prior store. | sessionlist Undo popup | live delete/Undo; 5 sessions restored |
+| P68 | Search reports match count/no-match state in the rail. | search-results label | live search “Main” shows Match 1/3 |
+| P69 | Session rename/delete/Undo dialogs use centered placement. | sessionlist popup placement | focused suite; live rail flow |
+
+## Development-workflow expectations
+
+These are hard rules for this repository, not suggestions. They exist because
+Lite is itself a live host application.
+
+| ID | Rule |
+| --- | --- |
+| D1 | **Never close the live Lite host during development.** Do not kill, terminate, or relaunch the production host to apply a scene/controller change. |
+| D2 | Apply scene changes through the watched `lite.scene.json`; apply controller changes by rebuilding the controller and restarting only the controller, or by the in-process plugin reload. |
+| D3 | Host-core changes require one explicitly announced controlled restart point. Do not make a host-core edit and silently replace the live window. |
+| D4 | Every development/test host must use an isolated `--instance-group`, `--state-dir`, and control port. Never use the production instance group or port 8792. |
+| D5 | Every development/test window must start `--start-minimized` and use `--no-activate`. Tests that inherently need foreground activation are release-only and excluded from the dev gate. |
+| D6 | Never synthesize desktop mouse/keyboard input. Use the host control channel, `--control-port`, or the CLI. |
+| D7 | A test must never target or terminate the live production PID. Tests own only the processes they launch. |
+| D8 | `python verify.py` is the live check: build the plugin, validate the running scene, do not open another window. |
+| D9 | `python verify.py --dev` runs the minimized, isolated behavior tests and checks the live host is still present before and after. It must not close the live host. |
+| D10 | `python verify.py --full` is the release gate. It may run release-only tests and build/start standalone fixtures minimized; still never touch the live host. |
+| D11 | Every change updates this expectations table and its check; a missing check is a gap. |
+| D12 | Prefer minimized, background, control-channel development; use `screenshot` for visual inspection instead of bringing a window forward. |
+
+## Acceptance status
+
+- P1–P69 are implemented in the current source. The behavioral checks cover the
+  session lifecycle, Markdown, streaming/stop/retry, fresh-key state, search,
+  copy, model discovery, import, delete, controller isolation, and packaging.
+  The settings modal’s Save/Clear/preset interactions and the Help/About status
+  text remain visual/manual checks. Tool use is covered by a mock tool-call
+  round trip.
+- Per-session model/thinking handoff is implemented and live; its dedicated
+  switch assertion is manual during live inspection, while the store fields and
+  thinking toggle are exercised by the v2 test.
+- Current results: `verify.py --dev` passes with the live host PID unchanged;
+  `verify.py --full` passes with standalone startup median `158.8 ms`.
+- Release-only: P2 and the crash-journal relaunch test (`run_run_journal_test.py`)
+  intentionally exercise process close/activation behavior; they are not part of
+  the live development loop.
+- Visual acceptance: production screenshot at
+  `build/production12.png`, 1920×1040, inspected after the proper
+  tools/workspace build; the live host PID is **18348**.
+
+## Regular-program parity boundary
+
+The host-side Copy, Jump to latest, reasoning block, and timestamps are now in
+the rebuilt host. The remaining Pro-only boundary is computer-use, subagents,
+and the full orchestration stack, not the regular chat/message surface.
+
+## Definition of done
+
+A change is done only when:
+
+1. the expectation above is updated or already accurate;
+2. the implementation is live in the running host, or the controller-only change
+   is attached to the running host;
+3. the relevant minimized test passes;
+4. the live host PID is unchanged across the development check;
+5. any remaining limitation is named in this file rather than hidden in the UI.
+
+## Planning backlog
+
+The redundancy, usability, feature-completeness, and interaction audit is
+maintained in
+[`PLAN-REDUNDANCY-USABILITY-GAPS.md`](PLAN-REDUNDANCY-USABILITY-GAPS.md).
+
+That document is **planning only**; it does not create a new P-number until an
+item is promoted, implemented, and given a failing check. The first-cut
+sequence is redundancy cleanup, workspace safety/usability, queue management,
+settings usability, status feedback, and collapsible reasoning/tool traces.

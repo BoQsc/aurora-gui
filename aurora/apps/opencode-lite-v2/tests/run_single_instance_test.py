@@ -58,7 +58,8 @@ def main() -> int:
     environment = os.environ.copy()
     environment["APPDATA"] = str(temp)
     environment["LOCALAPPDATA"] = str(temp)
-    command = [str(HOST), "--no-plugin", "--no-activate",
+    command = [str(HOST), "--no-plugin", "--embedded-controller",
+               "--start-minimized", "--no-activate", "--control-port", "0",
                "--instance-group", "single-instance-test",
                "--scene", str(scene_path)]
     first = subprocess.Popen(command, cwd=str(APP), env=environment,

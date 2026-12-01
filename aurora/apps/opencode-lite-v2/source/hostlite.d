@@ -2,7 +2,7 @@ module hostlite;
 
 import aurorahost.runtime : runHostWindow;
 import aurorahost.scene : createWindow, loadScene, NodeRegistry, SceneWindow;
-import aurora : GuiWindow;
+import aurora : Event, GuiWindow, Key;
 import aurorahost.console : errLine;
 import aurorahost.controller_supervisor : ControllerSupervisor;
 import aurorahost.single_instance : HostInstance, activateWindow;
@@ -14,7 +14,8 @@ import opencodelite.settings : LiteSettings, loadSettings;
 import opencodelite.widgets : universalWidgetFactory;
 import opencodelite.messageview : messageListFactory;
 import opencodelite.settings_modal : settingsButtonFactory;
-import opencodelite.plan_card : planCardFactory;
+import opencodelite.sessionlist : sessionListFactory;
+import opencodelite.commandpalette : commandPaletteFactory;
 import std.conv : to;
 import std.file : exists, mkdirRecurse, readText, thisExePath, write;
 import std.path : buildPath, dirName;
@@ -24,11 +25,21 @@ import std.json : JSONType, parseJSON;
 
 private enum EmbeddedScene = import("lite.scene.json");
 
-private string windowStatePath()
+private string stateDirectory()
 {
+    auto overrideDir = environment.get("AURORA_LITE_STATE_DIR", "");
+    if (overrideDir.length > 0)
+        return overrideDir;
     auto root = environment.get("LOCALAPPDATA", "");
     if (root.length == 0) root = ".";
     const directory = buildPath(root, "AuroraOpenCodeLiteV2");
+    if (!exists(directory)) mkdirRecurse(directory);
+    return directory;
+}
+
+private string windowStatePath()
+{
+    const directory = stateDirectory();
     if (!exists(directory)) mkdirRecurse(directory);
     return buildPath(directory, "window.json");
 }
@@ -37,6 +48,8 @@ private void restoreWindowState(ref SceneWindow sceneWindow)
 {
     const path = windowStatePath();
     if (!exists(path)) return;
+    const designedWidth = sceneWindow.width;
+    const designedHeight = sceneWindow.height;
     try
     {
         const state = parseJSON(readText(path));
@@ -46,8 +59,16 @@ private void restoreWindowState(ref SceneWindow sceneWindow)
         if (auto value = "height" in state.object)
             if ((*value).type == JSONType.integer)
                 sceneWindow.height = cast(int) (*value).integer;
-        if (sceneWindow.width < 800) sceneWindow.width = 800;
-        if (sceneWindow.height < 600) sceneWindow.height = 600;
+        const minimumWidth = sceneWindow.minWidth > 0
+            ? sceneWindow.minWidth : 800;
+        const minimumHeight = sceneWindow.minHeight > 0
+            ? sceneWindow.minHeight : 600;
+        if (sceneWindow.width < minimumWidth)
+            sceneWindow.width = designedWidth >= minimumWidth
+                ? designedWidth : minimumWidth;
+        if (sceneWindow.height < minimumHeight)
+            sceneWindow.height = designedHeight >= minimumHeight
+                ? designedHeight : minimumHeight;
         if (sceneWindow.width > 10000) sceneWindow.width = 10000;
         if (sceneWindow.height > 10000) sceneWindow.height = 10000;
     }
@@ -65,10 +86,7 @@ private void saveWindowState(GuiWindow window)
 
 private string embeddedScenePath()
 {
-    auto root = environment.get("LOCALAPPDATA", "");
-    if (root.length == 0)
-        root = ".";
-    const directory = buildPath(root, "AuroraOpenCodeLiteV2");
+    const directory = stateDirectory();
     if (!exists(directory))
         mkdirRecurse(directory);
     const path = buildPath(directory, "lite.scene.json");
@@ -83,14 +101,17 @@ int main(string[] args)
     bool watch = true;
     bool externalController;
     ushort listenPort;
+    ushort controlPort;
     string pluginPath;
     bool pluginDisabled;
+    bool embeddedController;
     bool singleInstance = true;
     bool allowDuplicateInstance;
     string instanceGroup;
     bool noActivate;
     ushort controllerPort = 8792;
     bool startMinimized;
+    string stateDir;
     bool allowTermination;
     bool allowInjectedInput;
     for (size_t index = 1; index < args.length; ++index)
@@ -108,6 +129,11 @@ int main(string[] args)
             externalController = true;
             ++index;
         }
+        else if (args[index] == "--control-port" && index + 1 < args.length)
+        {
+            controlPort = to!ushort(args[index + 1]);
+            ++index;
+        }
         else if (args[index] == "--plugin" && index + 1 < args.length)
         {
             pluginPath = args[index + 1];
@@ -115,6 +141,8 @@ int main(string[] args)
         }
         else if (args[index] == "--no-plugin")
             pluginDisabled = true;
+        else if (args[index] == "--embedded-controller")
+            embeddedController = true;
         else if (args[index] == "--no-single-instance")
             singleInstance = false;
         else if (args[index] == "--allow-duplicate-instance")
@@ -133,6 +161,11 @@ int main(string[] args)
         }
         else if (args[index] == "--start-minimized")
             startMinimized = true;
+        else if (args[index] == "--state-dir" && index + 1 < args.length)
+        {
+            stateDir = args[index + 1];
+            ++index;
+        }
         else if (args[index] == "--headless")
         {
             startMinimized = true;
@@ -143,6 +176,10 @@ int main(string[] args)
         else if (args[index] == "--allow-injected-input")
             allowInjectedInput = true;
     }
+    if (stateDir.length > 0)
+        environment["AURORA_LITE_STATE_DIR"] = stateDir;
+    if (controlPort != 0)
+        controllerPort = controlPort;
     if (scenePath.length == 0)
         scenePath = embeddedScenePath();
     const journalAppId = "AuroraOpenCodeLiteV2" ~
@@ -179,11 +216,26 @@ int main(string[] args)
         registry.components.register("opencode.universal", universalWidgetFactory());
         registry.components.register("opencode.messages", messageListFactory());
         registry.components.register("opencode.settings", settingsButtonFactory());
-        registry.components.register("opencode.plan", planCardFactory());
+        registry.components.register("opencode.sessions", sessionListFactory());
+        registry.components.register("opencode.commands", commandPaletteFactory());
         const settings = loadSettings();
         environment["AURORA_RENDERER"] = "software";
         auto window = createWindow(scene, registry, startMinimized, false,
             noActivate);
+        window.globalKeyHandler = delegate(ref Event event)
+        {
+            if (!event.control() || event.alt() || event.shift())
+                return false;
+            if (event.key == Key.k)
+                return registry.activate("commands-button");
+            if (event.key == Key.p)
+                return registry.activate("commands-button");
+            if (event.key == Key.n)
+                return registry.activate("new-session");
+            if (event.key == Key.comma)
+                return registry.activate("settings-button");
+            return false;
+        };
         if (scene.window.minWidth > 0 || scene.window.minHeight > 0)
             window.setMinimumSize(scene.window.minWidth, scene.window.minHeight);
         const controllerExe = buildPath(dirName(thisExePath()),
@@ -191,7 +243,7 @@ int main(string[] args)
         // Production default: isolate the controller in its own process so a
         // native fault in a network worker cannot take down the host window.
         // In-process plugins remain an explicit `--plugin` live-dev opt-in.
-        if (!externalController && pluginPath.length == 0 &&
+        if (!externalController && !embeddedController && pluginPath.length == 0 &&
             !pluginDisabled && exists(controllerExe))
         {
             auto supervisor = new ControllerSupervisor(controllerExe,
@@ -253,7 +305,7 @@ int main(string[] args)
         registry.onAfterApply = &controller.refreshView;
         controller.refreshView();
         const result = runHostWindow(window, registry, false, scenePath, watch,
-            0, allowForcedTermination, allowInjectedInput);
+            controlPort, allowForcedTermination, allowInjectedInput);
         saveWindowState(window);
         journal.close("window closed");
         return result;

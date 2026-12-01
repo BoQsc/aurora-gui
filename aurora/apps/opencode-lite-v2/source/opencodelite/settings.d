@@ -20,6 +20,10 @@ struct LiteSettings
     string openAiKey;
     string openCodeModelName = openCodeModel;
     string openAiModelName = openAiModel;
+    string workspace;
+    string recentWorkspaces;
+    string providerProfiles;
+    bool allowWrites;
     bool thinkingOn = true;
     bool toolsOn;
     bool planOn;
@@ -42,6 +46,9 @@ private string normalizeBaseUrl(string value)
 
 string defaultSettingsPath()
 {
+    auto overrideDir = environment.get("AURORA_LITE_STATE_DIR", "");
+    if (overrideDir.length > 0)
+        return buildPath(overrideDir, "settings.json");
     auto root = environment.get("APPDATA", "");
     if (root.length == 0)
         root = environment.get("LOCALAPPDATA", "");
@@ -74,6 +81,14 @@ LiteSettings loadSettings(string path = null)
                 settings.openCodeModelName = document["openCodeModelName"].str;
             if ("openAiModelName" in document.object)
                 settings.openAiModelName = document["openAiModelName"].str;
+            if ("workspace" in document.object)
+                settings.workspace = document["workspace"].str;
+            if ("recentWorkspaces" in document.object)
+                settings.recentWorkspaces = document["recentWorkspaces"].str;
+            if ("providerProfiles" in document.object)
+                settings.providerProfiles = document["providerProfiles"].str;
+            if ("allowWrites" in document.object)
+                settings.allowWrites = document["allowWrites"].boolean;
             if ("thinkingOn" in document.object)
                 settings.thinkingOn = document["thinkingOn"].boolean;
             if ("toolsOn" in document.object)
@@ -228,6 +243,10 @@ void saveSettings(in LiteSettings settings, string path = null)
     document["openAiKey"] = settings.openAiKey;
     document["openCodeModelName"] = settings.openCodeModelName;
     document["openAiModelName"] = settings.openAiModelName;
+    document["workspace"] = settings.workspace;
+    document["recentWorkspaces"] = settings.recentWorkspaces;
+    document["providerProfiles"] = settings.providerProfiles;
+    document["allowWrites"] = JSONValue(settings.allowWrites);
     document["thinkingOn"] = JSONValue(settings.thinkingOn);
     document["toolsOn"] = JSONValue(settings.toolsOn);
     document["planOn"] = JSONValue(settings.planOn);

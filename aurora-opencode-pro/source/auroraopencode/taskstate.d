@@ -94,20 +94,36 @@ bool observedTaskImage(const ref ChatSession s, string reference)
     return false;
 }
 
+private string citableExcerpt(string text)
+{
+    const end=text.indexOf('\n');
+    const line=(end<0?text:text[0..end]).strip;
+    return line.length>70?line[0..70]~"…":line;
+}
+
+/// Evidence is cited by message id, and a model cannot invent one. Naming the
+/// rule without the ids it accepts left every retry of the same assessment
+/// failing with no new information, which became an unbounded recovery loop.
 private string availableTaskEvidence(const ref ChatSession s)
 {
     string result;
     bool image,check;
+    string[] recent;
+    bool[string] listed;
+    int inspected;
     foreach_reverse(index;taskMessagePath(s))
     {
-        const ref m=s.messages[index];if(m.role!="tool"||m.failed)continue;
+        const ref m=s.messages[index];if(m.role!="tool"||m.failed||taskBookkeepingTool(m.toolName))continue;
+        if(++inspected>128)break;
         const id=m.toolCallId.length?m.toolCallId:m.id;
         if(!image && ["view_image","screen"].canFind(m.toolName))
         {result~="Observed pixels: "~id~" ("~m.toolName~"). ";image=true;}
         if(!check && m.verificationCheck.length)
         {result~="Recorded check: "~id~" ("~m.verificationCheck~"; current task verification="~s.verificationStatus~"). ";check=true;}
-        if(image&&check)break;
+        if(recent.length<6 && !(id in listed))
+        {listed[id]=true;recent~=id~" ("~m.toolName~": "~citableExcerpt(m.content)~")";}
     }
+    if(recent.length)result~="Citable observation ids for review and coverage evidence: "~recent.join("; ")~". ";
     return result;
 }
 
@@ -324,6 +340,36 @@ bool taskCompletionNeeded(const ref ChatSession s)
     return false;
 }
 
+/// A rejected completion is a repair request, but a series of rejections that
+/// no new attempt satisfies cannot be cleared by repeating the call. The turn
+/// owner surfaces the outstanding objection instead of paying for another
+/// provider round that reproduces it; a new user message starts a fresh
+/// assessment interval.
+enum completionAssessmentLimit = 3;
+
+string openCompletionAssessment(const ref ChatSession s)
+{
+    string latest;
+    size_t rejections;
+    foreach_reverse (index; taskMessagePath(s))
+    {
+        const ref m = s.messages[index];
+        if (m.role == "user" && !m.internal) break;
+        if (m.role == "assistant") continue;
+        if (m.role != "tool" || m.toolName != "task") continue;
+        // A recorded scope or dependency changed the contract; the next
+        // assessment is not a repetition of this one.
+        if (!m.failed) break;
+        string action;
+        try { action = field(parseJSON(m.toolArgs), "action"); }
+        catch (Exception) { break; }
+        if (action != "complete") break;
+        if (!latest.length) latest = m.content;
+        ++rejections;
+    }
+    return rejections >= completionAssessmentLimit ? latest.strip : "";
+}
+
 string taskControlError(const ref ChatSession s, string arguments)
 {
     try
@@ -403,16 +449,20 @@ string taskControlError(const ref ChatSession s, string arguments)
         if (execution.pendingChecks.length) return "Actual named failed checks remain unresolved.";
         if (execution.actionMissing) return "The requested action is not established by inspection or bookkeeping. Deliver it or check the actual no-change outcome.";
         auto review = "review" in v.object;
-        if (review is null || !field(*review, "assessment").length ||
-            !("findings" in review.object) || (*review)["findings"].type != JSONType.array || (*review)["findings"].array.length)
-            return "Review integration and design against the requested outcome; unresolved review findings prevent completion.";
+        if (review is null || !field(*review, "assessment").length)
+            return "Review integration and design against the requested outcome: review requires an assessment.";
+        auto findings = "findings" in review.object;
+        if (findings is null)
+            return "review.findings is required; use [] when the review leaves nothing open.";
+        if (findings.type == JSONType.array ? findings.array.length > 0 : findings.type != JSONType.null_)
+            return "review.findings must be empty for a completion: resolve each finding, or move it into remaining[] and keep the outcome open.";
         auto proofs = taskEvidenceIndex(s);
         bool successful(string id)
         {
             auto m = message(s, id);
             return m !is null && m.role == "tool" && !m.failed && !taskBookkeepingTool(m.toolName);
         }
-        if (!strings(*review, "evidence").length) return "Review requires observed source, runtime or visual evidence.";
+        if (!strings(*review, "evidence").length) return "Review requires observed source, runtime or visual evidence. " ~ availableTaskEvidence(s);
         foreach (id; strings(*review, "evidence")) if (!successful(id)) return "Review evidence must name actual successful observations. " ~ availableTaskEvidence(s);
         bool visualChange, visualEvidence;
         foreach (i; taskMessagePath(s))

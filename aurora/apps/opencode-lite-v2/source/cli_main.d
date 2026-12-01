@@ -19,6 +19,10 @@ private void usage()
     stdout.writeln("  get <node>");
     stdout.writeln("  set <node> <text>");
     stdout.writeln("  trigger <node> <action>");
+    stdout.writeln("  click <node>");
+    stdout.writeln("  screenshot <path>");
+    stdout.writeln("  close");
+
 }
 
 private string flat(string text)
@@ -77,8 +81,8 @@ int main(string[] args)
                 JSONValue[string] nodes;
                 foreach (node; result["nodes"].array)
                     nodes[node["id"].str] = node;
-                foreach (id; ["lite-status", "lite-session", "lite-base",
-                              "lite-model", "lite-key-state", "lite-input"])
+                foreach (id; ["app-status", "session-title", "session-meta",
+                              "app-model", "lite-input"])
                 {
                     if (id in nodes)
                     {
@@ -101,12 +105,12 @@ int main(string[] args)
                 return 0;
             case "clear":
                 client.request("trigger",
-                    ["node": "lite-clear", "action": "clear"]);
+                    ["node": "new-session", "action": "session-new"]);
                 stdout.writeln("ok");
                 return 0;
             case "retry":
                 client.request("trigger",
-                    ["node": "lite-retry", "action": "retry"]);
+                    ["node": "retry", "action": "retry"]);
                 stdout.writeln("ok");
                 return 0;
             case "get":
@@ -130,6 +134,23 @@ int main(string[] args)
                     ["node": command[1], "action": command[2]]);
                 stdout.writeln("ok");
                 return 0;
+            case "click":
+                if (command.length < 2)
+                    throw new Exception("click requires a node id");
+                client.request("click", ["node": command[1]]);
+                stdout.writeln("ok");
+                return 0;
+            case "screenshot":
+                if (command.length < 2)
+                    throw new Exception("screenshot requires a path");
+                client.request("screenshot", ["path": command[1]]);
+                stdout.writeln("ok");
+                return 0;
+            case "close":
+                client.request("close");
+                stdout.writeln("ok");
+                return 0;
+
             default:
                 throw new Exception("unknown command: " ~ command[0]);
         }

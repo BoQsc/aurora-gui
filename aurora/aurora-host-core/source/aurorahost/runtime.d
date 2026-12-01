@@ -129,8 +129,17 @@ int runHostWindow(GuiWindow window, NodeRegistry registry, bool control,
     {
         server = new ControlServer(window, registry, scenePath);
         server.stdoutEnabled(control);
+        // A host may already have an embedded application controller. The
+        // control channel is an additional observer, not a replacement: chain
+        // the existing callbacks so `trigger` and debug control keep working
+        // when the host was started with an embedded controller.
+        auto previousActivate = registry.onActivate;
+        auto previousAction = registry.onAction;
+        auto previousEvent = registry.onEvent;
         registry.onActivate = delegate(string id)
         {
+            if (previousActivate !is null)
+                previousActivate(id);
             try
                 server.eventActivated(id);
             catch (Throwable error)
@@ -138,6 +147,8 @@ int runHostWindow(GuiWindow window, NodeRegistry registry, bool control,
         };
         registry.onAction = delegate(string node, string action)
         {
+            if (previousAction !is null)
+                previousAction(node, action);
             try
                 server.eventAction(node, action);
             catch (Throwable error)
@@ -145,6 +156,8 @@ int runHostWindow(GuiWindow window, NodeRegistry registry, bool control,
         };
         registry.onEvent = delegate(HostEvent event)
         {
+            if (previousEvent !is null)
+                previousEvent(event);
             try
                 server.eventInput(event);
             catch (Throwable error)

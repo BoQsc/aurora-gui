@@ -2,17 +2,31 @@
 
 ## v2 rework
 
-V2 is a new host-rendered product surface:
+V2 is a host-rendered, workspace-enabled OpenCode client:
 
-- two-pane layout with a connection/session sidebar and conversation pane
-- persistent conversation history under `AuroraOpenCodeLiteV2`
-- explicit **New session** and **Retry** controls
-- session message count and richer status
-- Enter-to-send from the message field
-- CLI `status`, `send`, `clear`, and `retry` commands
+- a real session rail backed by `sessions.json` (create, select, rename,
+  delete, and scroll; no fixed workspace slots)
+- structured user/assistant turns, streaming state, failure detail, and retry
+- a Markdown conversation surface with headings, lists, inline code, fenced
+  code blocks, and proportional prose
+- connection settings for base URL, model, and API key, including a clean
+  first-run key state
+- provider model discovery and a real connection test through the model menu
+- a real tool-calling agent loop with workspace list/read/search/write tools
+- Tools and workspace controls plus tool traces and reasoning in the transcript
+- conversation search by title/message content, next-match navigation, import,
+  copy-last-reply, copy-transcript, clear-search, and regenerate actions
+- per-session composer drafts plus model/Thinking memory
+- a visible connection test, queued follow-up count, and guarded empty/no-match/
+  last-session states
+- File/Edit/View/Help menus plus a persistent connection card and footer status
+- a multiline composer with Enter-to-send and Shift+Enter newline
+- persistent history under `AuroraOpenCodeLiteV2`; legacy `workspace.json`
+  transcripts are migrated once into the session store
+- CLI `status`, `send`, `clear`, `retry`, `screenshot`, and `close` commands
 - process-isolated supervised controller with hidden console
 
-A small, independent OpenCode client built from the Aurora v2 host core.
+A complete single-window chat product built from the Aurora v2 host core.
 
 ## Architecture
 
@@ -31,6 +45,28 @@ default portable launch is live-editable. Delete the file to restore the
 embedded default. Pass `--scene <file>` to use another live scene. The
 controller survives reloads, so an in-flight stream and its transcript survive
 too.
+
+Lite uses an OpenAI-compatible `/chat/completions` endpoint and a bounded
+workspace tool loop (`list_files`, `read_file`, `search_files`, `write_file`).
+Computer-use, subagents, and the full Pro orchestration stack remain Pro
+features. The Tools toggle and workspace path are user-visible and real.
+
+## Connection settings
+
+Open **Settings** from the header, the connection card, or **View → Connection
+settings** to edit the base URL, model, and API key. The current key is never
+displayed; leave the key field blank to keep it, or use **Clear key** to remove
+it. Provider presets only prefill the form; nothing is saved until **Save** is
+pressed. A fresh install starts with “Add an API key in Settings” rather than
+failing a send.
+
+## Sessions
+
+The controller owns `sessions.json`; the host-side session rail and message
+surface read the same file. Each session has structured messages, so Markdown
+and code render without reparsing a flat transcript. The active session,
+message count, and model are restored on launch. Legacy three-slot
+`workspace.json` data is imported only when no session store exists.
 
 The old direct-window `source/app.d`/`LiteShell` path remains only as the
 explicit `direct-prototype` configuration. It is not the default and is not a
@@ -217,16 +253,32 @@ Output: `build/aurora-opencode-lite-v2-standalone.exe`.
 python -B verify.py
 ```
 
-The gate builds the host-scene app, runs HTTP cancellation, mock conversation,
-settings round-trip, and live scene reload with an in-flight stream; then it
-builds the standalone EXE and checks OS-only imports, subsystem, icon, size, and
-startup.
+`python -B verify.py` is the live check: it builds the controller plugin and
+validates the running window without opening another one. `python -B verify.py
+--dev` runs the minimized, isolated behavior matrix and verifies the live host
+is still present before and after. `--full` adds the release-only
+single-instance, crash-journal, and standalone packaging checks.
+
+The gate builds the host-scene app and controller, then exercises HTTP
+cancellation, session streaming, real session create/select/persistence,
+failed-send isolation, Enter-to-send, CLI control, single-instance and run
+journal behavior, controller supervision/restart, and a host-painted
+screenshot. It finishes by building the standalone EXE and checking OS-only
+imports, subsystem, icon, size, and startup.
 
 Latest measured release result:
 
-- size: `5,153,891` bytes;
+- size: `5,596,771` bytes;
 - imports: `advapi32`, `avrt`, `gdi32`, `kernel32`, `ole32`, `shell32`,
   `user32`, `winhttp`, `winmm`, `ws2_32`;
 - PE subsystem: `2` (WINDOWS);
 - embedded icon: `1`;
-- warm startup: median `115.0 ms`.
+- warm startup: median `158.8 ms`.
+
+## Expectations and development workflow
+
+The product contract and the live-development rules are in
+[EXPECTATIONS.md](EXPECTATIONS.md). In particular: never close or relaunch the
+live host to apply a scene/controller change, run every development host with an
+isolated instance group, state directory, control port, `--start-minimized`, and
+`--no-activate`, and use the control channel rather than desktop input.

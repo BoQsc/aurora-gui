@@ -129,6 +129,7 @@ final class GuiWindow : WidgetHost, NativeWindowSink
     private Widget _root;
     private Widget _focused;
     private Widget _hovered;
+    bool delegate(ref Event) globalKeyHandler;
     // Set for the release that follows a consumed dropdown-toggle press, so the
     // mouse-up does not re-hover (and re-light) the anchor the click closed.
     private bool _suppressHoverRefresh;
@@ -1885,6 +1886,8 @@ final class GuiWindow : WidgetHost, NativeWindowSink
                 return;
             }
         }
+        if (down && globalKeyHandler !is null && globalKeyHandler(event))
+            return;
         auto target = _focused !is null ? _focused : _root;
         // Tab: offer the key to the focused widget first. A text editor inserts
         // a tab, and an embedded page view moves focus between the page's own

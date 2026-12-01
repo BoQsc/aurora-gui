@@ -55,12 +55,51 @@ public string durableTaskPrompt(const ref ChatSession session,
 {
     import auroraopencode.taskstate : taskStateContext;
     import auroraopencode.goalmode : goalContinuationActive;
+    // A conversation with no recorded task owns no state block. Emitting one
+    // anyway put an internal checkpoint ahead of the human's answer contract
+    // and displaced the requested output format.
+    if (session.objective.length == 0 && session.taskSteps.length == 0 &&
+        session.nestedPlans.length == 0 && session.verificationStatus.length == 0 &&
+        session.goal.length == 0 && session.contract.id.length == 0) return "";
     auto state = taskStateContext(session);
     const current = latestActualUserRequest(session);
     if (current.length) state ~= "Current user request: " ~ checkpointSnippet(current, 2200) ~ "\n";
     if (goalContinuationActive(session))
         state ~= "Phase: returning to the active goal after its side request was answered. Do not repeat that answer.\n";
     if (session.goal.length) state ~= "Persistent goal (" ~ session.goalStatus ~ "): " ~ checkpointSnippet(session.goal, 1800) ~ "\n";
+    // The rewrite that moved task state into taskStateContext dropped the
+    // per-request directive. Without it the model reads an open checklist and
+    // resumes old work when the user asked a question, and treats a why-question
+    // as a one-off explanation. The directive is derived from the request, not
+    // from the plan, so it cannot invent new authority.
+    import auroraopencode.requestintent : answerOnlyRequest, holdRequest,
+        requestIntent, RequestIntent, workRestrictionRequest;
+    import auroraopencode.taskflow : taskInvestigation;
+    if (current.length && !goalContinuationActive(session))
+    {
+        if (workRestrictionRequest(current) || answerOnlyRequest(current) || taskInvestigation(session))
+            state ~= "The latest request asks for an explanation. Answer it from the evidence; do not resume " ~
+                "desktop actions or reconcile the older checklist. Preserve the parent objective, current step " ~
+                "and return point. The unfinished work remains recorded for resume.\n";
+        else if (holdRequest(current))
+            state ~= "The user asked to hold the work. Do not start, resume or continue it; keep the recorded " ~
+                "outcome, current step and return point for when they resume.\n";
+        else if (requestIntent(current) == RequestIntent.diagnosis)
+            state ~= "The latest request asks why. Diagnose the cause from evidence and resolve it with the " ~
+                "correct change; do not stop at an explanation. Preserve the current objective and unfinished " ~
+                "checklist, and do not resume desktop input that the user stopped. State the cause and the fix " ~
+                "you applied, or the concrete blocker.\n";
+        else if (session.contract.currentIntent == "continuation")
+            state ~= "The latest user message continues or corrects the current work. Treat its wording as " ~
+                "authoritative over the older objective: adopt the correction, retire the rejected approach, " ~
+                "reproduce the reported behavior, and continue until the requested outcome and its relevant " ~
+                "checks are complete. Do not stop at an explanation or mark the work complete while the user " ~
+                "reports the same failure.\n";
+        else
+            state ~= "The current request owns the work. Background tasks and paused goals add no obligations. " ~
+                "Preserve applicable requirements; complete the deliverable and its relevant checks before the " ~
+                "final reply.\n";
+    }
     return state;
 }
 

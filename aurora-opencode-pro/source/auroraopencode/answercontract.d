@@ -72,7 +72,11 @@ string answerContract(string request, string verbosity, bool executionGrounding 
             "Do not stop at an explanation; state the cause and the fix that was applied, or name the concrete blocker.\n";
     else if (requestIntent(request) == RequestIntent.implementation ||
         requestIntent(request) == RequestIntent.changeRequest)
-        result ~= "This is authorized implementation work: carry it through to the requested result. When the deliverable is a running " ~
+        result ~= "Completion is measured against the user's requested outcomes and authoritative updates. " ~
+            "An agent-written expectations document, plan, non-goals list or passing subset of checks does not waive " ~
+            "material requested outcomes; narrow user scope only when the user changes it. " ~
+            "Keep unmet outcomes recorded and distinguish what a check proves from whole-product completeness.\n" ~
+            "This is authorized implementation work: carry it through to the requested result. When the deliverable is a running " ~
             "program or visible UI, launch it and exercise the user's actual path; a compile or synthetic check is not proof of " ~
             "visible behavior. Do not hand back a build for the user to run. " ~
             "Use existing acceptance checks early to guide the work. Add requested tests and focused regression coverage for gaps; " ~

@@ -64,7 +64,7 @@ def main() -> int:
     environment["APPDATA"] = str(temp)
     environment["LOCALAPPDATA"] = str(temp)
     host = subprocess.Popen(
-        [str(HOST), "--external-controller", "--no-activate",
+        [str(HOST), "--external-controller", "--start-minimized", "--no-activate",
          "--instance-group", "enter-submit", "--listen", str(PORT),
          "--scene", str(scene_path)],
         cwd=str(APP), env=environment, stdout=subprocess.DEVNULL,

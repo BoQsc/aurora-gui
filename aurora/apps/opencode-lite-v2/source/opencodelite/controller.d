@@ -1,105 +1,246 @@
 module opencodelite.controller;
 
-import opencodelite.history : ConversationState, loadConversation, saveConversation;
+import opencodelite.clipboard : copyText;
 import opencodelite.messages : parseTranscript;
-import opencodelite.session : ChatSession, SessionEventKind;
-import opencodelite.settings : LiteSettings, openAiBaseUrl, openAiModel,
-    isOpenAiBaseUrl, isOpenCodeBaseUrl, openCodeBaseUrl, openCodeModel,
-    saveSettings, defaultSettingsPath;
+import opencodelite.session : ChatMessage, ChatSession, SessionEventKind;
+import opencodelite.settings : LiteSettings, isOpenAiBaseUrl,
+    isOpenCodeBaseUrl, loadSettings, openAiBaseUrl, openAiModel,
+    openCodeBaseUrl, openCodeModel, saveSettings;
+import opencodelite.workspaceopen : openWorkspace;
+import opencodelite.store : LiteMessage, LiteSession, SessionStore,
+    activeIndex, activeSessionId, loadStore, makeMessage, makeSession,
+    saveStore, sessionIndex, sessionTitle, touchSession;
+import opencodelite.http : ModelsResult, fetchModels;
 import std.conv : to;
-import core.thread : Thread;
-import core.time : seconds;
-import std.array : join, split;
-import std.datetime : Clock, SysTime;
-import std.file : dirEntries, exists, mkdirRecurse, readText,
-    SpanMode, thisExePath, timeLastModified, write;
+import std.datetime : Clock;
+import std.datetime.stopwatch : StopWatch;
+import std.file : exists, mkdirRecurse, readText, write;
 import std.json : JSONType, JSONValue, parseJSON;
-import std.path : buildPath, dirName, extension;
-import std.process : environment, spawnProcess;
-import std.string : indexOf, replace, splitLines, strip, toLower;
+import std.path : baseName, buildPath, dirName, extension, stripExtension;
+import std.string : indexOf, join, splitLines, startsWith, strip, toLower;
 
-/// The small host-facing surface the controller needs. Implementations are the
-/// embedded registry and an external host control client.
+/// The small host-facing surface the controller needs.
 interface LiteView
 {
     string text(string id);
     bool setText(string id, string text);
     bool setEnabled(string id, bool enabled);
+    bool setVisible(string id, bool visible);
+    bool setHeight(string id, int height);
     bool setActive(string id, bool active);
     bool activate(string id);
+    bool setMenu(string id, JSONValue[] items);
+    string pickFile(string title, string initialPath);
     bool closeHost();
 }
 
-private struct WorkspaceSlot
-{
-    string transcript = "New session.\n";
-    uint messages;
-    string lastPrompt;
-    bool failed;
-}
-
 /**
- * V2 is still host-rendered, but now owns a persistent conversation session,
- * explicit new-session/retry controls, and a richer session status.
+ * Aurora OpenCode Lite is a focused chat client: real sessions, real provider
+ * settings, structured messages, Markdown rendering, and streaming. It is not a
+ * tool-executing agent; that remains the Pro product.
  */
 final class LiteController
 {
     private LiteView _view;
-    private ChatSession _session;
     private LiteSettings _settings;
-    private string _transcript;
+    private ChatSession _session;
+    private SessionStore _store;
     private string _status = "Ready";
     private string _lastPrompt;
-    private uint _messages;
     private bool _lastFailed;
-    private WorkspaceSlot[3] _workspace;
-    private string[3] _workspaceNames = ["Main", "Research", "Scratch"];
-    private int _activeSlot;
-    private SysTime _lastRefresh;
+    private string _streamingId;
+    private string _toolActivity;
     private string[] _promptHistory;
     private int _historyIndex;
-    private string[] _searchLines;
+    private string[] _availableModels;
+    private string _lastSearch;
+    private bool _clearAllPending;
+    private bool _searchRestored;
     private int _searchIndex;
-    private string _sessionFilter;
-    private int _activeSessionIndex;
-    private int _sessionViewIndex = -1;
-    private bool _thinkingOn = true;
-    private bool _toolsOn;
-    private bool _planOn;
-    private bool _confirmClearKey;
-    private SysTime _clearKeyDeadline;
-    private bool _confirmDeleteWorkspace;
-    private SysTime _deleteWorkspaceDeadline;
-    private bool _confirmSaveKey;
-    private SysTime _saveKeyDeadline;
-    private SysTime _statusBannerUntil;
-    private int _paletteIndex;
-    private string _recentPaletteCommand;
-    private static immutable string[5] _paletteCommands = [
-        "Help", "Export", "Import", "New session", "Search"];
+    private int _searchTotal;
+    private string _queuedPrompt;
+    private string _approvalText;
+    private string _modelFilter;
+    private bool _testingConnection;
+    private bool _connectionDetails;
 
     this(LiteView view, LiteSettings settings)
     {
         _view = view;
         _settings = settings;
-        _thinkingOn = settings.thinkingOn;
-        _toolsOn = settings.toolsOn;
-        _planOn = settings.planOn;
+        _store = loadStore();
+        // Materialize the migrated (or first) session document so the host-side
+        // message list sees the same history as the controller.
+        persist();
+        applyActivePreferences();
         _session = new ChatSession(_settings);
-        const history = loadConversation();
-        _workspace[0] = WorkspaceSlot(history.transcript, history.messages,
-            history.lastPrompt, history.failed);
-        loadWorkspace();
-        loadActive();
-        if (_lastPrompt.length > 0)
+        restoreHistory();
+        int restored = active();
+        if (restored >= 0 && _store.sessions[cast(size_t) restored].draft.length > 0)
+            safeSetText("lite-input",
+                _store.sessions[cast(size_t) restored].draft);
+        if (_settings.apiKey.length == 0)
+            _status = "Add an API key in Settings";
+        refreshView();
+    }
+
+    private int active()
+    {
+        return activeIndex(_store);
+    }
+
+
+    private void saveActivePreferences()
+    {
+        int index = active();
+        if (index < 0)
+            return;
+        ref session = _store.sessions[cast(size_t) index];
+        session.model = _settings.model;
+        session.thinkingOn = _settings.thinkingOn;
+        session.thinkingSet = true;
+    }
+
+    private void applyActivePreferences()
+    {
+        int index = active();
+        if (index < 0)
+            return;
+        ref session = _store.sessions[cast(size_t) index];
+        if (session.model.length == 0)
+            session.model = _settings.model;
+        if (!session.thinkingSet)
         {
-            _promptHistory ~= _lastPrompt;
-            _historyIndex = 1;
+            session.thinkingOn = _settings.thinkingOn;
+            session.thinkingSet = true;
         }
+        _settings.model = session.model;
+        _settings.thinkingOn = session.thinkingOn;
+    }
+
+    private void restoreHistory()
+    {
+        int index = active();
+        if (index < 0)
+            return;
+        auto persisted = decodeProviderHistory(
+            _store.sessions[cast(size_t) index].providerHistory);
+        if (persisted.length > 0)
+        {
+            _session.restore(persisted);
+            return;
+        }
+        ChatMessage[] history;
+        foreach (message; _store.sessions[cast(size_t) index].messages)
+            if (message.role == "user" || message.role == "assistant")
+                history ~= ChatMessage(message.role, message.content,
+                    message.reasoning);
+        _session.restore(history);
+    }
+
+    private ChatMessage[] decodeProviderHistory(string json)
+    {
+        ChatMessage[] result;
+        if (json.length == 0)
+            return result;
+        try
+        {
+            const document = parseJSON(json);
+            if (document.type != JSONType.array)
+                return result;
+            foreach (item; document.array)
+            {
+                if (item.type != JSONType.object)
+                    continue;
+                string role;
+                string content;
+                string reasoning;
+                string toolCallsJson;
+                string toolCallId;
+                if (auto field = "role" in item.object)
+                    if (field.type == JSONType.string)
+                        role = field.str;
+                if (auto field = "content" in item.object)
+                    if (field.type == JSONType.string)
+                        content = field.str;
+                if (auto field = "reasoning" in item.object)
+                    if (field.type == JSONType.string)
+                        reasoning = field.str;
+                if (auto field = "toolCallsJson" in item.object)
+                    if (field.type == JSONType.string)
+                        toolCallsJson = field.str;
+                if (auto field = "toolCallId" in item.object)
+                    if (field.type == JSONType.string)
+                        toolCallId = field.str;
+                if (role.length > 0)
+                    result ~= ChatMessage(role, content, reasoning,
+                        toolCallsJson, toolCallId);
+            }
+        }
+        catch (Exception)
+        {
+        }
+        return result;
+    }
+
+    private string encodeProviderHistory(ChatMessage[] messages)
+    {
+        JSONValue[] encoded;
+        foreach (message; messages)
+        {
+            JSONValue item;
+            item["role"] = message.role;
+            item["content"] = message.content;
+            item["reasoning"] = message.reasoning;
+            item["toolCallsJson"] = message.toolCallsJson;
+            item["toolCallId"] = message.toolCallId;
+            encoded ~= JSONValue(item);
+        }
+        return JSONValue(encoded).toString();
+    }
+
+    private void saveProviderHistory()
+    {
+        int index = active();
+        if (index < 0)
+            return;
+        _store.sessions[cast(size_t) index].providerHistory =
+            encodeProviderHistory(_session.messages());
+    }
+
+    private LiteMessage* messageById(string id)
+    {
+        int index = active();
+        if (index < 0)
+            return null;
+        foreach (ref message; _store.sessions[cast(size_t) index].messages)
+            if (message.id == id)
+                return &message;
+        return null;
+    }
+
+    private void markStreamingStopped()
+    {
+        if (_streamingId.length == 0)
+            return;
+        if (auto message = messageById(_streamingId))
+        {
+            message.status = "stopped";
+            message.error = "";
+        }
+        _streamingId = "";
+        _toolActivity = "";
+    }
+
+    private void persist()
+    {
+        saveStore(_store);
     }
 
     void handleAction(string node, string action)
     {
+        if (action != "clear-all-chats")
+            _clearAllPending = false;
         if (action == "send")
         {
             if (_session.busy())
@@ -109,386 +250,731 @@ final class LiteController
         }
         else if (action == "stop")
             stop();
-        else if (action == "composer-clear")
+        else if (action == "retry")
+            retry();
+        else if (action == "clear")
+            clearSession();
+        else if (action == "export")
+            exportSession();
+        else if (action == "session-new" || action == "new-chat")
+            newSession();
+        else if (action == "focus-composer")
         {
-            safeSetText("lite-input", "");
-            setStatus("Composer cleared");
-            updateSession();
+            safeActivate("lite-input");
+            setStatus("Composer focused");
+        }
+        else if (action == "focus-search")
+        {
+            safeActivate("lite-search");
+            setStatus("Session search focused");
+        }
+        else if (action == "session-delete")
+            deleteSession();
+        else if (action == "session-changed")
+            sessionChanged();
+        else if (action == "settings-open")
+            safeActivate("settings-button");
+        else if (action == "session-search")
+            searchSessions();
+        else if (action == "refresh-models")
+            loadModels();
+        else if (action == "model-filter")
+            filterModels();
+        else if (action == "test-connection")
+            testConnection();
+        else if (action == "toggle-connection-details")
+        {
+            _connectionDetails = !_connectionDetails;
+            refreshView();
+            setStatus(_connectionDetails
+                ? "Connection details shown" : "Connection details hidden");
+        }
+        else if (action == "import")
+            importSession();
+        else if (action.startsWith("import-path:"))
+            importSession(action["import-path:".length .. $]);
+        else if (action == "copy-last")
+            copyLastReply();
+        else if (action == "copy-transcript")
+            copyTranscript();
+        else if (action == "copy-workspace")
+        {
+            const workspace = _settings.workspace.strip;
+            if (workspace.length == 0 || !exists(workspace))
+            {
+                setStatus(workspace.length == 0
+                    ? "Set a workspace first"
+                    : "Choose an existing workspace");
+                refreshView();
+                return;
+            }
+            setStatus(copyText(workspace)
+                ? "Copied workspace path" : "Clipboard unavailable");
+        }
+        else if (action == "open-workspace")
+        {
+            const workspace = _settings.workspace.strip;
+            if (workspace.length == 0 || !exists(workspace))
+            {
+                setStatus(workspace.length == 0
+                    ? "Set a workspace first"
+                    : "Choose an existing workspace");
+                refreshView();
+                return;
+            }
+            setStatus(openWorkspace(workspace)
+                ? "Opened workspace folder" : "Could not open workspace");
+        }
+        else if (action == "clear-search")
+            clearSearch();
+        else if (action == "clear-empty-chats")
+            clearEmptyChats();
+        else if (action == "clear-all-chats")
+            clearAllChats();
+        else if (action == "queue-prompt")
+            queuePrompt();
+        else if (action == "clear-queue")
+            clearQueue();
+        else if (action == "approve-write")
+        {
+            _session.approveWrite(true);
+            _approvalText = "";
+            refreshView();
+            setStatus("Write approved");
+        }
+        else if (action == "deny-write")
+        {
+            _session.approveWrite(false);
+            _approvalText = "";
+            refreshView();
+            setStatus("Write denied");
+        }
+        else if (action == "toggle-thinking")
+            toggleThinking();
+        else if (action == "toggle-tools")
+            toggleTools();
+        else if (action == "toggle-writes")
+            toggleWrites();
+        else if (action == "toggle-plan")
+            togglePlan();
+        else if (action == "regenerate")
+            retry();
+        else if (action == "about")
+            setStatus("Aurora OpenCode Lite · single-window chat client");
+        else if (action == "refresh")
+            refreshView();
+        else if (action == "help")
+            setStatus("Enter sends · Shift+Enter adds a line · search selects a conversation");
+        else if (action.startsWith("starter-prompt:"))
+        {
+            const prompt = action["starter-prompt:".length .. $];
+            const workspace = _settings.workspace.strip;
+            if (prompt == "Summarize this file" &&
+                (workspace.length == 0 || !exists(workspace)))
+            {
+                safeActivate("settings-button");
+                setStatus(workspace.length == 0
+                    ? "Set a workspace to summarize files"
+                    : "Choose an existing workspace");
+                refreshView();
+                return;
+            }
+            if (prompt == "Summarize this file" && !_settings.toolsOn)
+                toggleTools();
+            safeSetText("lite-input", prompt);
+            safeActivate("lite-input");
+            setStatus("Starter prompt ready");
+            refreshView();
+        }
+        else if (action == "preset-opencode")
+            applyPreset(true);
+        else if (action == "preset-openai")
+            applyPreset(false);
+        else if (action == "settings-changed")
+        {
+            _settings = loadSettings();
+            saveActivePreferences();
+            persist();
+            _session.updateSettings(_settings);
+            setStatus(_settings.apiKey.length > 0
+                ? "Settings saved" : "Add an API key in Settings");
+            refreshView();
         }
         else if (action == "history-prev")
             historyPrevious();
         else if (action == "history-next")
             historyNext();
-        else if (action == "workspace-search")
+        else if (action.startsWith("session-select:"))
+            selectSession(action["session-select:".length .. $]);
+        else if (action.startsWith("session-rename:"))
+            renameSession(action["session-rename:".length .. $]);
+        else if (action.startsWith("model-select:"))
+            selectModel(action["model-select:".length .. $]);
+    }
+
+    private void searchSessions()
+    {
+        const query = safeText("lite-search").strip;
+        if (_store.search != query)
         {
-            const query = safeText("lite-search").strip;
-            if (query.length == 0)
-            {
-                _sessionFilter = "";
-                _searchLines = [];
-                _searchIndex = 0;
-                safeSetText("search-result", "no matches");
-                setStatus("Search is empty");
-                updateSession();
-            }
-            else
-            {
-                const needle = query.toLower;
-                _sessionFilter = query;
-                _searchLines = [];
-                foreach (line; _transcript.splitLines)
-                    if (line.toLower.indexOf(needle) != -1)
-                        _searchLines ~= line.strip;
-                foreach (name; _workspaceNames)
-                    if (name.toLower.indexOf(needle) != -1)
-                        _searchLines ~= "Workspace: " ~ name;
-                _searchIndex = 0;
-                showSearchResult(query);
-                updateSession();
-            }
+            _store.search = query;
+            persist();
         }
-        else if (action == "search-prev")
-            searchPrevious();
-        else if (action == "search-next")
-            searchNext();
-        else if (action == "search-clear")
+        if (query.length == 0)
         {
-            safeSetText("lite-search", "");
-            _searchLines = [];
+            _lastSearch = "";
             _searchIndex = 0;
-            _sessionFilter = "";
-            safeSetText("search-result", "no matches");
-            setStatus("Search cleared");
-            updateSession();
-        }
-        else if (action == "session-pick-1")
-            pickSession(0);
-        else if (action == "session-pick-2")
-            pickSession(1);
-        else if (action == "session-pick-3")
-            pickSession(2);
-        else if (action == "session-all")
-        {
-            _sessionViewIndex = -1;
-            _activeSessionIndex = 0;
-            displayTranscript();
-            setStatus("Full history");
-            updateSession();
-        }
-        else if (action == "plan-open")
-            setStatus("Plan: Review sandbox 2 workspace · 1/4 steps");
-        else if (action == "plan-start")
-        {
-            if (!_session.busy())
-            {
-                safeSetText("lite-input",
-                    "Continue the current plan from the next step.");
-                setStatus("Plan continuation loaded");
-                updateSession();
-            }
-        }
-        else if (action == "toggle-thinking")
-        {
-            _thinkingOn = !_thinkingOn;
-            _settings.thinkingOn = _thinkingOn;
-            try saveSettings(_settings);
-            catch (Exception) {}
-            _session.updateSettings(_settings);
-            setStatus("Thinking " ~ (_thinkingOn ? "on" : "off"));
-            updateSession();
-        }
-        else if (action == "toggle-tools")
-        {
-            _toolsOn = !_toolsOn;
-            _settings.toolsOn = _toolsOn;
-            try saveSettings(_settings);
-            catch (Exception) {}
-            _session.updateSettings(_settings);
-            setStatus("Tools " ~ (_toolsOn ? "on" : "off"));
-            updateSession();
-        }
-        else if (action == "toggle-plan")
-        {
-            _planOn = !_planOn;
-            _settings.planOn = _planOn;
-            try saveSettings(_settings);
-            catch (Exception) {}
-            _session.updateSettings(_settings);
-            setStatus("Plan mode " ~ (_planOn ? "on" : "off"));
-            updateSession();
-        }
-        else if (action == "save")
-            saveConnection();
-        else if (action == "save-key")
-        {
-            const entered = safeText("lite-key").strip;
-            if (_settings.apiKey.length > 0 && entered.length > 0 &&
-                entered != _settings.apiKey && !_confirmSaveKey)
-            {
-                _confirmSaveKey = true;
-                _saveKeyDeadline = Clock.currTime() + 5.seconds;
-                setStatus("Confirm replace key");
-                return;
-            }
-            _confirmSaveKey = false;
-            saveKey();
-        }
-        else if (action == "clear-key")
-        {
-            if (!_confirmClearKey)
-            {
-                _confirmClearKey = true;
-                _clearKeyDeadline = Clock.currTime() + 5.seconds;
-                setStatus("Confirm clear key");
-                return;
-            }
-            _confirmClearKey = false;
-            _settings.apiKey = "";
-            _settings.openCodeKey = "";
-            _settings.openAiKey = "";
-            try
-            {
-                saveSettings(_settings);
-                updateKeyState();
-                updateSession();
-                setStatus("Key cleared");
-            }
-            catch (Exception error)
-                setStatus("Key error: " ~ error.msg);
-        }
-        else if (action == "cancel-clear-key")
-        {
-            _confirmClearKey = false;
-            setStatus("Key clear cancelled");
-        }
-        else if (action == "dismiss-banner")
-        {
-            _statusBannerUntil = SysTime.init;
-            safeSetText("key-clear-toast", "");
-        }
-        else if (action == "help")
-            setStatus("Enter sends | Shift+Enter newline | Esc stops | Ctrl+L focus");
-        else if (action == "audit-text")
-        {
-            auditTextFit();
-            setStatus("Text fit audit refreshed");
-        }
-        else if (action == "audit-credentials")
-            auditCredentials();
-        else if (action == "rebuild-request")
-            requestRebuild();
-        else if (action == "update-request")
-            checkForUpdate();
-        else if (action == "key-status")
-        {
-            if (safeActivate("settings-button"))
-                setStatus("Settings opened");
-            else
-                setStatus(_settings.apiKey.length > 0 ? "Key set" : "No key");
-        }
-        else if (action == "palette-next")
-            movePaletteFocus(1);
-        else if (action == "palette-prev")
-            movePaletteFocus(-1);
-        else if (action == "palette-run")
-            runPaletteCommand();
-        else if (action == "palette-clear-recent")
-            safeSetText("command-palette-recent", "Recent: none");
-        else if (action == "palette-restore-recent")
-        {
-            safeSetText("command-palette-recent",
-                _recentPaletteCommand.length > 0
-                    ? "Recent: " ~ _recentPaletteCommand
-                    : "Recent: none");
-            setStatus("Restored recent command");
-        }
-        else if (action == "palette-reset-status")
-        {
-            _recentPaletteCommand = "";
-            safeSetText("command-palette-recent", "Recent: none");
-            setStatus("Ready");
-        }
-        else if (action == "clear")
-            clearSession();
-        else if (action == "retry")
-            retryLast();
-        else if (action == "regenerate")
-            retryLast();
-        else if (action == "export")
-            exportSession();
-        else if (action == "import")
-            importSession();
-        else if (action == "session-1")
-            selectWorkspaceSlot(0);
-        else if (action == "session-2")
-            selectWorkspaceSlot(1);
-        else if (action == "session-3")
-            selectWorkspaceSlot(2);
-        else if (action == "workspace-rename")
-            renameWorkspace();
-        else if (action == "workspace-new")
-            newWorkspace();
-        else if (action == "workspace-delete")
-        {
-            if (!_confirmDeleteWorkspace)
-            {
-                _confirmDeleteWorkspace = true;
-                _deleteWorkspaceDeadline = Clock.currTime() + 5.seconds;
-                setStatus("Confirm clear workspace");
-                return;
-            }
-            _confirmDeleteWorkspace = false;
-            deleteWorkspace();
-        }
-        else if (action == "workspace-duplicate")
-            duplicateWorkspace();
-        else if (action == "preset-opencode")
-            applyPreset(openCodeBaseUrl, openCodeModel, "OpenCode API preset");
-        else if (action == "preset-openai")
-            applyPreset(openAiBaseUrl, openAiModel,
-                "OpenAI-compatible preset");
-        else if (action == "model-deepseek")
-            applyPreset(openCodeBaseUrl, openCodeModel, "DeepSeek selected");
-        else if (action == "model-gpt")
-            applyPreset(openAiBaseUrl, openAiModel, "GPT-4o mini selected");
-        else if (action == "reset-connection")
-            resetConnection();
-    }
-
-    private void applyPreset(string baseUrl, string model, string label)
-    {
-        if (isOpenCodeBaseUrl(_settings.baseUrl))
-            _settings.openCodeModelName = _settings.model;
-        else if (isOpenAiBaseUrl(_settings.baseUrl))
-            _settings.openAiModelName = _settings.model;
-        rememberKey();
-        _settings.baseUrl = baseUrl;
-        _settings.model = isOpenCodeBaseUrl(baseUrl)
-            ? (_settings.openCodeModelName.length > 0
-                ? _settings.openCodeModelName : model)
-            : (_settings.openAiModelName.length > 0
-                ? _settings.openAiModelName : model);
-        _settings.apiKey = isOpenCodeBaseUrl(baseUrl)
-            ? _settings.openCodeKey
-            : isOpenAiBaseUrl(baseUrl) ? _settings.openAiKey : "";
-        safeSetText("lite-base", baseUrl);
-        safeSetText("lite-model", _settings.model);
-        safeSetText("lite-key", "");
-        updateKeyState();
-        setStatus(label);
-        updateSession();
-        try
-        {
-            saveSettings(_settings);
-            _session.updateSettings(_settings);
-        }
-        catch (Exception error)
-            setStatus("Settings error: " ~ error.msg);
-    }
-
-    private void resetConnection()
-    {
-        _settings.baseUrl = openCodeBaseUrl;
-        _settings.model = _settings.openCodeModelName.length > 0
-            ? _settings.openCodeModelName : openCodeModel;
-        _settings.apiKey = _settings.openCodeKey;
-        safeSetText("lite-base", _settings.baseUrl);
-        safeSetText("lite-model", _settings.model);
-        safeSetText("lite-key", "");
-        try
-        {
-            saveSettings(_settings);
-            _session.updateSettings(_settings);
-            setStatus("Connection reset");
-        }
-        catch (Exception error)
-        {
-            setStatus("Reset error: " ~ error.msg);
-        }
-        updateKeyState();
-        updateSession();
-    }
-
-    private void rememberKey()
-    {
-        const entered = safeText("lite-key").strip;
-        if (entered.length > 0)
-            _settings.apiKey = entered;
-        if (isOpenCodeBaseUrl(_settings.baseUrl))
-            _settings.openCodeKey = _settings.apiKey;
-        else if (isOpenAiBaseUrl(_settings.baseUrl))
-            _settings.openAiKey = _settings.apiKey;
-    }
-
-    private bool saveConnection()
-    {
-        const viewBase = safeText("lite-base").strip;
-        const viewModel = safeText("lite-model").strip;
-        if (viewBase.length > 0)
-            _settings.baseUrl = viewBase;
-        if (viewModel.length > 0)
-            _settings.model = viewModel;
-        if (isOpenCodeBaseUrl(_settings.baseUrl))
-            _settings.openCodeModelName = _settings.model;
-        else if (isOpenAiBaseUrl(_settings.baseUrl))
-            _settings.openAiModelName = _settings.model;
-        const validBase = (_settings.baseUrl.length >= 8 &&
-            _settings.baseUrl[0 .. 8] == "https://") ||
-            (_settings.baseUrl.length >= 7 &&
-            _settings.baseUrl[0 .. 7] == "http://");
-        if (!validBase)
-        {
-            setStatus("Invalid base URL");
-            updateSession();
-            return false;
-        }
-        if (_settings.model.length == 0)
-        {
-            setStatus("Model is required");
-            updateSession();
-            return false;
-        }
-        rememberKey();
-        try
-        {
-            saveSettings(_settings);
-            _session.updateSettings(_settings);
-            safeSetText("lite-key", "");
-            updateKeyState();
-            setStatus("Settings saved · " ~ Clock.currTime().toString());
-            return true;
-        }
-        catch (Exception error)
-        {
-            setStatus("Settings error: " ~ error.msg);
-            return false;
-        }
-    }
-
-    private void saveKey()
-    {
-        const entered = safeText("lite-key").strip;
-        if (entered.length == 0)
-        {
-            setStatus("Enter an API key");
+            _searchTotal = 0;
+            safeSetText("search-results", "");
+            setStatus("Search is empty");
             return;
         }
-        _settings.apiKey = entered;
-        if (isOpenCodeBaseUrl(_settings.baseUrl))
-            _settings.openCodeKey = entered;
-        else if (isOpenAiBaseUrl(_settings.baseUrl))
-            _settings.openAiKey = entered;
+        const needle = query.toLower;
+        if (query != _lastSearch)
+        {
+            _lastSearch = query;
+            _searchIndex = 0;
+        }
+        int[] matches;
+        foreach (i, session; _store.sessions)
+        {
+            bool found = sessionTitle(session).toLower.indexOf(needle) >= 0;
+            if (!found)
+                foreach (message; session.messages)
+                    if (message.content.toLower.indexOf(needle) >= 0)
+                    {
+                        found = true;
+                        break;
+                    }
+            if (found)
+                matches ~= cast(int) i;
+        }
+        if (matches.length == 0)
+        {
+            safeSetText("search-results", "No matches");
+            setStatus("No conversations match \"" ~ query ~ "\"");
+            return;
+        }
+        _searchTotal = cast(int) matches.length;
+        if (_searchIndex >= matches.length)
+            _searchIndex = 0;
+        const target = matches[cast(size_t) _searchIndex];
+        ++_searchIndex;
+        const id = _store.sessions[cast(size_t) target].id;
+        selectSession(id);
+        safeSetText("search-results",
+            "Match " ~ to!string(_searchIndex) ~ "/" ~
+            to!string(matches.length) ~ " · " ~ query);
+        setStatus("Search: " ~ query);
+    }
+
+    private void loadModels()
+    {
+        if (_settings.apiKey.length == 0)
+        {
+            setStatus("Add an API key before loading models");
+            return;
+        }
+        setStatus("Loading models…");
+        const result = fetchModels(_settings.baseUrl, _settings.apiKey);
+        if (result.error.length > 0)
+        {
+            setStatus("Model list failed: " ~ result.error);
+            return;
+        }
+        _availableModels = result.models.dup;
+        refreshModelMenu();
+        setStatus("Loaded " ~ to!string(_availableModels.length) ~ " models");
+    }
+
+    private void testConnection()
+    {
+        if (_testingConnection)
+            return;
+        if (_settings.apiKey.length == 0)
+        {
+            setStatus("Add an API key before testing the connection");
+            return;
+        }
+        _testingConnection = true;
+        safeSetEnabled("connection-test", false);
+        safeSetText("connection-test", "Testing…");
+        safeSetText("connection-latency", "Testing connection…");
+        setStatus("Testing connection…");
+        StopWatch watch;
+        watch.start();
+        try
+        {
+            const result = fetchModels(_settings.baseUrl, _settings.apiKey);
+            const elapsed = watch.peek.total!"msecs";
+            if (result.error.length > 0)
+            {
+                safeSetText("connection-latency",
+                    "Failed in " ~ to!string(elapsed) ~ " ms");
+                setStatus("Connection failed: " ~ result.error);
+                return;
+            }
+            _availableModels = result.models.dup;
+            refreshModelMenu();
+            safeSetText("connection-latency",
+                "Connected in " ~ to!string(elapsed) ~ " ms");
+            setStatus("Connected · " ~ to!string(result.models.length) ~ " models");
+        }
+        catch (Exception error)
+        {
+            safeSetText("connection-latency",
+                "Failed in " ~ to!string(watch.peek.total!"msecs") ~ " ms");
+            setStatus("Connection failed: " ~ error.msg);
+        }
+        finally
+        {
+            _testingConnection = false;
+            safeSetText("connection-test", "Test connection");
+            refreshView();
+        }
+    }
+
+    private void applyPreset(bool openCode)
+    {
+        if (openCode)
+        {
+            _settings.baseUrl = openCodeBaseUrl;
+            _settings.model = _settings.openCodeModelName.length > 0
+                ? _settings.openCodeModelName : openCodeModel;
+            _settings.apiKey = _settings.openCodeKey;
+        }
+        else
+        {
+            _settings.baseUrl = openAiBaseUrl;
+            _settings.model = _settings.openAiModelName.length > 0
+                ? _settings.openAiModelName : openAiModel;
+            _settings.apiKey = _settings.openAiKey;
+        }
         try
         {
             saveSettings(_settings);
             _session.updateSettings(_settings);
-            safeSetText("lite-key", "");
-            updateKeyState();
-            updateSession();
-            setStatus("Key saved");
+            saveActivePreferences();
+            persist();
+            refreshView();
+            setStatus(openCode ? "OpenCode profile selected"
+                : "OpenAI profile selected");
         }
         catch (Exception error)
-            setStatus("Key error: " ~ error.msg);
+            setStatus("Settings error: " ~ error.msg);
+    }
+
+    private void selectModel(string model)
+    {
+        const name = model.strip;
+        if (name.length == 0)
+            return;
+        _settings.model = name;
+        _modelFilter = "";
+        safeSetText("model-filter", "");
+        if (isOpenCodeBaseUrl(_settings.baseUrl))
+            _settings.openCodeModelName = name;
+        else if (isOpenAiBaseUrl(_settings.baseUrl))
+            _settings.openAiModelName = name;
+        try
+        {
+            saveSettings(_settings);
+            _session.updateSettings(_settings);
+            saveActivePreferences();
+            persist();
+            refreshView();
+            setStatus("Model: " ~ name);
+        }
+        catch (Exception error)
+            setStatus("Model save failed: " ~ error.msg);
+    }
+
+    private void toggleThinking()
+    {
+        _settings.thinkingOn = !_settings.thinkingOn;
+        try
+        {
+            saveSettings(_settings);
+            _session.updateSettings(_settings);
+            saveActivePreferences();
+            persist();
+            refreshView();
+            setStatus(_settings.thinkingOn ? "Thinking enabled"
+                : "Thinking disabled");
+        }
+        catch (Exception error)
+            setStatus("Thinking save failed: " ~ error.msg);
+    }
+
+    private void toggleTools()
+    {
+        _settings.toolsOn = !_settings.toolsOn;
+        try
+        {
+            saveSettings(_settings);
+            _session.updateSettings(_settings);
+            saveActivePreferences();
+            persist();
+            refreshView();
+            setStatus(_settings.toolsOn
+                ? "Workspace tools enabled" : "Workspace tools disabled");
+        }
+        catch (Exception error)
+            setStatus("Tools save failed: " ~ error.msg);
+    }
+
+    private void toggleWrites()
+    {
+        _settings.allowWrites = !_settings.allowWrites;
+        try
+        {
+            saveSettings(_settings);
+            _session.updateSettings(_settings);
+            refreshView();
+            setStatus(_settings.allowWrites
+                ? "Workspace writes enabled" : "Workspace writes disabled");
+        }
+        catch (Exception error)
+            setStatus("Writes save failed: " ~ error.msg);
+    }
+
+    private void togglePlan()
+    {
+        _settings.planOn = !_settings.planOn;
+        try
+        {
+            saveSettings(_settings);
+            _session.updateSettings(_settings);
+            refreshView();
+            setStatus(_settings.planOn
+                ? "Plan mode enabled" : "Plan mode disabled");
+        }
+        catch (Exception error)
+            setStatus("Plan save failed: " ~ error.msg);
+    }
+
+    private void queuePrompt()
+    {
+        if (!_session.busy())
+        {
+            send();
+            return;
+        }
+        const prompt = safeText("lite-input").strip;
+        if (prompt.length == 0)
+            return;
+        _queuedPrompt = prompt;
+        safeSetText("lite-input", "");
+        setStatus("Follow-up queued; it will send after this reply");
+        refreshView();
+    }
+
+    private void clearQueue()
+    {
+        if (_queuedPrompt.length == 0)
+        {
+            setStatus("Queue is already empty");
+            return;
+        }
+        _queuedPrompt = "";
+        refreshView();
+        setStatus("Queued follow-up cleared");
+    }
+
+    private void refreshModelMenu()
+    {
+        JSONValue[] items;
+        void addItem(string label, string action)
+        {
+            JSONValue item;
+            item["label"] = label;
+            item["action"] = action;
+            items ~= item;
+        }
+        void addSeparator()
+        {
+            JSONValue item;
+            item["separator"] = true;
+            items ~= item;
+        }
+        const filter = _modelFilter.toLower;
+        bool matched;
+        foreach (model; _availableModels)
+        {
+            if (filter.length > 0 && model.toLower.indexOf(filter) < 0)
+                continue;
+            JSONValue item;
+            item["label"] = model;
+            item["action"] = "model-select:" ~ model;
+            if (model == _settings.model)
+                item["checked"] = true;
+            items ~= item;
+            matched = true;
+        }
+        if (!matched && _availableModels.length > 0)
+            addItem("No matching models", "refresh-models");
+        if (_availableModels.length > 0)
+            addSeparator();
+        addItem("Refresh model list", "refresh-models");
+        try
+        {
+            _view.setMenu("model-menu", items);
+            _view.setText("model-menu", _settings.model);
+        }
+        catch (Exception)
+        {
+        }
+        string meta = _availableModels.length == 0
+            ? "No model list yet"
+            : to!string(_availableModels.length) ~
+                (_availableModels.length == 1 ? " model" : " models") ~
+                " · " ~ _settings.model;
+        if (_modelFilter.length > 0)
+            meta ~= " · filter: " ~ _modelFilter;
+        safeSetText("model-meta", meta);
+    }
+
+    private void filterModels()
+    {
+        _modelFilter = safeText("model-filter").strip;
+        refreshModelMenu();
+        setStatus(_modelFilter.length == 0
+            ? "Model filter cleared"
+            : "Filtering models: " ~ _modelFilter);
+    }
+
+    private void copyLastReply()
+    {
+        int index = active();
+        if (index < 0)
+            return;
+        foreach_reverse (message; _store.sessions[cast(size_t) index].messages)
+            if (message.role == "assistant" && message.content.length > 0)
+            {
+                setStatus(copyText(message.content)
+                    ? "Copied last reply" : "Clipboard unavailable");
+                return;
+            }
+        setStatus("No assistant reply to copy");
+    }
+
+    private void copyTranscript()
+    {
+        int index = active();
+        if (index < 0)
+        {
+            setStatus("No conversation to copy");
+            return;
+        }
+        string[] parts;
+        foreach (message; _store.sessions[cast(size_t) index].messages)
+        {
+            const role = message.role == "user" ? "You" : "Aurora";
+            parts ~= "## " ~ role ~ "\n\n" ~ message.content;
+            if (message.error.length > 0)
+                parts ~= "> Error: " ~ message.error;
+        }
+        if (parts.length == 0)
+        {
+            setStatus("No conversation to copy");
+            return;
+        }
+        setStatus(copyText(parts.join("\n\n"))
+            ? "Copied transcript" : "Clipboard unavailable");
+    }
+
+    private void clearSearch()
+    {
+        _lastSearch = "";
+        _searchIndex = 0;
+        _searchTotal = 0;
+        if (_store.search.length > 0)
+        {
+            _store.search = "";
+            persist();
+        }
+        safeSetText("search-results", "");
+        safeSetText("lite-search", "");
+        setStatus("Search cleared");
+    }
+
+    private void clearEmptyChats()
+    {
+        int removed;
+        SessionStore next;
+        next.activeId = _store.activeId;
+        foreach (session; _store.sessions)
+        {
+            const blank = session.messages.length == 0 &&
+                session.draft.strip.length == 0 &&
+                session.name.strip == "New chat" &&
+                !session.pinned && !session.archived;
+            if (blank && session.id != _store.activeId)
+            {
+                ++removed;
+                continue;
+            }
+            next.sessions ~= session;
+        }
+        if (removed == 0)
+        {
+            setStatus("No empty conversations to clear");
+            return;
+        }
+        _store = next;
+        persist();
+        refreshView();
+        setStatus("Removed " ~ to!string(removed) ~ " empty conversations");
+    }
+
+    private void clearAllChats()
+    {
+        if (!_clearAllPending)
+        {
+            _clearAllPending = true;
+            setStatus("Run Clear all conversations again to confirm");
+            return;
+        }
+        _clearAllPending = false;
+        if (_session.busy())
+            _session.cancel();
+        auto fresh = makeSession();
+        fresh.model = _settings.model;
+        fresh.thinkingOn = _settings.thinkingOn;
+        fresh.thinkingSet = true;
+        SessionStore next;
+        next.activeId = fresh.id;
+        next.sessions ~= fresh;
+        _store = next;
+        _store.search = "";
+        _lastSearch = "";
+        _searchIndex = 0;
+        _searchTotal = 0;
+        _queuedPrompt = "";
+        _lastFailed = false;
+        _toolActivity = "";
+        _approvalText = "";
+        _streamingId = "";
+        _session = new ChatSession(_settings);
+        safeSetText("lite-search", "");
+        safeSetText("search-results", "");
+        safeSetText("lite-input", "");
+        persist();
+        refreshView();
+        setStatus("All conversations cleared");
+    }
+
+    private void importSession()
+    {
+        importSession(_view.pickFile("Import conversation", ""));
+    }
+
+    private void importSession(string path)
+    {
+        if (path.length == 0)
+            return;
+        try
+        {
+            const content = readText(path);
+            auto messages = parseImported(content, path);
+            if (messages.length == 0)
+            {
+                setStatus("Import found no messages");
+                return;
+            }
+            auto session = makeSession(stripExtension(baseName(path)));
+            session.messages = messages;
+            session.model = _settings.model;
+            session.thinkingOn = _settings.thinkingOn;
+            session.thinkingSet = true;
+            session.createdAt = Clock.currTime().toString();
+            session.updatedAt = session.createdAt;
+            _store.sessions ~= session;
+            _store.activeId = session.id;
+            persist();
+            _session = new ChatSession(_settings);
+            restoreHistory();
+            refreshView();
+            setStatus("Imported " ~ to!string(messages.length) ~ " messages");
+        }
+        catch (Exception error)
+            setStatus("Import failed: " ~ error.msg);
+    }
+
+    private LiteMessage[] parseImported(string content, string path)
+    {
+        LiteMessage[] messages;
+        if (extension(path) == ".json")
+        {
+            try
+            {
+                const document = parseJSON(content);
+                JSONValue[] rows;
+                if (document.type == JSONType.array)
+                    rows = document.array.dup;
+                else if (auto value = "messages" in document.object)
+                    if (value.type == JSONType.array)
+                        rows = value.array.dup;
+                foreach (row; rows)
+                {
+                    if (row.type != JSONType.object)
+                        continue;
+                    string role;
+                    string text;
+                    if (auto value = "role" in row.object)
+                        if (value.type == JSONType.string)
+                            role = value.str;
+                    if (auto value = "content" in row.object)
+                        if (value.type == JSONType.string)
+                            text = value.str;
+                    if (role.length == 0 || text.length == 0)
+                        continue;
+                    messages ~= makeMessage(role == "user" ? "user" : "assistant",
+                        text);
+                }
+                if (messages.length > 0)
+                    return messages;
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        string role;
+        string body;
+        void flush()
+        {
+            const text = body.strip;
+            if (text.length > 0)
+                messages ~= makeMessage(role == "user" ? "user" : "assistant",
+                    text);
+            body = "";
+        }
+        foreach (line; content.splitLines)
+        {
+            const header = line.strip;
+            if (header == "## You" || header == "You:")
+            {
+                flush();
+                role = "user";
+            }
+            else if (header == "## Aurora" || header == "## Assistant" ||
+                header == "Assistant:")
+            {
+                flush();
+                role = "assistant";
+            }
+            else
+                body ~= line ~ "\n";
+        }
+        flush();
+        if (messages.length > 0)
+            return messages;
+
+        foreach (message; parseTranscript(content))
+            messages ~= makeMessage(
+                message.role == "user" ? "user" : "assistant", message.body);
+        return messages;
     }
 
     private void send()
@@ -498,254 +984,239 @@ final class LiteController
         const prompt = safeText("lite-input").strip;
         if (prompt.length == 0)
             return;
-        if (!saveConnection())
-            return;
+        sendPrompt(prompt);
+    }
+
+    private void sendPrompt(string prompt)
+    {
         if (_settings.apiKey.length == 0)
         {
-            setStatus("Add an API key to send");
-            updateSession();
+            setStatus("Add an API key in Settings");
             return;
         }
+        int index = active();
+        if (index < 0)
+        {
+            newSession();
+            index = active();
+        }
+        saveActivePreferences();
+        restoreHistory();
+        ref session = _store.sessions[cast(size_t) index];
+        session.draft = "";
+        if (session.name.length == 0 || session.name == "New chat")
+            session.name = titleFromPrompt(prompt);
+        session.messages ~= makeMessage("user", prompt, "done");
+        auto placeholder = makeMessage("assistant", "", "streaming");
+        _streamingId = placeholder.id;
+        session.messages ~= placeholder;
+        touchSession(session);
         _lastPrompt = prompt;
         _lastFailed = false;
-        ++_messages;
-
-        const stamp = Clock.currTime().toString();
-        _sessionViewIndex = -1;
-        _transcript ~= "\n[" ~ stamp ~ "] You: " ~ prompt ~
-            "\n[" ~ stamp ~ "] Assistant: ";
-        safeSetText("lite-input", "");
-        setStatus("Waiting for response...");
-        safeSetText("lite-send", "Stop");
-        updateSession();
+        if (_promptHistory.length == 0 ||
+            _promptHistory[$ - 1] != prompt)
+            _promptHistory ~= prompt;
+        _historyIndex = cast(int) _promptHistory.length;
         persist();
+        safeSetText("lite-input", "");
+        setStatus("Generating…");
+        refreshView();
         _session.send(prompt);
     }
 
-    private void retryLast()
+    private void retry()
     {
-        if (_lastPrompt.length == 0 || _session.busy())
+        if (_session.busy())
             return;
-        safeSetText("lite-input", _lastPrompt);
-        send();
-    }
-
-    private string workspacePath()
-    {
-        return buildPath(dirName(defaultSettingsPath()), "workspace.json");
-    }
-
-    private void loadActive()
-    {
-        _transcript = _workspace[_activeSlot].transcript;
-        _messages = _workspace[_activeSlot].messages;
-        _lastPrompt = _workspace[_activeSlot].lastPrompt;
-        _lastFailed = _workspace[_activeSlot].failed;
-        _sessionViewIndex = -1;
-        _activeSessionIndex = 0;
-    }
-
-    private string displayTranscript()
-    {
-        if (_transcript.strip.length == 0 || _transcript.strip == "New session.")
-            return publishConversation(
-                "No messages yet.\n\nStart a conversation below.");
-        auto messages = parseTranscript(_transcript);
-        if (_sessionViewIndex >= 0)
-        {
-            const indices = recentSessionMessageIndices();
-            if (_sessionViewIndex < indices.length)
-            {
-                const start = indices[_sessionViewIndex];
-                size_t end = messages.length;
-                foreach (i; start + 1 .. messages.length)
-                    if (messages[i].role == "user")
-                    {
-                        end = i;
-                        break;
-                    }
-                messages = messages[start .. end];
-            }
-        }
-        string source = _transcript;
-        if (messages.length > 0)
-        {
-            string[] sections;
-            foreach (message; messages)
-            {
-                const role = message.role == "user" ? "YOU" :
-                    message.role == "assistant" ? "ASSISTANT" : "SYSTEM";
-                sections ~= role ~
-                    (message.timestamp.length > 0 ? "  ·  " ~ message.timestamp : "") ~
-                    "\n" ~ message.body;
-            }
-            source = sections.join("\n\n");
-        }
-        const clean = source
-            .replace("**", "")
-            .replace("```", "")
-            .replace("`", "")
-            .replace("*", "")
-            .replace("[error]", "ERROR")
-            .replace("[stopped]", "STOPPED");
-        if (clean.strip.length == 0)
-            return "No messages yet.\n\nStart a conversation below.";
-        string[] wrapped;
-        foreach (line; clean.splitLines)
-        {
-            auto shaped = line;
-            if (shaped.length >= 2 && shaped[0 .. 2] == "# ")
-                shaped = shaped[2 .. $];
-            else if (shaped.length >= 2 && shaped[0 .. 2] == "- ")
-                shaped = "• " ~ shaped[2 .. $];
-            if (shaped.length <= 80)
-            {
-                wrapped ~= shaped;
-                continue;
-            }
-            string current;
-            foreach (word; shaped.split(" "))
-            {
-                if (current.length == 0)
-                    current = word;
-                else if (current.length + 1 + word.length <= 80)
-                    current ~= " " ~ word;
-                else
-                {
-                    wrapped ~= current;
-                    current = word;
-                }
-            }
-            wrapped ~= current;
-        }
-        return publishConversation(wrapped.join("\n"));
-    }
-
-    private string publishConversation(string text)
-    {
-        try
-        {
-            const path = buildPath(environment.get("LOCALAPPDATA", ""),
-                "AuroraOpenCodeLiteV2", "conversation.txt");
-            write(path, text);
-        }
-        catch (Exception)
-        {
-        }
-        return text;
-    }
-
-    private void syncActive()
-    {
-        _workspace[_activeSlot].transcript = _transcript;
-        _workspace[_activeSlot].messages = _messages;
-        _workspace[_activeSlot].lastPrompt = _lastPrompt;
-        _workspace[_activeSlot].failed = _lastFailed;
-    }
-
-    private void loadWorkspace()
-    {
-        const path = workspacePath();
-        if (!exists(path))
+        int index = active();
+        if (index < 0)
             return;
-        try
-        {
-            const document = parseJSON(readText(path));
-            if (auto rows = "slots" in document.object)
-            {
-                size_t index;
-                foreach (row; rows.array)
-                {
-                    if (index >= _workspace.length)
-                        break;
-                    _workspace[index].transcript = row["transcript"].str;
-                    _workspace[index].messages =
-                        cast(uint) row["messages"].integer;
-                    _workspace[index].lastPrompt = row["lastPrompt"].str;
-                    _workspace[index].failed = row["failed"].get!bool;
-                    ++index;
-                }
-            }
-            if (auto active = "active" in document.object)
-                _activeSlot = cast(int) active.integer;
-            if (auto names = "names" in document.object)
-            {
-                size_t nameIndex;
-                foreach (name; names.array)
-                {
-                    if (nameIndex >= _workspaceNames.length)
-                        break;
-                    if (name.type == JSONType.string)
-                        _workspaceNames[nameIndex] = name.str;
-                    ++nameIndex;
-                }
-            }
-            if (_activeSlot < 0 || _activeSlot >= _workspace.length)
-                _activeSlot = 0;
-        }
-        catch (Exception)
-        {
-        }
+        ref session = _store.sessions[cast(size_t) index];
+        int lastUser = -1;
+        foreach (i, message; session.messages)
+            if (message.role == "user")
+                lastUser = cast(int) i;
+        if (lastUser < 0)
+            return;
+        const prompt = session.messages[cast(size_t) lastUser].content;
+        if (lastUser + 1 < cast(int) session.messages.length)
+            session.messages = session.messages[0 .. cast(size_t) lastUser + 1];
+        ChatMessage[] history;
+        foreach (message; session.messages)
+            if (message.role == "user" || message.role == "assistant")
+                history ~= ChatMessage(message.role, message.content);
+        _session = new ChatSession(_settings);
+        _session.restore(history);
+        auto placeholder = makeMessage("assistant", "", "streaming");
+        _streamingId = placeholder.id;
+        session.messages ~= placeholder;
+        touchSession(session);
+        _lastPrompt = prompt;
+        _lastFailed = false;
+        persist();
+        setStatus("Retrying…");
+        refreshView();
+        _session.send(prompt, false);
     }
 
-    private void saveWorkspace()
+    private void stop()
     {
-        try
-        {
-            const path = workspacePath();
-            const directory = dirName(path);
-            if (!exists(directory))
-                mkdirRecurse(directory);
-            JSONValue document;
-            document["active"] = JSONValue(cast(long) _activeSlot);
-            JSONValue[] nameValues;
-            foreach (name; _workspaceNames)
-                nameValues ~= JSONValue(name);
-            document["names"] = JSONValue(nameValues);
-            JSONValue[] rows;
-            foreach (slot; _workspace)
-            {
-                JSONValue row;
-                row["transcript"] = slot.transcript;
-                row["messages"] = JSONValue(cast(long) slot.messages);
-                row["lastPrompt"] = slot.lastPrompt;
-                row["failed"] = JSONValue(slot.failed);
-                rows ~= JSONValue(row);
-            }
-            document["slots"] = JSONValue(rows);
-            write(path, document.toString() ~ "\n");
-        }
-        catch (Exception)
-        {
-        }
+        if (!_session.busy())
+            return;
+        _session.cancel();
+        setStatus("Stopping…");
     }
 
-    private void selectWorkspaceSlot(int index)
+    private void clearSession()
     {
-        if (index < 0 || index >= _workspace.length || index == _activeSlot)
+        int index = active();
+        if (index < 0)
             return;
         if (_session.busy())
             _session.cancel();
-        syncActive();
-        _activeSlot = index;
-        loadActive();
-        safeSetText("lite-input", "");
-        safeSetText("lite-send", "Send");
-        setStatus("Workspace " ~ to!string(index + 1));
-        updateSession();
+        ref session = _store.sessions[cast(size_t) index];
+        session.messages.length = 0;
+        session.name = "New chat";
+        touchSession(session);
+        _streamingId = "";
         persist();
+        _session = new ChatSession(_settings);
+        safeSetText("lite-input", "");
+        setStatus("New conversation");
+        refreshView();
     }
 
-    private void renameWorkspace()
+    private void newSession()
     {
-        const name = safeText("lite-input").strip;
-        if (name.length == 0)
-            return;
-        _workspaceNames[_activeSlot] = name;
-        safeSetText("lite-input", "");
-        setStatus("Workspace renamed");
-        updateSession();
+        const current = active();
+        if (current >= 0)
+        {
+            _store.sessions[cast(size_t) current].draft =
+                safeText("lite-input");
+            saveActivePreferences();
+            auto currentSession = _store.sessions[cast(size_t) current];
+            if (currentSession.messages.length == 0 &&
+                currentSession.draft.strip.length == 0 &&
+                currentSession.name.strip == "New chat" &&
+                !currentSession.pinned && !currentSession.archived)
+            {
+                setStatus("Already on a new conversation");
+                refreshView();
+                return;
+            }
+        }
+        if (_session.busy())
+        {
+            _session.cancel();
+            markStreamingStopped();
+        }
+        auto session = makeSession();
+        session.model = _settings.model;
+        session.thinkingOn = _settings.thinkingOn;
+        session.thinkingSet = true;
+        _store.sessions ~= session;
+        _store.activeId = session.id;
+        _streamingId = "";
         persist();
+        _session = new ChatSession(_settings);
+        safeSetText("lite-input", "");
+        setStatus("New conversation");
+        refreshView();
+    }
+
+    private void selectSession(string id)
+    {
+        const index = sessionIndex(_store, id);
+        if (index < 0)
+            return;
+        const current = active();
+        if (current >= 0 &&
+            _store.sessions[cast(size_t) current].id == _store.activeId)
+        {
+            _store.sessions[cast(size_t) current].draft =
+                safeText("lite-input");
+            saveActivePreferences();
+        }
+        if (_session.busy())
+        {
+            _session.cancel();
+            markStreamingStopped();
+        }
+        _store.activeId = id;
+        _streamingId = "";
+        applyActivePreferences();
+        persist();
+        try
+        {
+            saveSettings(_settings);
+        }
+        catch (Exception)
+        {
+        }
+        _session = new ChatSession(_settings);
+        restoreHistory();
+        safeSetText("lite-input",
+            _store.sessions[cast(size_t) index].draft);
+        setStatus("Ready");
+        refreshView();
+    }
+
+    private void renameSession(string name)
+    {
+        const trimmed = name.strip;
+        if (trimmed.length == 0)
+            return;
+        int index = active();
+        if (index < 0)
+            return;
+        _store.sessions[cast(size_t) index].name = trimmed;
+        touchSession(_store.sessions[cast(size_t) index]);
+        persist();
+        refreshView();
+    }
+
+    private void deleteSession()
+    {
+        int index = active();
+        if (index < 0)
+            return;
+        if (_session.busy())
+        {
+            _session.cancel();
+            markStreamingStopped();
+        }
+        _store.sessions = _store.sessions[0 .. cast(size_t) index] ~
+            _store.sessions[cast(size_t) index + 1 .. $];
+        if (_store.sessions.length == 0)
+            _store.sessions ~= makeSession();
+        _store.activeId = _store.sessions[0].id;
+        _streamingId = "";
+        applyActivePreferences();
+        persist();
+        _session = new ChatSession(_settings);
+        restoreHistory();
+        safeSetText("lite-input", "");
+        setStatus("Conversation deleted");
+        refreshView();
+    }
+
+    private void sessionChanged()
+    {
+        const activeId = _store.activeId;
+        _store = loadStore();
+        if (sessionIndex(_store, activeId) < 0)
+            _store.activeId = _store.sessions.length > 0
+                ? _store.sessions[0].id : "";
+        if (_session.busy())
+        {
+            _session.cancel();
+            _streamingId = "";
+        }
+        applyActivePreferences();
+        _session = new ChatSession(_settings);
+        restoreHistory();
+        persist();
+        refreshView();
     }
 
     private void historyPrevious()
@@ -754,706 +1225,333 @@ final class LiteController
             return;
         if (_historyIndex > 0)
             --_historyIndex;
-        safeSetText("lite-input", _promptHistory[_historyIndex]);
-        updateSession();
-    }
-
-    private void movePaletteFocus(int direction)
-    {
-        _paletteIndex = (_paletteIndex + direction +
-            cast(int) _paletteCommands.length) % cast(int) _paletteCommands.length;
-        safeSetText("command-palette-selected",
-            "Focus: " ~ _paletteCommands[_paletteIndex]);
-        setStatus("Command focus: " ~ _paletteCommands[_paletteIndex]);
-    }
-
-    private void runPaletteCommand()
-    {
-        switch (_paletteIndex)
-        {
-        case 0: handleAction("", "help"); break;
-        case 1: handleAction("", "export"); break;
-        case 2: handleAction("", "import"); break;
-        case 3: handleAction("", "clear"); break;
-        case 4: handleAction("", "workspace-search"); break;
-        default: break;
-        }
-        _recentPaletteCommand = _paletteCommands[_paletteIndex];
-        safeSetText("command-palette-recent",
-            "Recent: " ~ _paletteCommands[_paletteIndex]);
+        safeSetText("lite-input",
+            _promptHistory[cast(size_t) _historyIndex]);
     }
 
     private void historyNext()
     {
         if (_promptHistory.length == 0)
             return;
-        if (_historyIndex < _promptHistory.length)
+        if (_historyIndex < cast(int) _promptHistory.length)
             ++_historyIndex;
         safeSetText("lite-input",
-            _historyIndex == _promptHistory.length
-                ? ""
-                : _promptHistory[_historyIndex]);
-        updateSession();
-    }
-
-    private void showSearchResult(string query)
-    {
-        if (_searchLines.length == 0)
-        {
-            safeSetText("search-result", "no matches");
-            setStatus(query ~ ": 0 matches");
-            return;
-        }
-        safeSetText("search-result",
-            "match " ~ to!string(_searchIndex + 1) ~ "/" ~
-            to!string(_searchLines.length) ~ ": " ~
-            _searchLines[_searchIndex]);
-        setStatus(query ~ ": match " ~ to!string(_searchIndex + 1) ~
-            "/" ~ to!string(_searchLines.length));
-    }
-
-    private void pickSession(int index)
-    {
-        if (index < 0 || index >= _workspace.length)
-            return;
-        selectWorkspaceSlot(index);
-    }
-
-    private void searchPrevious()
-    {
-        if (_searchLines.length == 0)
-            return;
-        _searchIndex = (_searchIndex - 1 + cast(int) _searchLines.length) %
-            cast(int) _searchLines.length;
-        showSearchResult(safeText("lite-search").strip);
-    }
-
-    private void searchNext()
-    {
-        if (_searchLines.length == 0)
-            return;
-        _searchIndex = (_searchIndex + 1) % cast(int) _searchLines.length;
-        showSearchResult(safeText("lite-search").strip);
-    }
-
-    private void newWorkspace()
-    {
-        syncActive();
-        int target = -1;
-        foreach (i; 0 .. _workspace.length)
-            if (i != _activeSlot && _workspace[i].messages == 0 &&
-                _workspace[i].transcript.strip == "New session.")
-            {
-                target = cast(int) i;
-                break;
-            }
-        if (target < 0)
-        {
-            setStatus("No empty workspace slot");
-            return;
-        }
-        _activeSlot = target;
-        _workspace[target] = WorkspaceSlot();
-        _workspaceNames[target] = "Workspace " ~ to!string(target + 1);
-        loadActive();
-        safeSetText("lite-input", "");
-        setStatus("Created " ~ _workspaceNames[target]);
-        updateSession();
-        persist();
-    }
-
-    private void deleteWorkspace()
-    {
-        _confirmDeleteWorkspace = false;
-        _workspace[_activeSlot] = WorkspaceSlot();
-        _workspaceNames[_activeSlot] = "Empty";
-        loadActive();
-        safeSetText("lite-input", "");
-        setStatus("Workspace deleted");
-        updateSession();
-        persist();
-    }
-
-    private void duplicateWorkspace()
-    {
-        syncActive();
-        int target = -1;
-        foreach (i; 0 .. _workspace.length)
-            if (i != _activeSlot && _workspace[i].messages == 0 &&
-                _workspace[i].transcript.strip == "New session.")
-            {
-                target = cast(int) i;
-                break;
-            }
-        if (target < 0)
-        {
-            setStatus("No free workspace");
-            return;
-        }
-        _workspace[target] = _workspace[_activeSlot];
-        _workspaceNames[target] = _workspaceNames[_activeSlot] ~ " copy";
-        setStatus("Workspace duplicated");
-        updateSession();
-        persist();
+            _historyIndex == cast(int) _promptHistory.length
+                ? "" : _promptHistory[cast(size_t) _historyIndex]);
     }
 
     private void exportSession()
     {
+        int index = active();
+        if (index < 0)
+            return;
         try
         {
-            const directory = buildPath(dirName(defaultSettingsPath()),
-                "exports");
+            const directory = buildPath(dirName(sessionsPathForExport()), "exports");
             if (!exists(directory))
                 mkdirRecurse(directory);
-            const path = buildPath(directory, "session.md");
-            write(path, _transcript);
-            JSONValue metadata;
-            metadata["model"] = JSONValue(_settings.model);
-            metadata["baseUrl"] = JSONValue(_settings.baseUrl);
-            metadata["messages"] = JSONValue(cast(long) _messages);
-            metadata["exportedAt"] = JSONValue(Clock.currTime().toString());
-            write(buildPath(directory, "session.json"),
-                metadata.toString() ~ "\n");
-
-            setStatus("Exported session.md · " ~ to!string(_transcript.length) ~
-                " chars · " ~ Clock.currTime().toString());
+            const path = buildPath(directory,
+                "session-" ~ _store.sessions[cast(size_t) index].id ~ ".md");
+            string[] parts;
+            foreach (message; _store.sessions[cast(size_t) index].messages)
+            {
+                const role = message.role == "user" ? "You" : "Aurora";
+                parts ~= "## " ~ role;
+                if (message.content.length > 0)
+                    parts ~= message.content;
+                if (message.error.length > 0)
+                    parts ~= "> Error: " ~ message.error;
+            }
+            write(path, parts.join("\n\n") ~ "\n");
+            setStatus("Exported " ~ path);
         }
         catch (Exception error)
-        {
-            setStatus("Export error: " ~ error.msg);
-        }
+            setStatus("Export failed: " ~ error.msg);
     }
 
-    private void importSession()
+    private static string sessionsPathForExport()
     {
-        try
-        {
-            const path = buildPath(dirName(defaultSettingsPath()),
-                "exports", "session.md");
-            if (!exists(path))
-            {
-                setStatus("Import file missing");
-                return;
-            }
-            const content = readText(path);
-            if (content.length > 2_000_000)
-            {
-                setStatus("Import file too large");
-                return;
-            }
-            if (content.strip.length == 0)
-            {
-                setStatus("Import file is empty");
-                return;
-            }
-            const imported = parseTranscript(content);
-            if (imported.length == 0)
-            {
-                setStatus("Import has no messages");
-                return;
-            }
-            _transcript = content;
-            _messages = cast(uint) imported.length;
-
-            setStatus("Session imported");
-            updateSession();
-            persist();
-        }
-        catch (Exception error)
-        {
-            setStatus("Import error: " ~ error.msg);
-        }
+        return buildPath(dirName(loadSettingsPath()), "sessions.json");
     }
 
-    private void clearSession()
+    private static string loadSettingsPath()
     {
-        if (_session.busy())
-            _session.cancel();
-        _transcript = "New session.\n";
-        _sessionViewIndex = -1;
-        _lastPrompt = "";
-        _lastFailed = false;
-        _messages = 0;
-        safeSetText("lite-input", "");
-        safeSetText("lite-send", "Send");
-        setStatus("Ready");
-        updateSession();
-        persist();
+        // Keep the export directory beside the settings and sessions files.
+        import opencodelite.settings : defaultSettingsPath;
+        return defaultSettingsPath();
     }
 
-    private void stop()
+    private static string titleFromPrompt(string prompt)
     {
-        _session.cancel();
-        setStatus("Stopping...");
-        _statusBannerUntil = SysTime.init;
-        safeSetText("key-clear-toast", "");
+        foreach (line; prompt.splitLines)
+        {
+            const text = line.strip;
+            if (text.length == 0)
+                continue;
+            return text.length > 42 ? text[0 .. 42] ~ "…" : text;
+        }
+        return "New chat";
     }
 
     void service(double deltaSeconds)
     {
+        bool dirty;
         foreach (event; _session.drain())
         {
             switch (event.kind)
             {
                 case SessionEventKind.delta:
-                    _transcript ~= event.text;
+                    if (auto message = messageById(_streamingId))
+                    {
+                        message.content ~= event.text;
+                        dirty = true;
+                    }
+                    break;
+                case SessionEventKind.reasoning:
+                    if (auto message = messageById(_streamingId))
+                    {
+                        message.reasoning ~= event.text;
+                        dirty = true;
+                    }
+                    break;
+                case SessionEventKind.tool:
+                    _toolActivity = "Tool result added";
+                    if (auto message = messageById(_streamingId))
+                    {
+                        message.reasoning ~= event.text;
+                        message.content ~= event.text;
+                        dirty = true;
+                    }
+                    break;
+                case SessionEventKind.approval:
+                    _approvalText = event.text;
+                    setStatus("Approval required");
+                    refreshView();
                     break;
                 case SessionEventKind.done:
-                    _transcript ~= event.text == "Stopped"
-                        ? "\n[stopped]\n" : "\n";
-                    setStatus(event.text);
-                    safeSetText("lite-send", "Send");
+                    if (auto message = messageById(_streamingId))
+                    {
+                        message.status = event.text == "Stopped"
+                            ? "stopped" : "done";
+                        message.error = "";
+                    }
+                    saveProviderHistory();
+                    _streamingId = "";
+                    _toolActivity = "";
                     _lastFailed = false;
-                    updateSession();
-                    persist();
+                    _approvalText = "";
+                    setStatus(event.text);
+                    dirty = true;
                     break;
                 case SessionEventKind.failed:
-                    _transcript ~= "\n[error] " ~ event.text ~ "\n";
-                    setStatus("Error");
-                    safeSetText("lite-send", "Send");
+                    if (auto message = messageById(_streamingId))
+                    {
+                        message.status = "failed";
+                        message.error = event.text;
+                    }
+                    _streamingId = "";
+                    _toolActivity = "";
                     _lastFailed = true;
-                    updateSession();
-                    persist();
+                    _approvalText = "";
+                    setStatus("Request failed");
+                    dirty = true;
                     break;
                 default:
                     break;
             }
         }
-        const now = Clock.currTime();
-        if (_lastRefresh == SysTime.init || now >= _lastRefresh + 5.seconds)
+        if (dirty)
         {
-            _lastRefresh = now;
+            int index = active();
+            if (index >= 0)
+            {
+                touchSession(_store.sessions[cast(size_t) index]);
+                persist();
+            }
             refreshView();
         }
-        if (_confirmClearKey && now >= _clearKeyDeadline)
+        if (_queuedPrompt.length > 0 && !_session.busy())
         {
-            _confirmClearKey = false;
-            setStatus("Clear confirmation expired");
-        }
-        if (_confirmDeleteWorkspace && now >= _deleteWorkspaceDeadline)
-        {
-            _confirmDeleteWorkspace = false;
-            setStatus("Clear workspace confirmation expired");
-        }
-        if (_confirmSaveKey && now >= _saveKeyDeadline)
-        {
-            _confirmSaveKey = false;
-            setStatus("Replace key confirmation expired");
-        }
-        if (_statusBannerUntil != SysTime.init && now >= _statusBannerUntil &&
-            !_confirmClearKey)
-        {
-            _statusBannerUntil = SysTime.init;
-            safeSetText("key-clear-toast", "");
+            const queued = _queuedPrompt;
+            _queuedPrompt = "";
+            sendPrompt(queued);
         }
     }
 
-    /// Reapply controller-owned values after a scene reload or controller attach.
+    /// Reapply controller-owned values after a scene reload or controller
+    /// attach. This method must remain safe to call before the first action.
     void refreshView()
     {
-        safeSetText("lite-base", _settings.baseUrl);
-        safeSetText("lite-model", _settings.model);
-        safeSetText("lite-key", "");
-        updateKeyState();
+        safeSetVisible("menu-bar", false);
+        int index = active();
+        const hasSession = index >= 0;
+        string title = "New chat";
+        string meta = "No conversation yet";
+        int count;
+        if (hasSession)
+        {
+            auto session = _store.sessions[cast(size_t) index];
+            title = sessionTitle(session);
+            count = cast(int) session.messages.length;
+            meta = to!string(count) ~ (count == 1 ? " message" : " messages") ~
+                "  ·  " ~ _settings.model;
+            const totalTokens = _session.totalTokens();
+            if (totalTokens > 0)
+                meta ~= "  ·  " ~ to!string(totalTokens) ~ " tokens";
+        }
+        safeSetText("session-title", title);
+        safeSetText("session-meta", meta);
+        safeSetVisible("empty-starters", !hasSession || count == 0);
+        safeSetText("app-status", _status);
         safeSetText("lite-send", _session.busy() ? "Stop" : "Send");
-        setStatus(_status);
-        updateSession();
-        auditTextFit();
-    }
-
-    /// Report scene text/nodes whose declared box is too small to hold their
-    /// text. `allowTextClip: true` marks deliberate clipping and suppresses
-    /// the warning. This is a structural audit; it does not mutate the scene.
-    private void auditTextFit()
-    {
-        try
-        {
-            const scenePath = buildPath(environment.get("LOCALAPPDATA", ""),
-                "AuroraOpenCodeLiteV2", "lite.scene.json");
-            if (!exists(scenePath))
-                return;
-            const doc = parseJSON(readText(scenePath));
-            string[] warnings;
-            int intentional;
-
-            void inspect(JSONValue node)
-            {
-                if (node.type != JSONType.object)
-                    return;
-                bool allowClip;
-                if (auto flag = "allowTextClip" in node.object)
-                    allowClip = (*flag).type == JSONType.true_;
-                if (allowClip)
-                    ++intentional;
-                string id;
-                if (auto value = "id" in node.object)
-                    if ((*value).type == JSONType.string)
-                        id = (*value).str;
-                string type;
-                if (auto value = "type" in node.object)
-                    if ((*value).type == JSONType.string)
-                        type = (*value).str;
-                int height;
-                if (auto value = "height" in node.object)
-                    if ((*value).type == JSONType.integer)
-                        height = cast(int) (*value).integer;
-                int width;
-                if (auto value = "width" in node.object)
-                    if ((*value).type == JSONType.integer)
-                        width = cast(int) (*value).integer;
-
-                if (type == "component")
-                {
-                    int lines;
-                    int padding = 6;
-                    string mode = "card";
-                    if (auto props = "props" in node.object)
-                        if ((*props).type == JSONType.object)
-                        {
-                            if (auto value = "mode" in (*props).object)
-                                if ((*value).type == JSONType.string)
-                                    mode = (*value).str;
-                            if (auto value = "padding" in (*props).object)
-                                if ((*value).type == JSONType.integer)
-                                    padding = cast(int) (*value).integer;
-                            foreach (key; ["kicker", "title", "subtitle"])
-                                if (auto value = key in (*props).object)
-                                    if ((*value).type == JSONType.string &&
-                                        (*value).str.length > 0)
-                                        ++lines;
-                        }
-
-
-                    if (mode == "badge" || mode == "toolbar")
-                        lines = 1;
-                    if (lines > 0 && height > 0 &&
-                        height < padding * 2 + lines * 12 && !allowClip)
-                        warnings ~= (id.length ? id : "component");
-                }
-                else if (type == "label" || type == "button" || type == "menu")
-                {
-                    string text;
-                    if (auto value = "text" in node.object)
-                        if ((*value).type == JSONType.string)
-                            text = (*value).str;
-                    if (text.length > 0 && width > 2 && height > 0 &&
-                        height < 18 && !allowClip)
-                        warnings ~= (id.length ? id : type);
-                    if ((type == "button" || type == "menu") &&
-                        width > 2 && height > 0 && height < 24 && !allowClip)
-                        warnings ~= (id.length ? id : type);
-                }
-
-                if (auto children = "children" in node.object)
-                    if ((*children).type == JSONType.array)
-                        foreach (child; (*children).array)
-                            inspect(child);
-            }
-
-            inspect(doc["root"]);
-            const message = warnings.length > 0
-                ? "TEXT WARN " ~ to!string(warnings.length) ~ " · " ~ warnings[0]
-                : intentional > 0
-                    ? "TEXT FIT OK · " ~ to!string(intentional) ~ " intentional"
-                    : "TEXT FIT OK";
-            safeSetText("text-audit", message);
-        }
-        catch (Exception)
-        {
-            safeSetText("text-audit", "TEXT AUDIT ERROR");
-        }
-    }
-
-    private void auditCredentials()
-    {
-        const conversationPath = buildPath(
-            environment.get("LOCALAPPDATA", ""),
-            "AuroraOpenCodeLiteV2", "conversation.txt");
-        const rendered = exists(conversationPath)
-            ? readText(conversationPath) : "";
-        const exposed =
-            (_settings.apiKey.length > 2 &&
-                rendered.indexOf(_settings.apiKey) != -1) ||
-            (_settings.openCodeKey.length > 2 &&
-                rendered.indexOf(_settings.openCodeKey) != -1) ||
-            (_settings.openAiKey.length > 2 &&
-                rendered.indexOf(_settings.openAiKey) != -1);
-        setStatus(exposed ? "Credential warning: key exposed"
-            : "Credential audit OK");
-    }
-
-    private void checkForUpdate()
-    {
-        try
-        {
-            const exe = thisExePath();
-            SysTime newest = timeLastModified(exe);
-            const sourceDir = buildPath(dirName(dirName(exe)), "source");
-            if (!exists(sourceDir))
-            {
-                setStatus("Update check unavailable");
-                return;
-            }
-            bool newer;
-            foreach (entry; dirEntries(sourceDir, SpanMode.depth))
-            {
-                if (!entry.isFile || extension(entry.name) != ".d")
-                    continue;
-                const stamp = timeLastModified(entry.name);
-                if (stamp > newest)
-                {
-                    newest = stamp;
-                    newer = true;
-                }
-            }
-            setStatus(newer ? "Update available" : "Up to date");
-        }
-        catch (Exception)
-        {
-            setStatus("Update check failed");
-        }
-    }
-
-    private void requestRebuild()
-    {
-        try
-        {
-            const buildDir = dirName(thisExePath());
-            const appDir = dirName(buildDir);
-            const helper = buildPath(buildDir, "rebuild_helper.ps1");
-            spawnProcess(["powershell", "-NoProfile", "-ExecutionPolicy",
-                "Bypass", "-File", helper, appDir]);
-            setStatus("Rebuilding…");
-            Thread.sleep(2.seconds);
-            _view.closeHost();
-        }
-        catch (Exception)
-        {
-            setStatus("Rebuild failed");
-        }
-    }
-
-    private void updateSession()
-    {
-        safeSetText("lite-session",
-            "Workspace " ~ to!string(_activeSlot + 1) ~ " - " ~
-            to!string(_messages) ~
-            (_messages == 1 ? " message" : " messages"));
-        foreach (i; 0 .. 3)
-        {
-            const slotName = _workspaceNames[i];
-            safeSetText("lite-slot-" ~ to!string(i + 1),
-                slotName.length > 0 ? slotName[0 .. 1] : "?");
-            safeSetActive("lite-slot-" ~ to!string(i + 1),
-                i == _activeSlot);
-        }
-        safeSetText("workspace-title", _workspaceNames[_activeSlot]);
-        const titles = recentSessionTitles();
-        foreach (i; 0 .. 3)
-        {
-            auto label = i < titles.length ? titles[i] : "";
-            if (_sessionFilter.length > 0 && label.length > 0 &&
-                label.toLower.indexOf(_sessionFilter.toLower) == -1)
-                label = "";
-            if (label.length > 7)
-                label = label[0 .. 7] ~ "…";
-            safeSetText("session-row-" ~ to!string(i + 1), label);
-            safeSetActive("session-row-" ~ to!string(i + 1),
-                i == _activeSlot);
-        }
-        safeSetText("chat-title",
-            _activeSlot < titles.length ? titles[_activeSlot] : "New chat");
+        safeSetEnabled("lite-send", true);
+        safeSetEnabled("retry", _lastFailed || hasSession);
+        safeSetText("composer-hint", _queuedPrompt.length > 0
+            ? "Queued: " ~ _queuedPrompt ~ " · Clear queue to cancel"
+            : "Enter sends · Shift+Enter adds a line");
+        safeSetVisible("composer-retry", _lastFailed);
+        safeSetEnabled("composer-retry", _lastFailed && !_session.busy());
+        safeSetText("tool-activity", _toolActivity);
+        safeSetVisible("tool-activity", _toolActivity.length > 0);
         safeSetText("thinking-toggle",
-            "Thinking: " ~ (_thinkingOn ? "High" : "Off"));
-        safeSetText("tools-toggle", _toolsOn ? "Tools: On" : "Tools");
-        safeSetText("plan-toggle", _planOn ? "Plan: On" : "Plan");
-
-        safeSetText("lite-usage",
-            "Messages " ~ to!string(_messages) ~ "  |  " ~
-            (_session.busy() ? "working" : "idle") ~ "  |  " ~
-            _settings.model);
-
-        const parsedMessages = parseTranscript(_transcript);
-        safeSetText("transcript-meta",
-            to!string(parsedMessages.length) ~ " MESSAGES  ·  ROLES  ·  " ~
-            Clock.currTime().toString());
-        safeSetText("composer-state",
-            _session.busy()
-                ? "Working..."
-                : (safeText("lite-input").length == 0
-                    ? "Composer empty"
-                    : (_settings.apiKey.length > 0
-                        ? "Ready to send"
-                        : "Add an API key to send")));
-        safeSetText("composer-count",
-            to!string(safeText("lite-input").length) ~ " characters");
-        safeSetEnabled("composer-clear",
-            safeText("lite-input").length > 0);
-        safeSetText("last-prompt",
-            "Last sent: " ~
-            (_lastPrompt.length > 0 ? _lastPrompt : "none"));
-
-        const provider = isOpenCodeBaseUrl(_settings.baseUrl)
-            ? "OpenCode" : "OpenAI";
-        safeSetText("lite-provider-health",
-            _settings.baseUrl.length > 0 && _settings.model.length > 0
-                ? provider ~ " · " ~ _settings.model ~ " · " ~
-                    (_settings.apiKey.length > 0 ? "ready" : "no key")
-                : "Invalid configuration");
-    }
-
-    private string[] recentSessionTitles()
-    {
-        string[] titles;
-        foreach (i; 0 .. _workspace.length)
-            titles ~= workspaceSessionTitle(cast(int) i);
-        return titles;
-    }
-
-    private string workspaceSessionTitle(int index)
-    {
-        const messages = parseTranscript(_workspace[index].transcript);
-        for (size_t i = messages.length; i-- > 0;)
+            "Thinking: " ~ (_settings.thinkingOn ? "On" : "Off"));
+        safeSetText("tools-toggle",
+            "Tools: " ~ (_settings.toolsOn ? "On" : "Off"));
+        safeSetText("write-toggle",
+            "Writes: " ~ (_settings.allowWrites ? "On" : "Off"));
+        safeSetVisible("write-toggle", _settings.toolsOn);
+        safeSetText("plan-toggle",
+            "Plan: " ~ (_settings.planOn ? "On" : "Off"));
+        safeSetText("queue",
+            "Queue" ~ (_queuedPrompt.length > 0 ? " (1)" : ""));
+        safeSetEnabled("queue", _session.busy());
+        safeSetVisible("queue", _session.busy());
+        safeSetEnabled("queue-clear", _queuedPrompt.length > 0);
+        safeSetVisible("queue-clear", _queuedPrompt.length > 0);
+        safeSetText("approval-text", _approvalText.length > 0
+            ? _approvalText : "No write awaiting approval");
+        safeSetEnabled("approve-write", _approvalText.length > 0);
+        safeSetEnabled("deny-write", _approvalText.length > 0);
+        safeSetVisible("approval-row", _approvalText.length > 0);
+        safeSetEnabled("connection-test",
+            _settings.apiKey.length > 0 && !_testingConnection);
+        safeSetText("connection-details",
+            _connectionDetails ? "Hide details" : "Details");
+        safeSetVisible("model-filter-label", _connectionDetails);
+        safeSetVisible("model-filter", _connectionDetails);
+        safeSetVisible("model-meta", _connectionDetails);
+        safeSetVisible("connection-test", _connectionDetails);
+        safeSetVisible("connection-latency", _connectionDetails);
+        const workspace = _settings.workspace.strip;
+        safeSetHeight("connection-card", _connectionDetails ? 340 :
+            workspace.length == 0 ? 120 : 172);
+        safeSetText("workspace-label", workspace.length == 0
+            ? "No workspace"
+            : exists(workspace) ? workspace : "Workspace missing");
+        safeSetVisible("workspace-actions", workspace.length > 0 &&
+            exists(workspace));
+        safeSetVisible("tools-hint", workspace.length > 0);
+        safeSetText("tools-hint", !_settings.toolsOn
+            ? "Tools off — enable for workspace files"
+            : workspace.length == 0
+                ? "Tools on — choose a workspace"
+                : "Tools on — workspace ready");
+        safeSetText("workspace-action", workspace.length == 0
+            ? "Set workspace" : "Change workspace");
+        safeSetEnabled("starter-summarize", true);
+        safeSetText("starter-summarize-note",
+            workspace.length == 0
+                ? "Needs a workspace"
+                : !exists(workspace)
+                    ? "Workspace missing"
+                    : !_settings.toolsOn
+                        ? "Enable Tools"
+                        : "Ready to summarize");
+        safeSetText("session-count",
+            to!string(_store.sessions.length) ~
+            (_store.sessions.length == 1 ? " conversation" : " conversations"));
+        const provider = isOpenCodeBaseUrl(_settings.baseUrl) ? "OpenCode" :
+            isOpenAiBaseUrl(_settings.baseUrl) ? "OpenAI" : "Custom provider";
+        const connected = _settings.apiKey.length > 0;
+        safeSetText("connection-title",
+            connected ? provider ~ " connected" : "Connect a provider");
+        safeSetText("connection-hint", connected
+            ? "Key set"
+            : "Add an API key to start.");
+        safeSetText("footer-model", "");
+        if (!_searchRestored)
         {
-            if (messages[i].role != "user")
-                continue;
-            const lines = messages[i].body.splitLines;
-            if (lines.length == 0)
-                continue;
-            auto title = lines[0].strip;
-            if (title.length > 32)
-                title = title[0 .. 32] ~ "…";
-            if (title.length > 0)
-                return title;
+            _searchRestored = true;
+            if (_store.search.length > 0)
+            {
+                _lastSearch = _store.search;
+                safeSetText("lite-search", _store.search);
+                setStatus("Search: " ~ _store.search);
+                safeSetText("app-status", _status);
+                    }
         }
-        return "New session";
-    }
-
-    private size_t[] recentSessionMessageIndices()
-    {
-        const messages = parseTranscript(_transcript);
-        size_t[] indices;
-        string[] titles;
-        for (size_t i = messages.length; i-- > 0;)
-        {
-            if (messages[i].role != "user")
-                continue;
-            const lines = messages[i].body.splitLines;
-            if (lines.length == 0)
-                continue;
-            auto title = lines[0].strip;
-            if (title.length == 0)
-                continue;
-            if (title.length > 32)
-                title = title[0 .. 32] ~ "…";
-            bool duplicate;
-            foreach (existing; titles)
-                if (existing == title)
-                {
-                    duplicate = true;
-                    break;
-                }
-            if (duplicate)
-                continue;
-            titles ~= title;
-            indices ~= i;
-            if (indices.length == 3)
-                break;
-        }
-        return indices;
-    }
-
-    private void persist()
-    {
-        syncActive();
-        saveWorkspace();
-        try
-        {
-            const directory = buildPath(dirName(defaultSettingsPath()),
-                "exports");
-            if (!exists(directory))
-                mkdirRecurse(directory);
-            write(buildPath(directory, "autosave.md"), _transcript);
-        }
-        catch (Exception)
-        {
-            // Workspace persistence remains authoritative if autosave fails.
-        }
-        try
-        {
-            ConversationState state;
-            state.transcript = _transcript;
-            state.messages = _messages;
-            state.lastPrompt = _lastPrompt;
-            state.failed = _lastFailed;
-            saveConversation(state);
-        }
-        catch (Exception)
-        {
-            // The host remains usable even if the history file is unwritable.
-        }
+        safeSetVisible("search-clear",
+            safeText("lite-search").strip.length > 0 ||
+            _store.search.length > 0);
+        refreshModelMenu();
     }
 
     private void safeSetText(string id, string value)
     {
-        try
-            _view.setText(id, value);
-        catch (Exception)
-        {
-        }
+        try _view.setText(id, value);
+        catch (Exception) {}
     }
 
     private string safeText(string id)
     {
-        try
-            return _view.text(id);
-        catch (Exception)
-            return "";
+        try return _view.text(id);
+        catch (Exception) return "";
     }
 
     private void safeSetEnabled(string id, bool enabled)
     {
-        try
-            _view.setEnabled(id, enabled);
-        catch (Exception)
-        {
-        }
+        try _view.setEnabled(id, enabled);
+        catch (Exception) {}
     }
 
-    private void safeSetActive(string id, bool active)
+    private void safeSetVisible(string id, bool visible)
     {
-        try
-            _view.setActive(id, active);
-        catch (Exception)
-        {
-        }
+        try _view.setVisible(id, visible);
+        catch (Exception) {}
+    }
+
+    private void safeSetHeight(string id, int height)
+    {
+        try _view.setHeight(id, height);
+        catch (Exception) {}
     }
 
     private bool safeActivate(string id)
     {
-        try
-            return _view.activate(id);
-        catch (Exception)
-            return false;
+        try return _view.activate(id);
+        catch (Exception) return false;
     }
 
     private void setStatus(string value)
     {
-        const changed = _status != value;
         _status = value;
-        safeSetText("lite-status", value);
-        if (changed)
-        {
-            safeSetText("key-clear-toast", value);
-            _statusBannerUntil = value != "Ready"
-                ? Clock.currTime() + 4.seconds
-                : SysTime.init;
-        }
+        safeSetText("app-status", value);
+        safeSetText("status-kind", statusKind(value));
     }
 
-    private void updateKeyState()
+    private static string statusKind(string value)
     {
-        safeSetText("lite-key-state", _settings.apiKey.length > 0
-            ? "Key set" : "No key");
+        const lower = value.toLower;
+        if (lower.indexOf("cleared") >= 0)
+            return "OK";
+        if (lower.indexOf("failed") >= 0 || lower.indexOf("error") >= 0 ||
+            lower.indexOf("unavailable") >= 0 || lower.indexOf("missing") >= 0)
+            return "ERR";
+        if (lower.indexOf("queued") >= 0)
+            return "QUEUE";
+        if (lower.indexOf("generating") >= 0 ||
+            lower.indexOf("loading") >= 0 || lower.indexOf("testing") >= 0)
+            return "RUN";
+        return "OK";
     }
 }

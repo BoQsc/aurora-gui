@@ -90,6 +90,7 @@ struct SceneNode
     TabItem[] tabItems;
     bool commandLine;
     string submitAction;
+    string placeholder;
     SceneNode[] children;
 }
 
@@ -216,6 +217,26 @@ class NodeRegistry
         if (widget is null)
             return false;
         (*widget).setEnabled(value);
+        return true;
+    }
+
+    bool setVisible(string id, bool value)
+    {
+        auto widget = id in _widgets;
+        if (widget is null)
+            return false;
+        (*widget).setVisible(value);
+        (*widget).invalidate();
+        return true;
+    }
+
+    bool setHeight(string id, int value)
+    {
+        auto widget = id in _widgets;
+        if (widget is null)
+            return false;
+        (*widget).layoutHints().preferredHeight = value;
+        (*widget).invalidate();
         return true;
     }
 
@@ -570,6 +591,16 @@ class NodeRegistry
             surface.injectKey(kind, key, modifiers);
             return true;
         }
+        if (auto editor = cast(HostTextEditor) *widget)
+        {
+            Event event;
+            event.type = kind == "down" ? EventType.keyDown : EventType.keyUp;
+            event.key = key;
+            event.modifiers = modifiers;
+            if (kind == "down")
+                return editor.onKeyDown(event);
+            return editor.onKeyUp(event);
+        }
         if (auto editor = cast(TextEditor) *widget)
         {
             Event event;
@@ -579,6 +610,16 @@ class NodeRegistry
             if (kind == "down")
                 return editor.onKeyDown(event);
             return editor.onKeyUp(event);
+        }
+        if (auto target = *widget)
+        {
+            Event event;
+            event.type = kind == "down" ? EventType.keyDown : EventType.keyUp;
+            event.key = key;
+            event.modifiers = modifiers;
+            if (kind == "down")
+                return target.onKeyDown(event);
+            return target.onKeyUp(event);
         }
         return false;
     }
@@ -687,10 +728,11 @@ private bool isNodeSpecificField(string type, string name)
         case "textArea":
             return name == "text" || name == "events" || name == "menu" ||
                 name == "lineNumbers" || name == "highlightCurrentLine" ||
-                name == "readOnly";
+                name == "readOnly" || name == "submitAction" ||
+                name == "placeholder";
         case "textField":
             return name == "text" || name == "events" || name == "menu" ||
-                name == "submitAction";
+                name == "submitAction" || name == "placeholder";
         case "titleBar":
             return name == "text";
         case "component":
@@ -1228,6 +1270,8 @@ private SceneNode parseNode(JSONValue value, ref int count, int depth,
         case "textArea":
             requireNoChildren(value, label);
             node.text = readString(value, "text", "", label);
+            node.submitAction = readString(value, "submitAction", "", label);
+            node.placeholder = readString(value, "placeholder", "", label);
             node.lineNumbers = readBool(value, "lineNumbers", false, label);
             node.highlightCurrentLine = readBool(value,
                 "highlightCurrentLine", false, label);
@@ -1760,6 +1804,8 @@ Widget buildWidget(const SceneNode node, NodeRegistry registry)
             editor.setLineNumbers(node.lineNumbers);
             editor.setCurrentLineHighlight(node.highlightCurrentLine);
             editor.setReadOnly(node.readOnly);
+            if (node.placeholder.length > 0)
+                editor.setPlaceholder(node.placeholder);
             // A text area defaults to filling the remaining space, but an
             // explicit height/flex must win so a fixed transcript can coexist
             // with a footer or composer below it.
@@ -1770,6 +1816,11 @@ Widget buildWidget(const SceneNode node, NodeRegistry registry)
             applyHints(editor, node);
             registry.registerNode(node.id, node.type, editor, node.text);
             wireEditorEvents(editor, node, registry);
+            if (node.submitAction.length > 0)
+                editor.onSubmitted = delegate()
+                {
+                    registry.dispatchAction(node.id, node.submitAction);
+                };
             return editor;
         }
         case "textField":
@@ -1784,6 +1835,8 @@ Widget buildWidget(const SceneNode node, NodeRegistry registry)
                 field.layoutHints().preferredWidth = 180;
             applyHints(field, node);
             registry.registerNode(node.id, node.type, field, node.text);
+            if (node.placeholder.length > 0)
+                field.setPlaceholder(node.placeholder);
             wireEditorEvents(field, node, registry);
             if (node.submitAction.length > 0)
                 field.onSubmitted = delegate()

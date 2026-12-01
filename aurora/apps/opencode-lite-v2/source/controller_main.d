@@ -2,7 +2,7 @@ module controller_main;
 
 import core.sync.mutex : Mutex;
 import core.thread : Thread;
-import core.time : msecs;
+import core.time : MonoTime, msecs, seconds;
 import opencodelite.controller : LiteController, LiteView;
 import opencodelite.settings : loadSettings;
 import std.conv : to;
@@ -158,12 +158,52 @@ final class HostLink
         return exchange(payload);
     }
 
+    JSONValue menuRequest(string node, JSONValue[] items)
+    {
+        JSONValue payload;
+        payload["command"] = JSONValue("setMenu");
+        payload["node"] = JSONValue(node);
+        payload["items"] = JSONValue(items);
+        return exchange(payload);
+    }
+
+    string fileDialog(string title, string initialPath)
+    {
+        JSONValue payload;
+        payload["command"] = JSONValue("fileDialog");
+        payload["mode"] = JSONValue("open");
+        payload["title"] = JSONValue(title);
+        payload["initialPath"] = JSONValue(initialPath);
+        const response = exchange(payload);
+        if (response["accepted"].type == JSONType.true_)
+            return response["path"].str;
+        return "";
+    }
+
     void setEnabled(string id, bool enabled)
     {
         JSONValue payload;
         payload["command"] = JSONValue("setEnabled");
         payload["node"] = JSONValue(id);
         payload["enabled"] = JSONValue(enabled);
+        exchange(payload);
+    }
+
+    void setVisible(string id, bool visible)
+    {
+        JSONValue payload;
+        payload["command"] = JSONValue("setVisible");
+        payload["node"] = JSONValue(id);
+        payload["visible"] = JSONValue(visible);
+        exchange(payload);
+    }
+
+    void setHeight(string id, int height)
+    {
+        JSONValue payload;
+        payload["command"] = JSONValue("setHeight");
+        payload["node"] = JSONValue(id);
+        payload["height"] = JSONValue(height);
         exchange(payload);
     }
 
@@ -227,6 +267,18 @@ final class RemoteLiteView : LiteView
         return true;
     }
 
+    bool setVisible(string id, bool visible)
+    {
+        _link.setVisible(id, visible);
+        return true;
+    }
+
+    bool setHeight(string id, int height)
+    {
+        _link.setHeight(id, height);
+        return true;
+    }
+
     bool setActive(string id, bool active)
     {
         _link.setActive(id, active);
@@ -237,6 +289,17 @@ final class RemoteLiteView : LiteView
     {
         _link.activate(id);
         return true;
+    }
+
+    bool setMenu(string id, JSONValue[] items)
+    {
+        _link.menuRequest(id, items);
+        return true;
+    }
+
+    string pickFile(string title, string initialPath)
+    {
+        return _link.fileDialog(title, initialPath);
     }
 
     bool closeHost()
@@ -280,6 +343,7 @@ int main(string[] args)
         auto view = new RemoteLiteView(link);
         auto controller = new LiteController(view, loadSettings());
         controller.refreshView();
+        auto lastRefresh = MonoTime.currTime;
         while (!link.closed())
         {
             foreach (event; link.takeEvents())
@@ -297,6 +361,11 @@ int main(string[] args)
                 }
             }
             controller.service(0.016);
+            if (MonoTime.currTime - lastRefresh >= 1.seconds)
+            {
+                controller.refreshView();
+                lastRefresh = MonoTime.currTime;
+            }
             Thread.sleep(16.msecs);
         }
         return 0;

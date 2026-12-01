@@ -15,7 +15,7 @@ import auroraopencode.planmode : planModeProposalPending;
 import auroraopencode.outputrecovery : goalAuditStalled, goalAuditRecoveryCount;
 import auroraopencode.agentloop : recoverAgent;
 import auroraopencode.verificationstate : reconcileTaskVerification;
-import std.string : strip;
+import std.string : indexOf, strip;
 
 enum TurnAction { settle, failed, interrupted, applySteering, request, waitInput, waitChildren, reportChild }
 
@@ -52,6 +52,13 @@ struct TurnDecision
         return action == TurnAction.request || action == TurnAction.applySteering ||
             action == TurnAction.waitChildren;
     }
+}
+
+private string statusExcerpt(string text)
+{
+    const end = text.indexOf('\n');
+    const line = end < 0 ? text : text[0 .. end];
+    return line.length > 200 ? line[0 .. 200] ~ "…" : line;
 }
 
 bool hasIncompleteTaskSteps(const ref ChatSession session)
@@ -263,6 +270,19 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
     }
     if (policy.toolsEnabled && taskCompletionNeeded(session) && !taskCompletionValid(session))
     {
+        import auroraopencode.taskstate : openCompletionAssessment;
+        const open = openCompletionAssessment(session);
+        if (open.length)
+        {
+            // Repeated automatic repairs of the same assessment are not
+            // progress: another identical provider round returns blank turns
+            // while the user sees nothing. Keep the assessment open and show
+            // the actual objection; a new user message resumes the work.
+            result.turnStatus = "completed";
+            result.taskStatus = "active";
+            result.status = "Delivery assessment open · " ~ statusExcerpt(open);
+            return result;
+        }
         const recovery=recoverAgent(session,"delivery_assessment");
         request(recovery.guidance ~ "Delivery has not been assessed against the user's scope. Use task action=complete with the " ~
             "delivered outcomes, current evidence, integration/design review and remaining=[] only when nothing material is unfinished. " ~
@@ -300,7 +320,9 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
         result.taskStatus = "completed";
     else if (session.verificationStatus == "required" || session.verificationStatus == "failed")
         result.taskStatus = "verifying";
-    else if (taskInvestigation(session) ||
+    // An explanation over already-completed work settles without reopening it.
+    // Investigating a task that is still active keeps its unfinished state.
+    else if ((taskInvestigation(session) && session.taskStatus == "active") ||
         (policy.strictPlan && hasIncompleteTaskSteps(session))) result.taskStatus = "active";
     else result.taskStatus = "completed";
     if (goalActive(session) && !session.queuedFollowUps.length && goalIsAnswerTurn(session) &&

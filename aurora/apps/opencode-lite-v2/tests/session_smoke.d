@@ -60,6 +60,12 @@ int main(string[] args)
                 case SessionEventKind.delta:
                     assistant ~= event.text;
                     break;
+                case SessionEventKind.reasoning:
+                    break;
+                case SessionEventKind.tool:
+                    break;
+                case SessionEventKind.approval:
+                    break;
                 case SessionEventKind.done:
                     done = true;
                     break;

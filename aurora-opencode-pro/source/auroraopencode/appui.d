@@ -44,6 +44,7 @@ import auroraopencode.crashguard : noteActivity;
 import auroraopencode.markdown : MarkdownComposer, MdComposition, MdItemKind,
     localPathTokens, paintMarkdownBackgrounds, paintMarkdownGlyphs,
     parseMarkdown;
+import auroraopencode.markdownviewport : rangeIsEmpty, visibleItemRange;
 import auroraopencode.opencode_client : OpenCodeClient, OpenCodeEvent,
     OpenCodeEventKind, ChatStartResult, autoResendDelayMs, quotaResetDelayMs;
 import auroraopencode.runtime : applyRuntimeThreadPayload, AgentEventKind, AgentRuntime,
@@ -3016,10 +3017,30 @@ private final class MessageBubble : Widget
                     // and drawing them in the same frame keeps the highlight
                     // locked to the text instead of lagging a frame behind.
                     collectMarkdownTargets(composition, contentY, innerWidth);
-                    paintMarkdownBackgrounds(canvas, composition, padH, contentY);
+                    // Paint only the slice of the composition the canvas can
+                    // show. Each painted item walks its layout and builds a
+                    // glyph-visibility index on first use, so drawing a long
+                    // reply's off-screen items was seconds of UI-thread work
+                    // for pixels the clip discards - the multi-second stall the
+                    // freeze watchdog reported
+                    // (logs/emergency-1796139188.log: paintMarkdown index=588
+                    // items=274 width=751). The targets above still cover the
+                    // whole composition, so selection and links are unchanged.
+                    const markdownOrigin = canvas.toSurface(Point(0, 0));
+                    const markdownClip = canvas.clipRect();
+                    const visibleMarkdown = visibleItemRange(composition.items,
+                        markdownClip.y - markdownOrigin.y - contentY,
+                        markdownClip.y + markdownClip.height - markdownOrigin.y -
+                            contentY);
+                    auto painted = composition;
+                    painted.items = rangeIsEmpty(visibleMarkdown)
+                        ? composition.items[0 .. 0]
+                        : composition.items[visibleMarkdown.first ..
+                            visibleMarkdown.last];
+                    paintMarkdownBackgrounds(canvas, painted, padH, contentY);
                     drawSelectionRange(canvas, _registeredThinkingSegments,
                         cast(int) _selSegments.length - 1);
-                    paintMarkdownGlyphs(canvas, composition, padH, contentY);
+                    paintMarkdownGlyphs(canvas, painted, padH, contentY);
                     y = contentY + cast(int) ceil(composition.height);
                 }
                 else if (livePlaceholderVisible())

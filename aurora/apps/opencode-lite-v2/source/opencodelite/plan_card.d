@@ -32,9 +32,12 @@ final class PlanCardHost : Widget
     private ComponentContext _context;
     private bool _shown;
 
-    this(ComponentContext context)
+    private int _designWidth;
+
+    this(ComponentContext context, int designWidth = 0)
     {
         _context = context;
+        _designWidth = designWidth;
     }
 
     override void onTick(double)
@@ -44,7 +47,7 @@ final class PlanCardHost : Widget
         _shown = true;
         auto panel = new PlanPanel();
         panel.layoutHints().preferredWidth = 320;
-        panel.layoutHints().preferredHeight = 196;
+        panel.layoutHints().preferredHeight = 258;
         auto title = panel.add(new Label("PLAN · Review workspace"));
         title.setScale(1);
         auto line1 = panel.add(new Label(
@@ -52,6 +55,15 @@ final class PlanCardHost : Widget
         line1.setScale(1);
         auto line2 = panel.add(new Label("In progress · 1/4 steps"));
         line2.setScale(1);
+        auto step1 = panel.add(new Label("[x] Capture workspace state"));
+        step1.setScale(1);
+        step1.setColor(Color.rgba(146, 168, 196, 255));
+        auto step2 = panel.add(new Label("[x] Apply planned changes"));
+        step2.setScale(1);
+        step2.setColor(Color.rgba(146, 168, 196, 255));
+        auto step3 = panel.add(new Label("[ ] Verify visible result"));
+        step3.setScale(1);
+        step3.setColor(Color.rgba(186, 156, 232, 255));
         PopupOverlay popup;
         auto open = panel.add(new Button("Open details"));
         open.onClick = delegate()
@@ -66,12 +78,8 @@ final class PlanCardHost : Widget
             if (popup !is null) popup.dismiss();
         };
         popup = showPopup(this, Rect(0, 0, 1, 1), panel,
-            PopupPlacement.below, Size(340, 220));
-        if (popup !is null)
-        {
-            const width = _context.window.logicalClientSize().width;
-            popup.setPanelPosition(Point(width > 380 ? width - 360 : 20, 72));
-        }
+            PopupPlacement.below, Size(340, 300));
+
     }
 }
 
@@ -79,6 +87,9 @@ ComponentFactory planCardFactory()
 {
     return delegate(ComponentContext context, JSONValue props)
     {
-        return new PlanCardHost(context);
+        int designWidth;
+        if (auto value = "designWidth" in props.object)
+            designWidth = cast(int) value.integer;
+        return new PlanCardHost(context, designWidth);
     };
 }

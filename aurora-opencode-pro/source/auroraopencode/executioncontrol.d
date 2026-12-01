@@ -392,13 +392,17 @@ ExecutionState executionState(const ref ChatSession session, bool strictPlan = f
     }
     // A stale advisory checklist cannot reopen delivered, verified work.
     // Required actions and current verification remain separate obligations.
-    if (strictPlan)
+    // An advisory plan cannot gate completion, but a completed outcome is real
+    // progress: the recovery fingerprint must move so the retry budget restarts
+    // instead of treating advanced work as a stalled repeat.
+    foreach (step; session.taskSteps)
     {
-        foreach (step; session.taskSteps)
-            outcome(step.id, step.text, step.done, supportedStep(session, step, proofs), step.evidence);
+        const complete = strictPlan ? supportedStep(session, step, proofs) : step.status == "completed";
+        if (complete || strictPlan) outcome(step.id, step.text, step.done, complete, step.evidence);
+    }
+    if (strictPlan)
         foreach (plan; session.nestedPlans) foreach (step; plan.steps)
             outcome(step.id, step.text, step.done, supportedStep(session, step, proofs), step.evidence);
-    }
     if (strictPlan) foreach (item; session.contract.workItems) if (item.required)
         outcome(item.step.id, item.step.text, item.step.done, supportedStep(session, item.step, proofs), item.step.evidence);
     import auroraopencode.taskflow : taskRequiresPlan;
@@ -619,9 +623,17 @@ string executionToolRecovery(const ref ChatSession session)
         if (planModeBlockedTool(message) || diagnosticBlockedTool(message)) continue;
         if (message.verificationCheck.length && !message.failed) break;
         if (message.failed && ++failures[message.toolName] >= 3)
+        {
+            // A rejected bookkeeping call is a schema correction, not a
+            // checkout or deadline problem. Generic advice sent the model
+            // searching for the wrong obstacle instead of fixing the named field.
+            if (message.toolName == "task")
+                return "Execution obstacle: " ~ failureExcerpt(message, 900) ~
+                    "\nThe task call was rejected by validation. Correct the named field using the actual observations; repeating the same call cannot clear it.";
             return "Execution obstacle: " ~ failureExcerpt(message, 900) ~
                 "\nRepeated execution failed. Resolve this concrete obstacle before repeating that operation. " ~
                 "For a checkout mismatch, use the requested project's checkout; for a search timeout, select files or a smaller source directory. Do not just increase the deadline.";
+        }
     }
     return "";
 }

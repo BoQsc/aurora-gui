@@ -435,8 +435,7 @@ void acceptTaskRequest(ref ChatSession session, string text, string messageId, b
     const amendment = taskAmendmentRequest(text) && !pausedOwner;
     const fresh = session.objective.length == 0 ||
         (intent != RequestIntent.continuation && !approval && !suppliedFact && !steering &&
-         ((session.taskStatus == "completed" && session.goalStatus != "active" && !amendment &&
-           intent != RequestIntent.analysis) || explicitlyNewTask(text) ||
+         ((session.taskStatus == "completed" && session.goalStatus != "active" && !amendment) || explicitlyNewTask(text) ||
           (intent == RequestIntent.implementation && session.goalStatus != "active" && !amendment)));
     if (fresh)
     {
@@ -953,6 +952,10 @@ bool incrementalPlan(JSONValue root)
 {
     auto mode = "plan_mode" in root.object;
     if ("replace_entire_plan" in root.object && root["replace_entire_plan"].type == JSONType.true_) return false;
+    // With the strict checklist enabled, a bare plan array is the full
+    // acceptance snapshot: silently merging a short submission would hide the
+    // dropped outcome. An explicit plan_mode:"patch" is the incremental form.
+    if (mode is null && experimentalStrictPlanEnabled()) return false;
     return mode is null || (mode.type == JSONType.string && mode.str != "full");
 }
 
