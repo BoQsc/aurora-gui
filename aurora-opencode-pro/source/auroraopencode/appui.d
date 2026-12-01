@@ -195,6 +195,9 @@ import auroraopencode.emergency : emergencyHeartbeat,
     freezeInvestigationReuseSeconds, freezeInvestigationTitle,
     FreezeConversation, overseerStallSeconds, setEmergencyReportEnabled,
     setOverseerEnabled, startEmergencyWatchdog;
+// Incremental reasoning layout decisions (see thinkinglayout.d).
+import auroraopencode.thinkinglayout : thinkingPrefixChunks,
+    thinkingResumeOffset;
 // Optional per-project project manager (see docs/project-driver.md).
 import auroraopencode.projectdriver : buildProjectReviewPrompt;
 import core.thread : Thread;
@@ -1160,6 +1163,10 @@ private final class MessageBubble : Widget
     // selection model uses this to join wrapped chunks without inventing a
     // newline between them.
     private bool[] _thinkingPartContinuation;
+    // Character offset where each part starts. A live burst only appends, so
+    // the build can keep the parts it already shaped and re-lay out just the
+    // newest chunk instead of the whole accumulated reasoning block.
+    private size_t[] _thinkingPartStart;
     private size_t _thinkingPartsGen;
     private int _thinkingPartsWidth = -1;
     private int _thinkingPartsHeight;
@@ -1170,6 +1177,10 @@ private final class MessageBubble : Widget
     private SelectSegment[] _thinkingSegments;
     private int _registeredThinkingSegments;
     private static immutable size_t thinkingPartChunkChars = 4 * 1024;
+    // A whole expanded-reasoning block is bounded so a degenerate model loop
+    // (tens of thousands of mostly blank lines) cannot shape an unbounded
+    // amount of text inside one frame. Normal reasoning stays far below this.
+    private static immutable size_t maxRenderedThinkingChars = 512 * 1024;
     private static immutable size_t thinkingPartCacheChars = 1024 * 1024;
     private static struct ThinkingPartEntry
     {
@@ -2339,57 +2350,98 @@ private final class MessageBubble : Widget
     }
 
     /// Rebuild the expanded-reasoning parts only when its text or width
-    /// changes. Unchanged lines hit `shapedThinkingPart`'s cache, so a live
-    /// burst pays for its newest line, not the accumulated block.
+    /// changes. A live burst only appends, so the parts already shaped are kept
+    /// and just the newest chunk is laid out again. Each part groups whole
+    /// lines up to `thinkingPartChunkChars`: shaping one layout per line made a
+    /// degenerate block of tens of thousands of one-line paragraphs build
+    /// thousands of text layouts inside a single measure and froze the UI
+    /// thread (logs/emergency-1796112062.log). The block is also capped at
+    /// `maxRenderedThinkingChars` so no transcript can shape an unbounded
+    /// amount of text in one frame.
     private void ensureThinkingParts(int width)
     {
         if (_thinkingPartsWidth == width && _thinkingPartsGen == _thinkingGen &&
             !_thinkingDirty) return;
+        const text = thinkingText();
+        const resized = _thinkingPartsWidth != width;
         _thinkingPartsWidth = width;
         _thinkingPartsGen = _thinkingGen;
-        _thinkingParts.length = 0;
-        _thinkingPartContinuation.length = 0;
-        _thinkingPartsHeight = 0;
-        const text = thinkingText();
-        size_t lineStart;
-        for (size_t i = 0; i <= text.length; ++i)
+        // Resume at the newest part: it is the only part an appended fragment
+        // can still grow, and everything before it stays valid.
+        const resume = thinkingResumeOffset(_thinkingPartStart, text.length,
+            resized);
+        dropThinkingPartsFrom(resume);
+        // A resume point inside a line means the first rebuilt part continues
+        // that line rather than starting a new one.
+        const resumedMidLine = resume > 0 && resume <= text.length &&
+            text[resume - 1] != '\n';
+        size_t partStart = resume;
+        for (size_t i = resume; i <= text.length; ++i)
         {
             if (i < text.length && text[i] != '\n') continue;
-            auto line = text[lineStart .. i];
-            if (line.length && line[$ - 1] == '\r') line = line[0 .. $ - 1];
-            if (line.length == 0)
+            // Accumulate whole lines into one part. A width rebuild of a block
+            // with thousands of one-line paragraphs must not produce one
+            // TextLayout per line.
+            if (i < text.length && i - partStart < thinkingPartChunkChars)
+                continue;
+            bool truncated = false;
+            size_t spanEnd = i;
+            if (spanEnd > maxRenderedThinkingChars)
             {
-                auto blank = shapedThinkingPart(" "d, width);
-                if (blank !is null)
+                if (partStart >= maxRenderedThinkingChars) return;
+                spanEnd = maxRenderedThinkingChars;
+                truncated = true;
+                if (spanEnd < text.length)
                 {
-                    _thinkingParts ~= blank;
-                    _thinkingPartContinuation ~= false;
-                    _thinkingPartsHeight += blank.measuredSize().height;
+                    // Do not cut a grapheme cluster in half at the size cap.
+                    const boundary = previousGraphemeBoundary(text, spanEnd);
+                    if (boundary > partStart) spanEnd = boundary;
                 }
             }
-            else
+            auto span = text[partStart .. spanEnd];
+            if (span.length && span[$ - 1] == '\r')
+                span = span[0 .. $ - 1];
+            if (span.length == 0) return;
+            size_t offset;
+            while (offset < span.length)
             {
-                size_t offset;
-                while (offset < line.length)
+                size_t end = min(offset + thinkingPartChunkChars,
+                    span.length);
+                if (end < span.length)
                 {
-                    size_t end = min(offset + thinkingPartChunkChars, line.length);
-                    if (end < line.length)
-                    {
-                        const boundary = previousGraphemeBoundary(line, end);
-                        if (boundary > offset) end = boundary;
-                    }
-                    auto part = shapedThinkingPart(line[offset .. end], width);
-                    if (part !is null)
-                    {
-                        _thinkingParts ~= part;
-                        _thinkingPartContinuation ~= offset > 0;
-                        _thinkingPartsHeight += part.measuredSize().height;
-                    }
-                    offset = end;
+                    const boundary = previousGraphemeBoundary(span, end);
+                    if (boundary > offset) end = boundary;
                 }
+                auto part = shapedThinkingPart(span[offset .. end], width);
+                if (part !is null)
+                {
+                    _thinkingParts ~= part;
+                    _thinkingPartContinuation ~= offset > 0 ||
+                        (partStart == resume && resumedMidLine && offset == 0);
+                    _thinkingPartStart ~= partStart + offset;
+                    _thinkingPartsHeight += part.measuredSize().height;
+                }
+                offset = end;
             }
-            lineStart = i + 1;
+            if (truncated) return;
+            partStart = i + 1;
         }
+    }
+
+    /// Drop the reasoning parts that start at or after `from`, keeping the
+    /// shapes built for the stable prefix and subtracting their heights so the
+    /// bubble's measured height does not creep. `from == 0` drops every part.
+    private void dropThinkingPartsFrom(size_t from)
+    {
+        const keep = thinkingPrefixChunks(_thinkingPartStart, from);
+        while (_thinkingParts.length > keep)
+        {
+            auto part = _thinkingParts[$ - 1];
+            if (part !is null) _thinkingPartsHeight -= part.measuredSize().height;
+            _thinkingParts.length = _thinkingParts.length - 1;
+        }
+        _thinkingPartContinuation.length = keep;
+        _thinkingPartStart.length = keep;
     }
 
     /// Keep the expanded reasoning runs at the front of the selection segment
@@ -2727,6 +2779,12 @@ private final class MessageBubble : Widget
             height += thinkingHeaderHeight();
             if (!_thinkingCollapsed)
             {
+                // Record the bubble before shaping: the marker after the call
+                // only names the previous bubble if this one stalls inside it.
+                noteActivity("shapeThinking index=" ~
+                    to!string(_messageIndex) ~ " width=" ~
+                    to!string(innerWidth) ~ " parts=" ~
+                    to!string(_thinkingParts.length));
                 ensureThinkingParts(maxInt(1, innerWidth - thinkingIndent));
                 noteActivity("measureThinking index=" ~
                     to!string(_messageIndex) ~ " width=" ~
@@ -2882,6 +2940,10 @@ private final class MessageBubble : Widget
             if (!_thinkingCollapsed)
             {
                 const thinkingWidth = maxInt(1, innerWidth - thinkingIndent);
+                noteActivity("shapeThinking index=" ~
+                    to!string(_messageIndex) ~ " width=" ~
+                    to!string(innerWidth) ~ " parts=" ~
+                    to!string(_thinkingParts.length));
                 ensureThinkingParts(thinkingWidth);
                 noteActivity("paintThinking index=" ~ to!string(_messageIndex) ~
                     " width=" ~ to!string(innerWidth) ~ " parts=" ~
@@ -14628,10 +14690,11 @@ private string _suggestExcludeId;
     // A recovery request may temporarily omit tools. If the provider asks for
     // tools anyway, restore them and continue the same turn automatically.
 
-    // Repetition is a signal for guidance, not permission to reject a tool.
-    // The requested call still runs; after its result is recorded, a hidden
-    // progress note asks the model to explain what changed or vary its approach.
-    private static immutable int repeatGuidanceThreshold = 3;
+    // Repeating one identical batch is guidance first, then a hard stop. The
+    // thresholds live in the shared tool-progress policy so the desktop and
+    // headless owners cap the same waste: every repetition is a full provider
+    // request with the whole transcript attached.
+
 
     // Progress guidance: a model can also get stuck retrying a
     // failing command with slightly different arguments (so the exact-call
@@ -15887,6 +15950,16 @@ private string _suggestExcludeId;
         if (_resumeNoteAlreadyHandled)
             logInfo("resume note matched an already-completed turn; reopening "
                 ~ "it without a follow-up while the interrupted chats continue");
+        // A resume cannot reach a provider without a configured credential;
+        // queueing it would only start a request that is guaranteed to fail.
+        // Keep the note's verdict (interrupted turns stay flagged) and let the
+        // next user action send once a key exists.
+        if (!activeApiKey(_settings).length)
+        {
+            logInfo("resume deferred: no API credential is configured");
+            recoverQuickTitles();
+            return;
+        }
         // Pin the conversations now: onTick must continue these chats even if
         // the sidebar selection changes before the requests are sent. The noted
         // conversation stays the one on screen; the rest continue in background.
@@ -19878,6 +19951,12 @@ private string _suggestExcludeId;
         _sessions ~= session;
         _current = cast(int) _sessions.length - 1;
         loadRuntime(_current);
+        // Tool-loop repetition state belongs to the conversation that produced
+        // it. A new chat starts with a fresh repeat budget so an earlier loop
+        // cannot stop its first legitimate repeated call.
+        _lastToolSignature = "";
+        _lastToolRepeatCount = 0;
+        _pendingProgressGuidance = "";
         if (_input !is null)
         {
             _input.setText("", false);
@@ -24629,9 +24708,11 @@ private void pollButtonSuggestionRequest()
 
         ++_toolRounds;
 
-        // Repeated calls still execute. On the third consecutive identical
-        // batch, schedule a hidden note for the next model round so it can use
-        // the fresh result while reconsidering its approach.
+        // Repeating one identical batch costs a full provider round-trip with
+        // the whole transcript every iteration. Guidance first, then a hard
+        // stop: an uncooperative model could otherwise loop here forever,
+        // which is exactly how one conversation spent 136 identical polls
+        // without a new fact.
         const signature = toolCallSignature(calls);
         if (signature.length > 0 && signature == _lastToolSignature)
         {
@@ -24642,13 +24723,22 @@ private void pollButtonSuggestionRequest()
             _lastToolSignature = signature;
             _lastToolRepeatCount = 1;
         }
-        if (_lastToolRepeatCount == repeatGuidanceThreshold)
+        const repeat = toolProgressPolicy.toolRepeatDecision(_lastToolRepeatCount);
+        if (repeat.action == toolProgressPolicy.ToolRepeatAction.stop)
         {
-            _pendingProgressGuidance = "The same tool batch has now run three " ~
-                "consecutive times. Its newest result is available. Before " ~
-                "requesting it again, identify what changed or what new fact " ~
-                "another repetition would establish; otherwise choose the " ~
-                "next different action that advances the task.";
+            stopRepeatedToolBatch(*session, calls, repeat.consecutive);
+            return;
+        }
+        if (repeat.action == toolProgressPolicy.ToolRepeatAction.guide)
+        {
+            _pendingProgressGuidance = "The same tool batch has now run " ~
+                to!string(repeat.consecutive) ~ " consecutive times. Its newest " ~
+                "result is available. Before requesting it again, identify what " ~
+                "changed or what new fact another repetition would establish; " ~
+                "otherwise choose the next different action that advances the " ~
+                "task. An identical batch repeating " ~
+                to!string(toolProgressPolicy.toolRepeatStopAt) ~
+                " times is not run again.";
         }
 
         const toolCount = calls.length;
@@ -24727,6 +24817,51 @@ private void pollButtonSuggestionRequest()
     {
         return toolProgressPolicy.toolCallSignature(calls);
     }
+
+    /// An identical batch has repeated past the guidance window. Another
+    /// provider round would re-send the whole transcript for a result already
+    /// recorded, so the batch is not executed again and the turn settles.
+    /// Unfinished work stays active, so Continue remains available with a
+    /// fresh repeat budget.
+    private void stopRepeatedToolBatch(ref ChatSession session,
+        const(OpenCodeToolCall)[] calls, int consecutive)
+    {
+        const sessionIndex = turnOwnerSessionIndex();
+        const completedRequestId = _activeRequestId;
+        appendSkippedToolResults(session, calls,
+            "Tool call skipped: this identical batch has already run " ~
+            to!string(consecutive - 1) ~ " consecutive times and its newest " ~
+            "result is recorded above. Repeating it would spend another " ~
+            "provider request without establishing a new fact.");
+        ChatMessage note;
+        note.role = "user";
+        note.internal = true;
+        note.time = currentTimestamp();
+        note.content = "Repeated no-progress tool batch stopped after " ~
+            to!string(consecutive) ~ " consecutive identical requests. The newest " ~
+            "result is already recorded. When the task continues, choose a " ~
+            "different action; do not request this exact batch again.";
+        appendMessage(session, note);
+        session.turnStatus = "completed";
+        if (session.taskStatus == "running") session.taskStatus = "active";
+        _pendingProgressGuidance = "";
+        _execution.toolContinuationPending = false;
+        publishThreadUpdated(session);
+        markDirty();
+        _suppressDoneStatus = true;
+        finishAssistantMessage(false);
+        updateStatus("Stopped after " ~ to!string(consecutive) ~
+            " identical tool calls with no new result · Continue to take a different action.");
+        refreshBubbleActions();
+        if (_current == sessionIndex) rebuildMessageColumn();
+        logAgentLifecycle(session.id, completedRequestId, "tools.repeat_stopped");
+        if (_activeRequestId == completedRequestId)
+        {
+            _activeRequestId = 0;
+            _activeRequestSession = -1;
+        }
+    }
+
 
     /// Worker thread body: execute each tool in the batch and push the results
     /// back into the client event queue, which the UI drains on the next tick.
@@ -28264,6 +28399,13 @@ private void pollButtonSuggestionRequest()
         // turn. The durable checkpoint preserves it until the user resumes it;
         // continuing here was producing repeated, near-identical status turns.
         if (session.goalStatus == "paused") return false;
+
+        // A human continuation is a fresh attempt. The stop already proved the
+        // previous batch unproductive, so resume with a new repeat budget
+        // instead of stopping again on the very next identical request.
+        _lastToolSignature = "";
+        _lastToolRepeatCount = 0;
+        _pendingProgressGuidance = "";
 
         ChatMessage continuation;
         continuation.role = "user";
@@ -40557,6 +40699,19 @@ private void pollButtonSuggestionRequest()
         return _lastToolRepeatCount;
     }
 
+    /// Test-only: seed the consecutive identical-batch counter at a boundary.
+    public void setRepeatedToolBatchForTesting(OpenCodeToolCall call, int count)
+    {
+        _lastToolSignature = toolCallSignature([call]);
+        _lastToolRepeatCount = count;
+    }
+
+    /// Test-only: whether the settled turn still offers Continue.
+    public bool sessionCanContinueForTesting()
+    {
+        return _current >= 0 && sessionCanContinue(_current);
+    }
+
     public int exactToolRunCountForTesting(string name, string arguments)
     {
         const call = OpenCodeToolCall("", name, arguments);
@@ -40632,8 +40787,8 @@ private void pollButtonSuggestionRequest()
     }
 
     /// Healthy long-horizon turns have neither an inactivity timeout nor an
-    /// arbitrary tool-round ceiling. Exact no-progress repetition is handled
-    /// separately without stopping the task.
+    /// arbitrary tool-round ceiling. Exact no-progress repetition is bounded by
+    /// the shared repeat policy, which stops the turn instead of paying forever.
     public bool hasAutomaticTurnTimeoutForTesting() const { return false; }
     public bool toolRoundsAreUnboundedForTesting() const { return true; }
 

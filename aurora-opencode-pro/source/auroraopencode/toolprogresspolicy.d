@@ -78,6 +78,30 @@ public bool isVerificationTool(string name, string arguments)
     catch (Exception) { return false; }
 }
 
+/// One provider round is a paid request. Repeating the same batch is first a
+/// signal for guidance, but an uncooperative model can repeat it forever and
+/// every repetition re-sends the whole transcript. After a real chance to
+/// change course, the identical batch is not run again and the turn stops.
+public enum ToolRepeatAction { proceed, guide, stop }
+
+public enum toolRepeatGuideAt = 3;
+public enum toolRepeatStopAt = 6;
+
+public struct ToolRepeatDecision
+{
+    public ToolRepeatAction action;
+    public int consecutive;
+}
+
+public ToolRepeatDecision toolRepeatDecision(int consecutive)
+{
+    ToolRepeatDecision result;
+    result.consecutive = consecutive;
+    if (consecutive >= toolRepeatStopAt) result.action = ToolRepeatAction.stop;
+    else if (consecutive >= toolRepeatGuideAt) result.action = ToolRepeatAction.guide;
+    return result;
+}
+
 public int toolCallRunCount(const ref ChatSession session,
     const ref OpenCodeToolCall call)
 {
