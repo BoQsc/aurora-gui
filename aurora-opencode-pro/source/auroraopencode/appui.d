@@ -40845,14 +40845,23 @@ private void pollButtonSuggestionRequest()
     }
 
     /// Test-only: content of the last `user` role message on the active path
-    /// (used to inspect the injected recovery instruction).
+    /// (used to inspect the injected recovery instruction). Hidden durable-task
+    /// checkpoints and history boundaries are provider bookkeeping, not the
+    /// user's words, so they must not mask the note under inspection.
     public string lastUserMessageForTesting()
     {
         if (_current < 0) return "";
+        import auroraopencode.controlhistory : controlHistoryBoundary;
         auto session = &_sessions[_current];
         foreach_reverse (index; activeMessagePath(*session))
-            if (session.messages[index].role == "user")
-                return session.messages[index].content;
+        {
+            const message = session.messages[index];
+            if (message.role != "user") continue;
+            if (message.internal &&
+                (message.content.startsWith(durableTaskCheckpointPrefix) ||
+                 message.content.startsWith(controlHistoryBoundary))) continue;
+            return message.content;
+        }
         return "";
     }
 

@@ -6554,6 +6554,38 @@ int main(string[] args)
         "repeated tool execution was replaced by a skipped result");
     writeln("Repeated identical tools execute and receive hidden guidance");
 
+    // The bound: guidance cannot be ignored forever. Identical rounds four and
+    // five still execute with the escalating note, then the sixth is not run
+    // and the turn settles instead of paying for another provider round.
+    const boundedToolCount = root.toolMessageCountForTesting();
+    foreach (round; 3 .. 6)
+    {
+        root.addConversationForTesting(["assistant"], [""]);
+        const target = boundedToolCount + cast(int) (round - 2);
+        root.injectToolCallsForTesting([loopCall]);
+        const boundDeadline = Clock.currTime + 2.seconds;
+        while (root.toolMessageCountForTesting() < target &&
+            Clock.currTime < boundDeadline)
+        {
+            root.tickTree(0.01);
+            Thread.sleep(5.msecs);
+        }
+        assert(root.toolMessageCountForTesting() == target,
+            "the bounded repeat loop lost a tool result at round " ~
+            to!string(round));
+    }
+    assert(root.toolRepeatCountForTesting() == 6,
+        "the repeat counter did not reach the stop bound");
+    assert(root.lastToolResultForTesting().indexOf("Tool call skipped") >= 0,
+        "the sixth identical request was executed again: " ~
+        root.lastToolResultForTesting());
+    assert(root.turnStatusForTesting() == "completed",
+        "a repeated no-progress loop left the turn running");
+    assert(root.taskStatusForTesting() != "blocked",
+        "stopping a repeated loop blocked the unfinished task");
+    writeln("An identical repeated batch stops instead of paying for another request");
+
+
     // Repeated failures likewise remain real tool results. The runtime adds
     // guidance after the third result but does not block, finalize, or pretend
     // that the user supplied the instruction.
