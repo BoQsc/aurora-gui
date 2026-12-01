@@ -37,6 +37,23 @@ int main()
         assert(prepared.messages[contractIndex].content.indexOf(checkpoint.content) < 0);
     }
     assert(session.messages.length == 2, "Per-request guidance accumulated in saved history");
+    // Regression: a fresh conversation leaves no durable task-state block. The
+    // empty block must not consume the history slice and replace the human's
+    // first message with an empty system message, or the model sees no request.
+    ChatSession fresh;
+    ChatMessage first; first.id = "first"; first.role = "user";
+    first.content = "Let's write standalone webserver sepcification for  in a single d file webserver.";
+    fresh.messages = [first]; fresh.activeLeafId = first.id;
+    RequestPolicy freshPolicy; freshPolicy.toolsEnabled = true;
+    freshPolicy.baseSystemPrompt = "Stable system prefix";
+    const freshPrepared = prepareAgentRequest(fresh, freshPolicy);
+    bool sawHuman;
+    foreach (message; freshPrepared.messages)
+    {
+        assert(message.content.length > 0, "Request contained an empty message");
+        if (message.role == "user" && message.content == first.content) sawHuman = true;
+    }
+    assert(sawHuman, "The first user request was dropped from the provider request");
     const instruction="Return one JSON object.";
     const exact=`{"reference":"RECON-Q7-8162","alice":"0.06","bob":"0.09","refund_month":"2026-04"}`;
     assert(normalizedJsonAnswer(instruction,"The refund changes April.\n\n"~exact)==exact);

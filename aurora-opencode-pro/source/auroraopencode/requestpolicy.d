@@ -323,6 +323,12 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     result.contextCompacted = policy.compactionEnabled &&
         (checkpointOnActivePath(session) || result.fallbackCompacted);
     result.messages ~= history;
-    result.messages = result.messages[0 .. stateIndex] ~ result.messages[stateIndex+1 .. $] ~ currentState;
+    // Move the task-state block behind history so it stays at the request tail.
+    // When the session has no durable task state the block is empty and was
+    // never appended at `stateIndex`; slicing it out there would remove the
+    // first history message (the user's request) and leave an empty system
+    // message instead, making the model believe the user said nothing.
+    if (currentState.content.length)
+        result.messages = result.messages[0 .. stateIndex] ~ result.messages[stateIndex+1 .. $] ~ currentState;
     return result;
 }
