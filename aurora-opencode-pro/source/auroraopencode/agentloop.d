@@ -59,7 +59,7 @@ AgentRecovery recoverAgent(const ref ChatSession session, string cause, int atte
     result.guidance = outputRecoveryMarker ~ " attempt=" ~ to!string(result.attempt) ~
         " cause=" ~ cause ~ "\n";
     if (cause == "unfinished_outcome" || cause == "goal_without_action" || cause == "tool_action_missing" ||
-        cause == "scope_interpretation" || cause == "delivery_assessment" || cause == "external_dependency" || cause == "replayed_prose")
+        cause == "scope_interpretation" || cause == "delivery_assessment" || cause == "replayed_prose")
         result.guidance ~= "Reassess the unresolved user outcome using its current evidence and dependencies. " ~
             "Do not add unrelated work or replay an already delivered summary.\n";
     else if (cause == "empty_answer")

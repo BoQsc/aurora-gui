@@ -5,7 +5,8 @@ import auroraopencode.executioncontrol : executionState, executionShouldContinue
 import auroraopencode.taskflow : taskInvestigation;
 import auroraopencode.worktracking : requiredWorkRemaining;
 import auroraopencode.goalmode : goalActive, goalNeedsHumanInput, goalContinuationInstruction,
-    goalInputContinuesInstruction, goalIsAnswerTurn, goalAnswerDelivered, goalOutstandingWork, goalContinuationHeader;
+    goalInputContinuesInstruction, goalIsAnswerTurn, goalAnswerDelivered, goalOutstandingWork,
+    goalContinuationHeader, goalExecutionEscalation, goalStallInstruction;
 import auroraopencode.completionhandoff : completionHandoffNeeded, completionHandoffPending,
     recordedCompletionHandoff;
 import auroraopencode.orchestrator : experimentalOrchestratorIsRouter, experimentalOrchestratorAgentName;
@@ -18,13 +19,6 @@ import auroraopencode.verificationstate : reconcileTaskVerification;
 import std.string : indexOf, strip;
 
 enum TurnAction { settle, failed, interrupted, applySteering, request, waitInput, waitChildren, reportChild }
-
-/// A recorded external dependency is retried automatically while a real retry
-/// can change the evidence. A model that only restates its summary cannot clear
-/// it, so an unbounded retry loop spends one full provider request per
-/// repetition (one chat reached attempt 106). Bound the automatic retries and
-/// then keep the blocker visible for an actual user or tool action.
-enum externalDependencyRecoveryLimit = 3;
 
 struct TurnPolicy
 {
@@ -167,30 +161,38 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
     const dependency = taskExternalDependency(session);
     if (dependency.length && !workRestrictionRequest(humanRequest))
     {
-        const recovery = recoverAgent(session,"external_dependency");
-        if (recovery.attempt > externalDependencyRecoveryLimit)
-        {
-            // Repeated prose-only recovery cannot clear the dependency. Stop
-            // re-opening turns and keep the recorded blocker visible instead of
-            // paying for another identical provider round.
-            result.action = TurnAction.waitInput;
-            result.turnStatus = "completed";
-            result.taskStatus = "waiting_dependency";
-            result.status = "Recorded dependency still unresolved · retry or resolve it, then continue.";
-            return result;
-        }
-        request(recovery.guidance ~ "Retry or inspect this recorded external dependency using its exact evidence. Preserve the user scope; " ~
-            "do not repeat a summary or add unrelated work.\n" ~ dependency, "Waiting for the recorded dependency…", 30000);
+        // A recorded dependency is a settled boundary. Re-asking the provider
+        // cannot clear it and only replays the same summary; keep the blocker
+        // visible and let a real user or tool action resume the work.
+        result.action = TurnAction.waitInput;
+        result.turnStatus = "completed";
+        result.taskStatus = "waiting_dependency";
+        result.status = session.contract.blocker.length ? session.contract.blocker :
+            "Recorded dependency unresolved · resolve it, then continue.";
         return result;
     }
     const ownsGoal = goalActive(session) && policy.toolsEnabled &&
         !goalIsAnswerTurn(session) && !workRestrictionRequest(humanRequest);
-    if (goalNeedsHumanInput(session))
+    // Only a goal that cannot act waits for the answer. An active goal that
+    // still owns work keeps going: the recorded request stays in context and
+    // the next turn acts on the best evidence instead of parking the chat.
+    if (goalNeedsHumanInput(session) && !ownsGoal)
     {
         result.action = TurnAction.waitInput;
         result.turnStatus = "completed";
         result.taskStatus = "waiting_input";
         result.status = "Independent work complete · awaiting required information.";
+        return result;
+    }
+    // An answer-shaped goal is finished by its delivered reply. Forcing another
+    // work turn here made the model repeat the same answer instead of settling.
+    if (goalActive(session) && goalIsAnswerTurn(session) && goalAnswerDelivered(session) &&
+        !goalOutstandingWork(session) && !session.queuedFollowUps.length)
+    {
+        result.action = TurnAction.settle;
+        result.turnStatus = "completed";
+        result.taskStatus = "completed";
+        result.settleGoal = "completed";
         return result;
     }
     const execution = executionState(session, policy.strictPlan);
@@ -243,13 +245,39 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
             result.status = "Answer complete · goal remains paused.";
             return result;
         }
-        request(execution.guidance(),
+        string guidance = execution.guidance();
+        // A goal changes strategy after repeated no-progress turns instead of
+        // repeating the same recovery question. This is a directive change, not
+        // another provider round with identical instructions.
+        if (ownsGoal && execution.attempts >= 2)
+            guidance ~= goalExecutionEscalation(session, execution.attempts);
+        else if (ownsGoal && goalAuditStalled(session))
+            guidance ~= goalStallInstruction(session, goalAuditRecoveryCount(session));
+        request(guidance,
             execution.attempts ? "Recovering the unresolved outcome…" : "Completing the requested outcome…",
             recoverAgent(session,"unfinished_outcome",execution.attempts).delayMs);
         result.operationRequired=true;
         result.advanceGoal = ownsGoal;
         if (execution.attempts == 1 && policy.diagnosticAvailable) result.diagnosticRequests = 1;
         return result;
+    }
+    // A paused or completed goal does not own an answer-only question. Its
+    // leftover checklist and verification must not restart work the user has
+    // not resumed; only an explicit action request does that.
+    if (session.goal.length && session.goalStatus != "active" &&
+        !session.queuedFollowUps.length && !session.queuedGuidance.length)
+    {
+        const actionRequest = requestIntent(humanRequest) == RequestIntent.implementation ||
+            requestIntent(humanRequest) == RequestIntent.continuation ||
+            requestIntent(humanRequest) == RequestIntent.diagnosis ||
+            actionApprovalRequest(humanRequest);
+        if (!actionRequest)
+        {
+            result.turnStatus = "completed";
+            result.taskStatus = execution.verificationRequired ? "verifying" : "active";
+            result.status = "Answer complete · the paused goal's remaining work waits for Start.";
+            return result;
+        }
     }
     if (ownsGoal)
     {
@@ -262,8 +290,10 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
         }
         else if (goalAuditStalled(session))
         {
-            const recovery = recoverAgent(session, "goal_without_action", goalAuditRecoveryCount(session));
-            request(recovery.guidance, "Recovering the goal…", recovery.delayMs);
+            const round = goalAuditRecoveryCount(session);
+            const recovery = recoverAgent(session, "goal_without_action", round);
+            request(recovery.guidance ~ goalStallInstruction(session, round),
+                "Recovering the goal…", recovery.delayMs);
         }
         else request(goalContinuationInstruction(session), "Continuing toward the goal…");
         return result;

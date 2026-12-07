@@ -286,7 +286,8 @@ private string requestInstructions(string text)
                 requestPattern!(`\b(?:files?|documents?|directories|directory|folder|repository|repo|project|package|` ~
                 `module|app|application|database|printer|code|implementation|feature|service|widget|page|website|dashboard|game|` ~
                 `tests?|suite|fixture|script|archive|image|video|audio|screenshot|font|layout|panel|button|icon|categories|settings|` ~
-                `work|outcomes?|deliverables?|requirements|behaviou?r|improvements)\b|` ~
+                `work|outcomes?|deliverables?|requirements|behaviou?r|improvements|parser|classifier|compiler|renderer|` ~
+                `interpreter)\b|` ~
                 `\b(?:make|write|create|generate)\s+(?:it|this|that)\b`)()));
         const chat = cast(bool)matchFirst(prefix,
             requestPattern!(`\b(?:reply|chat|inline|poem|haiku|joke|greeting|story|letter|paragraph|sentence|word|synonym|` ~
@@ -424,6 +425,26 @@ private bool whQuestion(const(string)[] words)
         "why", "when", "where", "who", "which"].canFind(words[i]);
 }
 
+/// A cause question is a "why" clause, not the word in a statement. "That's why
+/// I asked for tests" and "I don't know why the build fails" report a cause;
+/// reading them as diagnosis authorized repair the user had not requested.
+private bool causeQuestion(string text)
+{
+    import std.regex : matchAll;
+    foreach (span; matchAll(text.toLower, requestPattern!`[^.!?,;]+[.!?,;]?`()))
+    {
+        const clause = span.hit.strip;
+        if (!clause.length) continue;
+        const words = requestWords(clause);
+        size_t i;
+        while (i < words.length &&
+            ["so", "now", "then", "please", "instead", "just", "and", "but"].canFind(words[i])) ++i;
+        if (i < words.length && words[i] == "why") return true;
+        if (clause[$ - 1] == '?' && words.canFind("why")) return true;
+    }
+    return false;
+}
+
 /// "Can you X", "is it possible to X" and "would it be hard to X" ask for X.
 /// Reading them as questions made an offered change an explanation request, so
 /// the turn answered instead of doing the work.
@@ -452,6 +473,10 @@ private bool changeCue(string text)
             " shouldn't ", " would be nice ", " would be better ", " would be good ",
             " it'd be nice ", " that'd be better ", " i'd like ", " i would like ",
             " i want ", " i don't want ", " i dont want ", " keeps ", " keeps failing ",
+            " fails on ", " fails when ", " fails to ", " failing to ",
+            " is failing ", " are failing ", " does not handle ", " doesn't handle ",
+            " does not support ", " doesn't support ", " won't let ",
+            " is not handling ", " isn't handling ",
             " forgets ", " jumps ", " flickers ", " flicker ", " hangs ", " crashes ",
             " crash ", " stutters ", " freezes ", " is slow ", " is broken ",
             " is missing ", " is unusable ", " is off ", " looks off ", " looks wrong ",
@@ -708,7 +733,11 @@ RequestIntent requestIntent(string text)
     // A question about a cause authorizes investigation and correction. It is
     // not a request to stop at an explanation; only an explicit explain-only
     // instruction above remains answer-only.
-    if (words.canFind("why")) return RequestIntent.diagnosis;
+    // A question about a cause authorizes investigation and correction. It is
+    // not a request to stop at an explanation; only an explicit explain-only
+    // instruction above remains answer-only. A statement that merely mentions a
+    // cause ("that's why I asked for tests") does not authorize repair.
+    if (causeQuestion(text)) return RequestIntent.diagnosis;
     // A change request does not need an imperative verb that the list knows:
     // a capability frame, an indicative-mood statement, an elided instruction or
     // sentence position all carry it. These stay parses; the caller resolves them

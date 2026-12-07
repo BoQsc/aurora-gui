@@ -8,7 +8,7 @@ import auroraopencode.taskcontext : taskContext;
 import auroraopencode.taskpolicy : requiredEvidence;
 import auroraopencode.taskflow : taskInvestigation;
 import auroraopencode.requestintent : RequestIntent, answerOnlyRequest, requestIntent,
-    controlInstructionText, continuationFragment, holdRequest;
+    controlInstructionText, continuationFragment, holdRequest, workRestrictionRequest;
 import auroraopencode.goalmode : goalActive, goalAnswerDelivered, goalPromptBlock;
 import std.array : appender, join, split;
 import std.algorithm : canFind, min, max;
@@ -63,9 +63,16 @@ public string durableTaskPrompt(const ref ChatSession session,
         session.goal.length == 0 && session.contract.id.length == 0) return "";
     auto state = taskStateContext(session);
     const current = latestActualUserRequest(session);
-    if (current.length) state ~= "Current user request: " ~ checkpointSnippet(current, 2200) ~ "\n";
-    if (goalContinuationActive(session))
-        state ~= "Phase: returning to the active goal after its side request was answered. Do not repeat that answer.\n";
+    // Re-presenting an already answered side request as the current deliverable
+    // makes the model answer it again on every resume. Only an unanswered
+    // request owns the current turn; an answered one hands control back to the
+    // goal without replaying its answer.
+    const sideRequestAnswered = goalContinuationActive(session) ||
+        (goalActive(session) && current.length && !workRestrictionRequest(current) && goalAnswerDelivered(session));
+    if (current.length && !sideRequestAnswered)
+        state ~= "Current request: " ~ checkpointSnippet(current, 2200) ~ "\n";
+    if (sideRequestAnswered)
+        state ~= "The user's latest request has already been answered in this conversation. Do not repeat that answer.\n";
     if (session.goal.length) state ~= "Persistent goal (" ~ session.goalStatus ~ "): " ~ checkpointSnippet(session.goal, 1800) ~ "\n";
     // The rewrite that moved task state into taskStateContext dropped the
     // per-request directive. Without it the model reads an open checklist and
@@ -75,7 +82,7 @@ public string durableTaskPrompt(const ref ChatSession session,
     import auroraopencode.requestintent : answerOnlyRequest, holdRequest,
         requestIntent, RequestIntent, workRestrictionRequest;
     import auroraopencode.taskflow : taskInvestigation;
-    if (current.length && !goalContinuationActive(session))
+    if (current.length && !sideRequestAnswered)
     {
         if (workRestrictionRequest(current) || answerOnlyRequest(current) || taskInvestigation(session))
             state ~= "The latest request asks for an explanation. Answer it from the evidence; do not resume " ~

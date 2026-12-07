@@ -82,8 +82,16 @@ public bool goalIsAnswerTurn(string goal)
 /// asked for research or a reply. The standing goal keeps the same identity.
 public bool goalIsAnswerTurn(const ref ChatSession session)
 {
+    // Only a newer implementation request is an amendment. The goal's own
+    // wording being recorded as implementation intent (or a fixture that sets
+    // that intent) must not turn an answered reply into a forced work turn.
     if (session.goal.length && session.contract.goal == session.goal &&
-        session.contract.intent == "implementation") return false;
+        session.contract.intent == "implementation")
+    {
+        import auroraopencode.contextpolicy : latestActualUserRequest;
+        const latest = latestActualUserRequest(session);
+        if (latest.length && latest != session.goal) return false;
+    }
     return goalIsAnswerTurn(session.goal);
 }
 
@@ -319,7 +327,21 @@ public enum goalAuditRecoveryInstruction = " The prior goal reply supplied no ne
 /// recovery turns already spent on this stall.
 public string goalStallInstruction(const ref ChatSession session, int round)
 {
-    return "Goal review interval " ~ to!string(round) ~ ": the outcome evidence has not changed. Reassess the recorded dependency or approach; preserve the original scope.";
+    if (round < 2) return goalAuditRecoveryInstruction;
+    if (round < 4)
+        return " Progress audit: this goal turn again produced no useful action. " ~
+            "Restating or summarizing the work is not progress, and the app will not " ~
+            "pause or complete the goal for you. Either call `goal_complete` with " ~
+            "validated evidence for the whole goal, or make one concrete tool call that " ~
+            "advances the smallest open outcome. If the current route is blocked, change " ~
+            "route: a different tool, file, command or smaller verifiable step. Reduce the " ~
+            "next step until it can be finished and verified now.";
+    return " Progress audit after repeated turns without an action: act now on the " ~
+        "smallest unfinished outcome. Use the tools this request offers, including " ~
+        "`goal_complete` when the whole goal is genuinely finished; its validator names " ~
+        "the exact remaining item when it is not. If a tool is failing, read its error and " ~
+        "use a different one. Nothing may be deferred or left for a later turn, and the " ~
+        "goal stays active until it validates complete or the user pauses it.";
 }
 
 /// Added to ordinary execution recovery while an active goal still owns
@@ -327,13 +349,20 @@ public string goalStallInstruction(const ref ChatSession session, int round)
 /// the user's goal: the decision keeps requesting work instead of settling.
 public string goalExecutionEscalation(const ref ChatSession session, int attempts)
 {
-    return attempts < 2 ? "" : "Goal evidence remains unresolved; use the recorded failure and current task state.";
+    if (attempts < 2) return "";
+    return " Persistent goal recovery: the same unresolved outcome has now failed " ~
+        "repeated completion attempts. Do not end this turn with a summary and do not " ~
+        "defer any part of the work. Change the approach, take the smallest concrete " ~
+        "action that advances the open outcome, and verify it on the actual execution " ~
+        "path. The goal stays active until every outcome is finished and validated.";
 }
 
 /// Added when the agent asked for input inside an active goal. The request
 /// stays in the transcript as recorded context, but a goal chat never settles
 /// into "waiting for information": the next turn acts on the best evidence.
-public enum goalInputContinuesInstruction = " An input request is recorded. Do feasible independent work; never guess an essential user-owned fact or erase its dependency.";
+public enum goalInputContinuesInstruction = " An input request is recorded. This goal does not stop for a question: " ~
+    "keep the request in context, do feasible independent work, and never guess an essential user-owned fact " ~
+    "or erase its dependency.";
 
 /// Retained for reading and retiring control history from older builds.
 public enum goalCompletionAuditMarker = "Persistent goal completion audit:\n";
@@ -576,6 +605,12 @@ public string goalCompletionError(const ref ChatSession session, string argument
     }
     if (!field("summary").length)
         return "goal_complete requires a concise summary of the verified result.";
+    // A resume or a new instruction starts a new work interval. Plan and
+    // verification from before that boundary cannot certify it; the latest
+    // request must record new work first.
+    if (goalRequestWithoutNewEvidence(session))
+        return "The latest request has no new work yet. The recorded plan and verification predate it; " ~
+            "take a substantive action or update the plan before calling goal_complete.";
     const answerGoal = goalIsAnswerTurn(session);
     // A summary that reports the requested outcome as unmet cannot complete
     // the goal, whatever receipts or checklist state the turn has. Automatic
@@ -628,6 +663,14 @@ public string goalCompletionError(const ref ChatSession session, string argument
         if (evidence.type != JSONType.array)
             return "goal_complete evidence must be an array of tool-call IDs.";
     import auroraopencode.planmode : experimentalStrictPlanEnabled;
+    // Deferred means unfinished. A goal never completes with work parked for a
+    // later turn, even when the item is an optional follow-up.
+    import auroraopencode.taskcontext : taskExcerpt;
+    foreach (item; session.contract.workItems)
+        if (item.step.status == "deferred")
+            return "A work item is deferred (" ~ taskExcerpt(item.step.text, 120) ~ "). " ~
+                "A deferred item is unfinished work: complete it and record its evidence " ~
+                "before calling goal_complete. The persistent goal never completes with deferred work.";
     if (experimentalStrictPlanEnabled())
     {
         foreach (step; session.taskSteps)

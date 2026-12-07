@@ -246,7 +246,16 @@ int main(string[] args)
     auto external=project(); const failed=result(external,"read",readArgs,"Temporary filesystem failure",true);
     dependency["kind"]="external"; dependency["evidence"]=JSONValue([failed.message.toolCallId]);
     assert(!result(external,"task",dependency.toString()).message.failed);
-    const retry=decideTurn(external,turn());assert(retry.continues()&&retry.recoveryDelayMs>0&&!retry.operationRequired);
+    const settled=decideTurn(external,turn());
+    assert(settled.action==TurnAction.waitInput&&settled.taskStatus=="waiting_dependency"&&!settled.continues(),
+        "A recorded external dependency re-opened the turn instead of settling");
+    assert(settled.status.length,"The settled dependency lost its visible blocker");
+    foreach(_;0..4)
+    {
+        const again=decideTurn(external,turn());
+        assert(again.action==TurnAction.waitInput&&!again.guidance.length,
+            "A recorded external dependency kept generating repeated answer turns");
+    }
     result(external,"read",readArgs,"Recovered source");
     assert(!taskExternalDependency(external).length,"A recovered dependency remained stuck");
 
