@@ -58,15 +58,7 @@ AgentRecovery recoverAgent(const ref ChatSession session, string cause, int atte
     result.delayMs = count < 2 ? 0 : count < 7 ? 500 << (count - 2) : 30_000;
     result.guidance = outputRecoveryMarker ~ " attempt=" ~ to!string(result.attempt) ~
         " cause=" ~ cause ~ "\n";
-    if (cause == "unfinished_outcome" || cause == "goal_without_action" || cause == "tool_action_missing" ||
-        cause == "scope_interpretation" || cause == "delivery_assessment" || cause == "replayed_prose")
-        result.guidance ~= "Reassess the unresolved user outcome using its current evidence and dependencies. " ~
-            "Do not add unrelated work or replay an already delivered summary.\n";
-    else if (cause == "empty_answer")
-        result.guidance ~= "No usable reply was delivered. Answer the current request using the preserved evidence.\n";
-    else
-        result.guidance ~= "The provider attempt failed. Preserve successful results and retry the pending request. " ~
-            "For malformed tool output use its actual structured schema; inspect uncertain side effects before repeating them.\n";
+    result.guidance ~= "Continue from the recorded transcript and actual observations.\n";
     return result;
 }
 

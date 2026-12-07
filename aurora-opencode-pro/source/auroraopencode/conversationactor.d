@@ -1,7 +1,6 @@
 module auroraopencode.conversationactor;
 
-import auroraopencode.executioncontrol : executionToolRecovery;
-import auroraopencode.agentloop : recoverAgent, rejectedContextBudget;
+import auroraopencode.agentloop : rejectedContextBudget;
 import auroraopencode.lifecyclediagnostics : logAgentLifecycle, lifecycleErrorCategory;
 
 import auroraopencode.core;
@@ -24,7 +23,7 @@ import auroraopencode.attachmentstore : AttachmentStore;
 import auroraopencode.execution : ThreadEngine, RequestPhase;
 import auroraopencode.effectfacts;
 import auroraopencode.contextpolicy : checkpointSnippet;
-import auroraopencode.completionhandoff : completionHandoffPending, recordedCompletionHandoff;
+
 import auroraopencode.retrypolicy : ProviderRetryPolicy, RetryReason, configuredProviderRetryPolicy;
 import auroraopencode.workerbudget : WorkerBudget;
 import auroraopencode.opencode_client : OpenCodeClient, OpenCodeEvent, OpenCodeEventKind, ChatStartResult;
@@ -664,25 +663,10 @@ public final class ConversationActor
             policy.contextLimit = recoveredContextBudget;
         policy.forceCompact = policy.forceCompact || engine.forceCompactNextRequest;
         engine.forceCompactNextRequest = false;
-        // experimental: planmode - the armed conversation's proposal rules.
-        if (session.planMode && experimentalPlanModeEnabled() &&
-            policy.planPrompt.indexOf(planModePromptBlock()) < 0)
-            policy.planPrompt ~= planModePromptBlock();
-        if (config.turn.orchestratorEnabled)
-        {
-            experimentalOrchestratorEnsureRoster(session);
-            policy.orchestratorEnabled = true;
-            policy.orchestratorRouter = experimentalOrchestratorIsRouter(session, session.activeAgentId);
-            policy.identityBlock ~= experimentalOrchestratorIdentityBlock(session, session.activeAgentId);
-        }
-        policy.summaryOnly = !goalActive(session) && (policy.summaryOnly || completionHandoffPending(session));
-        diagnosticActive = diagnostic && !policy.summaryOnly;
-        if (diagnosticActive)
-        {
-            policy.diagnosticReview = true; policy.compactionEnabled = true;
-            if (policy.contextLimit <= 0 || policy.contextLimit > 64_000) policy.contextLimit = 64_000;
-        }
-        else diagnosticRemaining = 0;
+        policy.summaryOnly = false;
+        policy.diagnosticReview = false;
+        diagnosticActive = false;
+        diagnosticRemaining = 0;
         policy.revision.graph = engine.graphRevision;
         auto prepared = prepareAgentRequest(session, policy, engine.projection);
         roundConfig = config;
@@ -1162,13 +1146,7 @@ public final class ConversationActor
                 append(skipped);
             }
             engine.pendingToolCalls = null; engine.pendingToolResults = 0;
-            if (diagnosticActive) { finishDiagnostic(); request(); return; }
-            if (!goalActive(session) && completionHandoffPending(session)) completeFromEvidence();
-            else
-            {
-                const recovery = recoverAgent(session, "unavailable_tools");
-                internalNote(recovery.guidance); deferRequest(recovery.delayMs);
-            }
+            fail("The provider requested tools that were not offered.");
             return;
         }
         OpenCodeToolCall[] allowed;
@@ -1186,14 +1164,7 @@ public final class ConversationActor
         if (!allowed.length)
         {
             engine.pendingToolCalls = null; engine.reportedToolCallIds = null;
-            if (diagnosticActive)
-            {
-                internalNote(executionDiagnosisMarker ~ "The review requested an unavailable tool. Use only the supplied read-only tools and report findings for the main model.");
-                request(); return;
-            }
-            const recovery = recoverAgent(session, "unavailable_tools");
-            internalNote(recovery.guidance);
-            deferRequest(recovery.delayMs);
+            fail("The provider requested only tools that were not offered.");
             return;
         }
         calls = allowed;
@@ -1326,15 +1297,6 @@ public final class ConversationActor
             pruneHistoryImages(session, activeMessagePath(session), config.request.imageLimit);
         }
         applySteering();
-        const obstacle = executionToolRecovery(session);
-        if (!diagnosticActive && obstacle.length)
-        { internalNote(obstacle); beginDiagnostic(); }
-        if (!diagnosticActive)
-        {
-            import auroraopencode.planprogress : planProgressGuidance;
-            const review = planProgressGuidance(session);
-            if (review.length) internalNote(review);
-        }
         deferRequest();
     }
     private void applySteering()
@@ -1355,7 +1317,6 @@ public final class ConversationActor
         message.retiredImages = completedReplyImageIds(session, message.id, config.request.imageLimit);
         updateLast();
         if (event.cancelled) { applyStop(); return; }
-        if (diagnosticActive) { finishDiagnostic(); applySteering(); request(); return; }
         // A prose-only goal continuation is not a failure: decideTurn recovers
         // it with an escalated directive and never pauses or idles the goal.
         auto policy = config.turn; policy.toolsEnabled = config.request.toolsEnabled; policy.finishReason = event.finishReason;
@@ -1394,14 +1355,6 @@ public final class ConversationActor
             auto next = takeQueuedPrompt(session, false); userRequest(next.text, next.context);
         }
     }
-    private void completeFromEvidence()
-    {
-        ChatMessage summary; summary.role = "assistant"; summary.content = recordedCompletionHandoff(session);
-        append(summary);
-        requestAssistantId = session.activeLeafId;
-        OpenCodeEvent done; done.kind = OpenCodeEventKind.done; done.requestId = engine.activeRequestId;
-        done.finishReason = "stop"; engine.observe(done); completed(done);
-    }
     private void failed(const ref OpenCodeEvent event)
     {
         if (engine.pendingToolResults > 0 &&
@@ -1420,25 +1373,11 @@ public final class ConversationActor
             }
             deferRequest(3000); return;
         }
-        if (diagnosticActive)
-        {
-            ensureAssistant(); session.messages[$ - 1].failed = true; session.messages[$ - 1].error = event.text; updateLast();
-            finishDiagnostic(); applySteering(); request(); return;
-        }
-        if (!goalActive(session) && completionHandoffPending(session))
-        {
-            ensureAssistant(); session.messages[$ - 1].failed = true;
-            session.messages[$ - 1].error = event.text; updateLast(); completeFromEvidence(); return;
-        }
         if (event.outputIssue.length)
         {
-            ensureAssistant(); session.messages[$ - 1].failed = true;
             import auroraopencode.outputguard : outputFailurePrefix;
-            session.messages[$ - 1].error = outputFailurePrefix ~ event.text; updateLast();
-            const recovery = recoverAgent(session, event.outputIssue);
-            if (recovery.attempt == 2) beginDiagnostic();
-            internalNote(recovery.guidance);
-            deferRequest(recovery.delayMs); return;
+            fail(outputFailurePrefix ~ event.text);
+            return;
         }
         const rejectedBudget = rejectedContextBudget(event.text,
             recoveredContextBudget > 0 ? recoveredContextBudget : config.request.contextLimit);
@@ -1448,8 +1387,7 @@ public final class ConversationActor
             recoveredContextBase = config.baseUrl; engine.forceCompactNextRequest = true;
             ensureAssistant(); session.messages[$ - 1].failed = true;
             session.messages[$ - 1].error = event.text; updateLast();
-            const recovery = recoverAgent(session, "context_overflow");
-            internalNote(recovery.guidance); deferRequest(recovery.delayMs); return;
+            deferRequest(0); return;
         }
         const decision = engine.retryPolicy.resend(event.text, resendCount,
             outageWaitMs.msecs, false, event.retryExhausted);
@@ -1635,9 +1573,7 @@ public final class ConversationActor
                 auto next = takeQueuedPrompt(session, false);
                 appendUser(next.text, next.context);
             }
-            const recovery = recoverAgent(session, "internal_exception");
-            internalNote(recovery.guidance ~ "\nObserved error: " ~ checkpointSnippet(error.msg, 600));
-            deferRequest(recovery.delayMs > 3000 ? recovery.delayMs : 3000);
+            deferRequest(3000);
             synchronized (mutex) { publishedBusy = running; publishedJobs = jobs.busy(); }
             notifyView();
         }

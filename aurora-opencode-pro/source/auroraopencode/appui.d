@@ -1,6 +1,6 @@
 module auroraopencode.appui;
 
-import auroraopencode.planprogress : planProgress, planNeedsRefresh, planProgressGuidance;
+
 
 import toolProgressPolicy = auroraopencode.toolprogresspolicy;
 
@@ -132,8 +132,7 @@ import auroraopencode.toolsettlement : ToolResultPolicy, settleToolResult, advan
 import auroraopencode.toolprotocol : normalizeToolCalls;
 import auroraopencode.checkpointbarrier : CheckpointBarrier;
 import auroraopencode.agentresult : subagentResult;
-import auroraopencode.completionhandoff : completionHandoffNeeded, completionHandoffPending,
-    completionHandoffMarker, completionHandoffInstruction, recordedCompletionHandoff;
+
 import auroraopencode.requestbuilder : projectRequestMessages;
 import auroraopencode.restorestore : RestoreBundle, readRestoreBundle, readThreadHistory, historyFilePath;
 import auroraopencode.outputguard : agentOutputIssue, outputFailurePrefix,
@@ -20709,7 +20708,7 @@ private string _suggestExcludeId;
             auto planCard = new PlanCard();
             planCard.update(session.objective, session.taskSteps,
                 session.taskStatus, session.nestedPlans,
-                true, checklistStale(*session),
+                true, false,
                 subagentEntriesFor(*session), conversationPlans(*session),
                 _settings.planHistoryStrip,session.id);
             planCard.onToggleNested = delegate(size_t parent)
@@ -21255,7 +21254,7 @@ private string _suggestExcludeId;
         const session = &_sessions[_current];
         _planPanel.update(session.objective, session.taskSteps,
             session.taskStatus, session.nestedPlans,
-            true, checklistStale(*session),
+            true, false,
             subagentEntriesFor(*session), conversationPlans(*session),
             _settings.planHistoryStrip,session.id);
     }
@@ -23638,17 +23637,7 @@ private void pollButtonSuggestionRequest()
             _sessions[sessionIndex].messages[$ - 1].id == _sessions[sessionIndex].activeLeafId)
         {
             auto message = &_sessions[sessionIndex].messages[$ - 1];
-            if (!cancelled && !message.toolCalls.length)
-            {
-                import auroraopencode.answercontract : normalizedJsonAnswer;
-                import auroraopencode.contextpolicy : currentResponseRequest;
-                const normalized = normalizedJsonAnswer(currentResponseRequest(_sessions[sessionIndex]), message.content);
-                if (normalized != message.content)
-                {
-                    message.providerContent = message.content;
-                    message.content = normalized;
-                }
-            }
+
             if (message.time.length == 0) message.time = currentTimestamp();
             message.finishReason = cancelled ? "cancelled" : finishReason;
             if (completionTokens > 0 || totalTokens > 0)
@@ -23728,25 +23717,6 @@ private void pollButtonSuggestionRequest()
         const sessionIndex = turnOwnerSessionIndex();
         if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length) return;
         auto session = &_sessions[sessionIndex];
-        if (_execution.diagnosticActive && _pendingToolResults == 0 &&
-            _pendingToolCalls.length == 0)
-        {
-            _execution.diagnosticActive = false;
-            _execution.diagnosticRequestsRemaining = 0;
-            ChatMessage note;
-            note.role = "user"; note.internal = true; note.time = currentTimestamp();
-            note.content = executionDiagnosisMarker ~
-                "Independent read-only review has ended. The main model must assess its recorded findings and apply the next useful fix or verification. A diagnosis is not task completion.";
-            appendMessage(*session, note);
-            session.turnStatus = "running";
-            session.taskStatus = "active";
-            publishThreadUpdated(*session);
-            markDirty();
-            setTurnActiveMarker(true, session.id);
-            setTurnInFlight(true);
-            startChatRequest(sessionIndex, false);
-            return;
-        }
         import auroraopencode.verificationstate : reconcileTaskVerification;
         const verificationWorkspace=workspaceForSession(sessionIndex);
         reconcileTaskVerification(*session,verificationScope(verificationWorkspace,toolWorkspaceRevision(verificationWorkspace)));
@@ -24230,32 +24200,6 @@ private void pollButtonSuggestionRequest()
         return toolProgressPolicy.toolCallRunCount(session, call);
     }
 
-    /// A failed summary request cannot restart tool work or repeat the repair.
-    private bool finishCompletionHandoffAfterFailure(string error)
-    {
-        const sessionIndex = turnOwnerSessionIndex();
-        if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length ||
-            _stopPending || computerUseAbortActive() ||
-            !completionHandoffPending(_sessions[sessionIndex]) || goalActive(_sessions[sessionIndex])) return false;
-        const previousStatus = _sessions[sessionIndex].taskStatus;
-        const requestId = _activeRequestId;
-        failAssistantMessage(error);
-        auto session = &_sessions[sessionIndex];
-        session.taskStatus = previousStatus;
-        ChatMessage handoff;
-        handoff.role = "assistant";
-        handoff.time = currentTimestamp();
-        handoff.content = recordedCompletionHandoff(*session);
-        appendMessage(*session, handoff);
-        finishAssistantMessage(false);
-        continueOrCompleteTask(false);
-        if (_activeRequestId == requestId)
-        {
-            _activeRequestId = 0;
-            _activeRequestSession = -1;
-        }
-        return true;
-    }
 
     /// A reply whose visible text is a printed XML tool call is not an answer.
     /// The provider stream guard validates names from the request's tool list,
@@ -24282,35 +24226,16 @@ private void pollButtonSuggestionRequest()
             "text_tool_calls";
     }
 
-    /// Preserve protocol failures for diagnosis and recover through the same
-    /// scheduled loop as unfinished work. Printed calls never execute.
+    /// A leaked or malformed provider reply is a failed turn. The transcript
+    /// records it; the harness does not invent a recovery instruction or
+    /// continue on the user's behalf.
     private void handleOutputFailure(const ref OpenCodeEvent event)
     {
         const sessionIndex = turnOwnerSessionIndex();
         if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length) return;
-        auto session = &_sessions[sessionIndex];
         recordRequestTokenUsage(event.requestId, event.totalTokens,
             event.promptTokens, event.completionTokens);
-        if (finishCompletionHandoffAfterFailure(outputFailurePrefix ~ outputIssueDescription(event.outputIssue))) return;
-        const recovery = recoverAgent(*session, event.outputIssue);
-        logInfo("agent-output request=" ~ to!string(event.requestId) ~
-            " thread=" ~ session.id ~ " issue=" ~ event.outputIssue ~
-            " attempt=" ~ to!string(recovery.attempt) ~
-            " delayMs=" ~ to!string(recovery.delayMs));
-        if (auditStallIssue(event.outputIssue))
-        {
-            _suppressDoneStatus = true;
-            finishAssistantMessage(false);
-        }
-        else failAssistantMessage(outputFailurePrefix ~ outputIssueDescription(event.outputIssue), true);
-        if (_stopPending || _turnCancelled || computerUseAbortActive()) return;
-        ChatMessage guidance;
-        guidance.role = "user"; guidance.internal = true;
-        guidance.content = recovery.guidance;
-        appendMessage(*session, guidance);
-        if (recovery.attempt == 2 && _settings.diagnosticModel.length)
-            _execution.diagnosticRequestsRemaining = 1;
-        scheduleAgentContinuation(sessionIndex, recovery.delayMs);
+        failAssistantMessage(outputFailurePrefix ~ outputIssueDescription(event.outputIssue), false);
         rebuildMessageColumn();
     }
 
@@ -24384,104 +24309,6 @@ private void pollButtonSuggestionRequest()
         return found;
     }
 
-    /// Number of tool results on the active path since the last `update_plan`
-    /// call in this user turn. A new real user turn and any `update_plan`
-    /// result both reset it, so it measures how long the recorded plan has
-    /// gone unrefreshed rather than how long the turn has run.
-    private static int toolResultsSincePlanUpdate(const ref ChatSession session)
-    {
-        return planProgress(session).results;
-    }
-
-    /// True when the model recorded a durable plan since the current real user
-    /// turn began. A new real user message resets the requirement, so the
-    /// plan-first gate only demands a plan once per turn.
-    private static bool planRecordedThisTurn(const ref ChatSession session)
-    {
-        bool recorded;
-        foreach (index; activeMessagePath(session))
-        {
-            const message = session.messages[index];
-            if (message.role == "user" && !message.internal)
-            {
-                recorded = false;
-                continue;
-            }
-            if (message.role == "tool" && !message.failed &&
-                (message.toolName == "update_plan" ||
-                message.toolName == "update_subplan"))
-                recorded = true;
-        }
-        return recorded;
-    }
-
-    /// Index of the first mutating call in the batch, or -1 when none exists.
-    private static int firstMutatingCall(const(OpenCodeToolCall)[] calls)
-    {
-        foreach (index, call; calls)
-            if (isMutatingTool(call.name)) return cast(int) index;
-        return -1;
-    }
-
-    /// Add orchestration guidance only after the current assistant tool_calls
-    /// has received every tool result. This preserves strict tool pairing and
-    /// keeps the note hidden from the user-facing transcript.
-    private bool appendPendingProgressGuidance(ref ChatSession session)
-    {
-        if (_pendingProgressGuidance.length == 0) return false;
-        ChatMessage guidance;
-        guidance.role = "user";
-        guidance.internal = true;
-        guidance.content = "Progress guidance: " ~ _pendingProgressGuidance;
-        appendMessage(session, guidance);
-        _pendingProgressGuidance = "";
-        publishThreadUpdated(session);
-        markDirty();
-        if (viewingTurnOwner()) rebuildMessageColumn();
-        return true;
-    }
-
-    /// Plan review is advisory after a small work window. A changed phase does
-    /// not force a plan update or add another provider request.
-    private static bool checklistStale(const ref ChatSession session)
-    {
-        return planNeedsRefresh(session);
-    }
-
-    private bool queueStalePlanGuidance(ref ChatSession session)
-    {
-        const guidance = planProgressGuidance(session);
-        if (!guidance.length || _pendingProgressGuidance.length) return false;
-        // Keep the checkpoint marker at the beginning of its own durable note.
-        ChatMessage note;
-        note.role = "user";
-        note.internal = true;
-        note.content = guidance;
-        appendMessage(session, note);
-        publishThreadUpdated(session);
-        markDirty();
-        return true;
-    }
-
-    private void appendExplorationCheckpoint(ref ChatSession session)
-    {
-        ChatMessage checkpoint;
-        checkpoint.role = "user";
-        checkpoint.internal = true;
-        checkpoint.content = explorationGuidance(session);
-        // Prompt a plan for a long investigation. Steps stay model-owned and a
-        // plan is not a prerequisite to editing or finishing.
-        if (session.taskSteps.length == 0 && !answerOnlyRequest(latestActualUserRequest(session)) && !taskInvestigation(session) &&
-            session.contract.currentIntent != "analysis")
-            checkpoint.content ~= "\n\nRecord a short update_plan now with the goal and " ~
-                "the current investigation. Continue " ~
-                "useful work without waiting for a plan.";
-        appendMessage(session, checkpoint);
-        publishThreadUpdated(session);
-        markDirty();
-        if (viewingTurnOwner()) rebuildMessageColumn();
-        updateStatus("Evidence gathered — asking the model to edit…");
-    }
 
     /// The model requested tool calls. Finalize the assistant message with the
     /// request (so it persists and is replayed on regeneration), then execute
@@ -24561,206 +24388,7 @@ private void pollButtonSuggestionRequest()
         }
         markDirty();
 
-        if (!goalActive(*session) && completionHandoffPending(*session))
-        {
-            const completedRequestId = _activeRequestId;
-            appendSkippedToolResults(*session, calls,
-                "Tool call deferred: the completion handoff uses existing evidence only. No tool ran.");
-            ChatMessage handoff;
-            handoff.role = "assistant";
-            handoff.time = currentTimestamp();
-            handoff.content = recordedCompletionHandoff(*session);
-            appendMessage(*session, handoff);
-            finishAssistantMessage(false);
-            continueOrCompleteTask(false);
-            if (_activeRequestId == completedRequestId)
-            {
-                _activeRequestId = 0;
-                _activeRequestSession = -1;
-            }
-            return;
-        }
-        // A provider can occasionally emit a structured tool request even when
-        // a recovery request offered no tools. Pair that request with skipped
-        // results, restore tools, and continue in the same active turn. This is
-        // internal protocol recovery, never a reason to stop the user's task.
-        if (_finalAnswerRequested)
-        {
-            appendSkippedToolResults(*session, calls,
-                "Tool call deferred while the provider was in a tool-free " ~
-                "recovery request; tool access is being restored automatically.");
-            ChatMessage recovery;
-            recovery.role = "user";
-            recovery.internal = true;
-            recovery.content = "The provider requested tools during a tool-free " ~
-                "recovery response. Tool access is restored. Continue the same " ~
-                "task from the gathered evidence; choose the next action that " ~
-                "makes progress and do not repeat a known no-progress call.";
-            appendMessage(*session, recovery);
-            _finalAnswerRequested = false;
-            session.turnStatus = "running";
-            session.taskStatus = "active";
-            publishThreadUpdated(*session);
-            markDirty();
-            if (_current == sessionIndex) rebuildMessageColumn();
-            updateStatus("Provider recovery complete — continuing automatically…");
-            if (!_toolContinuationPaused)
-                startChatRequest(sessionIndex, false);
-            return;
-        }
-
-        // Complex goal work gets one forward-plan/acceptance preflight.
-        // Quick edits and answer-only requests do not acquire checklist debt.
-        // The single deferral cannot deadlock an uncooperative provider.
-        const mutatingPending = firstMutatingCall(calls) >= 0;
-        int pendingInspection;
-        bool recordingPlan;
-        foreach (call; calls)
-        {
-            if (call.name == "update_plan") recordingPlan = true;
-            if (isReadOnlyExplorationTool(call.name)) ++pendingInspection;
-        }
-        const explorationGate = experimentalStrictPlanEnabled()
-            ? earlyPlanExplorationCalls : planGateExplorationCalls;
-        const explorationExhausted = readOnlyExplorationCount(*session) +
-            pendingInspection >= explorationGate;
-        const substantialMutation = mutatingPending && calls.length > 1;
-        const goalAcceptanceMissing = experimentalStrictPlanEnabled() &&
-            goalActive(*session) && mutatingPending &&
-            (substantialMutation || explorationExhausted || session.taskSteps.length >= 3) &&
-            (!session.taskSteps.length || !session.contract.constraints.length);
-        // Planning is the default path, not an experimental mode: substantial
-        // or multi-call work needs a current plan from this turn. Quick single
-        // actions and a plan that already tracks unfinished outcomes proceed.
-        const planFirstMissing = (explorationExhausted || substantialMutation) &&
-            !hasIncompleteTaskSteps(*session) && !planRecordedThisTurn(*session);
-        const planGateKey = session.id ~ ":" ~ session.contract.id;
-        if (experimentalStrictPlanEnabled() && (goalAcceptanceMissing || planFirstMissing) && !recordingPlan &&
-            !(planGateKey in _planGateFired ? _planGateFired[planGateKey] : false))
-        {
-            _planGateFired[planGateKey] = true;
-            appendSkippedToolResults(*session, calls,
-                goalAcceptanceMissing
-                ? "Tool call deferred for goal acceptance preflight. No command ran or failed. " ~
-                    "Record or update the forward plan and original acceptance constraints, preserving existing IDs, then repeat the calls."
-                : "Tool call deferred for planning: no durable plan recorded for this turn. " ~
-                "No command failed or ran. Call update_plan first with the concrete steps, " ~
-                "then repeat the call.");
-            ChatMessage planGate;
-            planGate.role = "user";
-            planGate.internal = true;
-            planGate.content = goalAcceptanceMissing
-                ? "Goal acceptance preflight: before implementing substantial changes, use update_plan to record " ~
-                    "a concise forward plan and constraints from the user's original requirements. Preserve existing IDs. " ~
-                    "Make done criteria observable, including units, limits and required boundary cases. " ~
-                    "Modified code, documentation and self-authored tests cannot redefine those requirements. " ~
-                    "Derive expected results independently from the original rules, then repeat the deferred calls. " ~
-                    "Reconcile these constraints when the user changes requirements; keep optional improvements out of scope."
-                : mutatingPending
-                ? "Plan-first gate: record the durable plan with one " ~
-                    "update_plan call (the goal-oriented outcomes, their " ~
-                    "statuses and the user's acceptance constraints) before making " ~
-                    "changes. Explain any change from an earlier plan. The edit " ~
-                    "calls will then run."
-                : "Plan-first gate: this request has grown beyond a quick lookup. " ~
-                    "Record a concise plan now, including the investigation " ~
-                    "still underway and the other outcomes this request needs. " ~
-                    "Name the user's goal and acceptance constraints. " ~
-                    "Include implementation and validation only when relevant. " ~
-                    "Mark the current step in_progress and later work " ~
-                    "pending. Update it as phases finish; do not wait until the " ~
-                    "fix is ready to show a retrospective checklist. Then repeat " ~
-                    "the deferred calls. Do not invent steps or claim unfinished " ~
-                    "work completed.";
-            appendMessage(*session, planGate);
-            session.turnStatus = "running";
-            session.taskStatus = "active";
-            publishThreadUpdated(*session);
-            markDirty();
-            if (_current == sessionIndex) rebuildMessageColumn();
-            updateStatus(mutatingPending
-                ? "Recording the plan before the first edit…"
-                : "Recording the plan before further exploration…");
-            if (!_toolContinuationPaused) startChatRequest(sessionIndex, false);
-            return;
-        }
-
-        // A plan that stays unreconciled while work continues is enforced, not
-        // only reminded. After the first upkeep window the model gets guidance;
-        // once the checklist has drifted for another full window, a mutating
-        // batch is deferred so the plan is checked off before more edits. The
-        // deferral is bounded: one per window, a few per request, and it never
-        // blocks inspection, verification or update_plan itself, so an
-        // uncooperative provider cannot deadlock the tool loop.
-        const planSince = toolResultsSincePlanUpdate(*session);
-        const upkeepGatedAt = session.id in _planUpkeepGatedAt ? _planUpkeepGatedAt[session.id] : 0;
-        const upkeepGates = session.id in _planUpkeepGates ? _planUpkeepGates[session.id] : 0;
-        if (experimentalStrictPlanEnabled() && mutatingPending && !recordingPlan && hasIncompleteTaskSteps(*session) &&
-            planSince >= planUpkeepToolResults * planUpkeepGateWindows &&
-            (upkeepGatedAt == 0 || planSince >= upkeepGatedAt + planUpkeepToolResults) &&
-            upkeepGates < planUpkeepGateLimit)
-        {
-            _planUpkeepGatedAt[session.id] = planSince;
-            _planUpkeepGates[session.id] = upkeepGates + 1;
-            appendSkippedToolResults(*session, calls,
-                "Tool call deferred for plan upkeep: the checklist has not been refreshed for " ~
-                to!string(planSince) ~ " tool results. No command ran or failed. " ~
-                "Call update_plan to check off the outcomes the recorded results prove, prune " ~
-                "obsolete outcomes with an explanation, keep exactly one unfinished outcome in_progress, then repeat the calls.");
-            ChatMessage upkeepGate;
-            upkeepGate.role = "user";
-            upkeepGate.internal = true;
-            upkeepGate.content = "Plan upkeep gate: the checklist is stale after " ~
-                to!string(planSince) ~ " tool results (" ~ to!string(upkeepGates + 1) ~
-                " of at most " ~ to!string(planUpkeepGateLimit) ~ " deferrals this request). " ~
-                "Reconcile it now with update_plan before further edits: mark finished outcomes " ~
-                "completed, keep exactly one unfinished outcome in_progress, keep the remaining " ~
-                "outcomes that still matter, and explain any unfinished outcome you drop or acceptance you change. Then repeat the deferred calls.";
-            appendMessage(*session, upkeepGate);
-            session.turnStatus = "running";
-            session.taskStatus = "active";
-            publishThreadUpdated(*session);
-            markDirty();
-            if (_current == sessionIndex) rebuildMessageColumn();
-            updateStatus("Reconciling the plan before further edits…");
-            if (!_toolContinuationPaused) startChatRequest(sessionIndex, false);
-            return;
-        }
-
         ++_toolRounds;
-
-        // Repeating one identical batch costs a full provider round-trip with
-        // the whole transcript every iteration. Guidance first, then a hard
-        // stop: an uncooperative model could otherwise loop here forever,
-        // which is exactly how one conversation spent 136 identical polls
-        // without a new fact.
-        const signature = toolCallSignature(calls);
-        if (signature.length > 0 && signature == _lastToolSignature)
-        {
-            ++_lastToolRepeatCount;
-        }
-        else
-        {
-            _lastToolSignature = signature;
-            _lastToolRepeatCount = 1;
-        }
-        const repeat = toolProgressPolicy.toolRepeatDecision(_lastToolRepeatCount);
-        if (repeat.action == toolProgressPolicy.ToolRepeatAction.stop)
-        {
-            stopRepeatedToolBatch(*session, calls, repeat.consecutive);
-            return;
-        }
-        if (repeat.action == toolProgressPolicy.ToolRepeatAction.guide)
-        {
-            _pendingProgressGuidance = "The same tool batch has now run " ~
-                to!string(repeat.consecutive) ~ " consecutive times. Its newest " ~
-                "result is available. Before requesting it again, identify what " ~
-                "changed or what new fact another repetition would establish; " ~
-                "otherwise choose the next different action that advances the " ~
-                "task. An identical batch repeating " ~
-                to!string(toolProgressPolicy.toolRepeatStopAt) ~
-                " times is not run again.";
-        }
 
         const toolCount = calls.length;
         // Publish the running calls before the rebuild: it must already show the
@@ -25092,31 +24720,6 @@ private void pollButtonSuggestionRequest()
             publishThreadUpdated(*session);
         }
 
-        // Progress guidance: remember the last failure signature
-        // (tool name + first output line) and how many times in a row it has
-        // repeated. Any success is progress and clears it.
-        if (toolFailed)
-        {
-            const failSignature =
-                event.toolName ~ "|" ~ firstLineOf(toolText);
-            if (failSignature == _lastFailureSignature)
-                ++_lastFailureRepeatCount;
-            else
-            {
-                _lastFailureSignature = failSignature;
-                _lastFailureRepeatCount = 1;
-            }
-            if (_lastFailureRepeatCount == failureGuidanceThreshold)
-                _pendingProgressGuidance = "The same tool failure occurred " ~
-                    "three times. The failure is recorded; do not assume the " ~
-                    "tool is forbidden, but change inputs or approach unless " ~
-                    "another attempt tests a specific new hypothesis.";
-        }
-        else
-        {
-            _lastFailureSignature = "";
-            _lastFailureRepeatCount = 0;
-        }
 
         // Rebuild the column so consecutive context tool results (read/glob/
         // grep) fold into a single "Explored" group and diffs pick up their
@@ -25139,7 +24742,6 @@ private void pollButtonSuggestionRequest()
             _messagesScroll.invalidate();
             refreshBubbleActions();
 
-            appendPendingProgressGuidance(*session);
             if (_pendingToolImages.length > 0)
             {
                 ChatMessage imageMessage;
@@ -25197,15 +24799,6 @@ private void pollButtonSuggestionRequest()
             {
                 noteActivity("applyToolResult guidance tool=" ~ event.toolName);
                 appendQueuedGuidance(*session);
-                import auroraopencode.executioncontrol : executionToolRecovery;
-                const obstacle = executionToolRecovery(*session);
-                if (obstacle.length)
-                {
-                    ChatMessage note; note.role = "user"; note.internal = true; note.content = obstacle;
-                    appendMessage(*session, note);
-                    if (_settings.diagnosticModel.length) _execution.diagnosticRequestsRemaining = 4;
-                }
-                if (!obstacle.length && !_execution.diagnosticActive) queueStalePlanGuidance(*session);
                 _execution.toolContinuationPending = true;
             }
         }
@@ -27838,20 +27431,8 @@ private void pollButtonSuggestionRequest()
         if (toolsEnabled)
             ensureDurableTaskCheckpoint(*session,
                 _settings.experimentalNestedPlans);
-        // experimental: orchestrator - pick the participant that answers this
-        // turn. Off unless the feature is enabled, so the default conversation
-        // is unchanged.
         bool orchestratorRouter = false;
         string orchestratorSpeaker;
-        if (experimentalOrchestratorEnabled())
-        {
-            experimentalOrchestratorEnsureRoster(*session);
-            if (session.activeAgentId.length == 0)
-                session.activeAgentId = "orchestrator";
-            orchestratorSpeaker = session.activeAgentId;
-            orchestratorRouter = experimentalOrchestratorIsRouter(*session,
-                orchestratorSpeaker);
-        }
         // Never send an id the endpoint does not serve: a conversation saved
         // under another provider carries its own model, which may be missing
         // from the current catalog (upstream "Model is unavailable").
@@ -27866,59 +27447,36 @@ private void pollButtonSuggestionRequest()
             _settings.model = session.model;
             if (_modelButton !is null) _modelButton.setText(session.model);
         }
-        // experimental: orchestrator - a participant may override the model.
         string orchestratorModel = session.model;
-        if (experimentalOrchestratorEnabled() && orchestratorSpeaker.length > 0)
-        {
-            const modelOverride = experimentalOrchestratorAgentModel(*session,
-                orchestratorSpeaker);
-            if (modelOverride.length > 0)
-                orchestratorModel = resolveAvailableModel(modelOverride);
-        }
-        const summaryOnly = !goalActive(*session) && !hasIncompleteTaskSteps(*session) &&
-            completionHandoffPending(*session);
-        const diagnosticReview = !summaryOnly && _settings.diagnosticModel.length > 0 &&
-            _execution.diagnosticRequestsRemaining > 0 &&
-            (_execution.diagnosticActive || !_execution.diagnosticUsed);
-        _execution.diagnosticActive = diagnosticReview;
-        if (diagnosticReview)
-        {
-            orchestratorModel = _settings.diagnosticModel;
-            _execution.diagnosticUsed = true;
-            // Diagnostic review ends when it reports, not at a tool-round quota.
-            updateStatus("Reviewing the stalled diagnosis with " ~ orchestratorModel ~ "…");
-        }
+        _execution.diagnosticActive = false;
         RequestPolicy policy;
         policy.toolsEnabled = toolsEnabled;
-        policy.finalAnswer = _finalAnswerRequested;
-        policy.summaryOnly = summaryOnly;
-        policy.diagnosticReview = diagnosticReview;
+        policy.finalAnswer = false;
+        policy.summaryOnly = false;
+        policy.diagnosticReview = false;
         policy.nestedPlans = _settings.experimentalNestedPlans;
-        policy.orchestratorEnabled = experimentalOrchestratorEnabled();
-        policy.orchestratorRouter = orchestratorRouter;
+        policy.orchestratorEnabled = false;
+        policy.orchestratorRouter = false;
         policy.compactionEnabled = contextCompactionForModel(_settings,
             providerForSession(sessionIndex), session.model);
         policy.forceCompact = _forceCompactNextRequest;
         _forceCompactNextRequest = false;
         const normalContextLimit = requestContextBudget(orchestratorModel);
-        policy.contextLimit = diagnosticReview && normalContextLimit > 64_000 ? 64_000 : normalContextLimit;
+        policy.contextLimit = normalContextLimit;
         policy.imageLimit = experimentalImageHistoryLimit();
-        policy.contextAnchor = multiAgentContextAnchor(*session, orchestratorSpeaker);
-        policy.planPrompt = trackedPlanPromptBlock() ~
-            (session.planMode && experimentalPlanModeEnabled()
-                ? planModePromptBlock() : "");
-        policy.reviewPrompt = responsePlanReviewPrompt();
+        policy.contextAnchor = "";
+        policy.planPrompt = "";
+        policy.reviewPrompt = "";
         policy.verbosity = promptVerbosityDirective(_settings.verbosity);
-        if (policy.orchestratorEnabled && orchestratorSpeaker.length)
-            policy.identityBlock = experimentalOrchestratorIdentityBlock(*session, orchestratorSpeaker);
-        if (toolsEnabled && !policy.finalAnswer && !summaryOnly)
+        policy.identityBlock = "";
+        const workspace = workspaceForSession(sessionIndex);
+        version (Windows) const platform = "win32";
+        else version (Posix) const platform = "posix";
+        else const platform = "unknown";
+        registerContextSystemPromptModules(workspace);
+        policy.baseSystemPrompt = cachedSystemPrompt(!_settings.legacyTools, workspace, platform, _settings.verbosity);
+        if (toolsEnabled)
         {
-            const workspace = workspaceForSession(sessionIndex);
-            version (Windows) const platform = "win32";
-            else version (Posix) const platform = "posix";
-            else const platform = "unknown";
-            registerContextSystemPromptModules(workspace);
-            policy.baseSystemPrompt = cachedSystemPrompt(!_settings.legacyTools, workspace, platform, _settings.verbosity);
             policy.availableTools = _settings.legacyTools ? builtinToolDefinitions() : nativeOnlyToolDefinitions();
         }
         policy.revision.graph = _execution.graphRevision;
@@ -27926,7 +27484,7 @@ private void pollButtonSuggestionRequest()
         auto prepared = prepareAgentRequest(*session, policy, _execution.projection);
         auto messages = prepared.messages;
         auto tools = prepared.tools;
-        const operationDispatch = prepared.operationDispatch;
+        const bool operationDispatch = false;
         const checkpointCreated = prepared.checkpointCreated;
         const fallbackCompacted = prepared.fallbackCompacted;
         const oldCompactionAnchor = prepared.oldAnchor;
@@ -27960,22 +27518,12 @@ private void pollButtonSuggestionRequest()
         // The OpenCode gateway routes by a stable per-conversation id; it
         // rejects requests without one. The first message id is stable for
         // this conversation across turns and restarts.
-        // experimental: orchestrator - each participant uses its own client and
-        // its own gateway route, so agents are isolated like separate
-        // conversations (own cache/schedule) instead of sharing one connection.
-        if (experimentalOrchestratorEnabled() && orchestratorSpeaker.length > 0)
-        {
-            _client = orchestratorClientFor(orchestratorSpeaker);
-            _client.setOpenCodeSession(sessionRoutingKey(*session) ~ "-" ~
-                orchestratorSpeaker);
-        }
-        else
-            _client.setOpenCodeSession(sessionRoutingKey(*session));
+        _client.setOpenCodeSession(sessionRoutingKey(*session));
         // The nested computer-use loop uses its own HTTP path; give it the same
         // conversation route id so its frames hit the gateway's cache instead
         // of a cold, slow route on every step.
         setComputerUseSession(sessionRoutingKey(*session));
-        setComputerUseExplanationOnly(diagnosticFollowUpRequest(latestActualUserRequest(*session)));
+        setComputerUseExplanationOnly(false);
         // A user-initiated request opens the turn before a possible summary
         // request, so Stop and queued guidance work while compaction runs.
         if (userTurn)
@@ -27987,11 +27535,6 @@ private void pollButtonSuggestionRequest()
             _finalAnswerRequested = false;
             session.agentHops = 0;
             _subagentPending.remove(session.id);
-            // A fresh user request is led by the orchestrator, not whichever
-            // participant happened to speak last.
-            if (session.agents.length > 0)
-                session.activeAgentId = "orchestrator";
-            _speakerToolRoundsBase = -1;
             _reportedToolCallIds = null;
             beginTurnTiming(sessionIndex);
             setTurnActiveMarker(true, session.id);
@@ -28030,7 +27573,6 @@ private void pollButtonSuggestionRequest()
         _client.setEventWake(_window.serviceWake());
         JSONValue requestDetails;
         requestDetails["turn"] = runtimeTurnId(*session);
-        if (operationDispatch) requestDetails["phase"] = "select-operation";
         requestDetails["contextBudget"] = requestContextBudget(orchestratorModel);
         requestDetails["messageBytes"] = cast(long) (requestMessageBytes(messages) + requestToolDefinitionBytes(tools));
         requestDetails["messageCount"] = cast(long) messages.length;
@@ -28044,7 +27586,7 @@ private void pollButtonSuggestionRequest()
         // tool operation without hosted thinking (required by some providers);
         // the next ordinary tool-result round resumes the stored mode.
         const requestMode = sessionThinkingMode(*session);
-        const requestThinking = requestMode != "off" && !operationDispatch;
+        const requestThinking = requestMode != "off";
         const requestEffort = requestThinking ? requestMode : "";
         const requestBudget = llamaCpp && requestThinking ? reasoningControl.budgetTokens : 0;
         auto beforeStart = _beforeProviderStartForTesting;
@@ -28053,7 +27595,7 @@ private void pollButtonSuggestionRequest()
                 if (beforeStart !is null) beforeStart();
                 const started = receiver.startChatMessages(messages, tools, orchestratorModel,
                     requestThinking, requestId, requestEffort,
-                    requestBudget, llamaCpp, preparationStartedTicks, operationDispatch);
+                    requestBudget, llamaCpp, preparationStartedTicks, false);
                 if (started != ChatStartResult.accepted)
                 {
                     OpenCodeEvent failure;
@@ -35328,11 +34870,10 @@ private void pollButtonSuggestionRequest()
                 auto owner = turnOwnerSessionIndex();
                 if (owner < 0) owner = _processingRuntimeSession;
                 if (owner < 0 || owner >= cast(int) _sessions.length) return;
-                const recovery = recoverAgent(_sessions[owner], "missing_operation");
-                ChatMessage guidance; guidance.role = "user"; guidance.internal = true;
-                guidance.content = recovery.guidance;
-                appendMessage(_sessions[owner], guidance);
-                scheduleAgentContinuation(owner, recovery.delayMs);
+                setTurnInFlight(false);
+                _execution.toolContinuationPending = false;
+                _execution.missingWorkSince = MonoTime.init;
+                clearActivity();
                 refreshBubbleActions();
                 updateSendButton();
                 return;
@@ -35645,7 +35186,6 @@ private void pollButtonSuggestionRequest()
                         break;
                     }
                     _requestTokenKeyIds.remove(event.requestId);
-                    if (finishCompletionHandoffAfterFailure(event.text)) break;
                     const automatic = _execution.retryPolicy.resend(event.text, cast(uint) _autoResendCount,
                         _execution.outageWait, false, event.retryExhausted);
                     failAssistantMessage(event.text, automatic.retry || availableContextFromError(event.text) > 0);
@@ -36936,36 +36476,6 @@ private void pollButtonSuggestionRequest()
             readOnlyCallsSinceProgress(_sessions[_current]);
     }
 
-    public bool applyExplorationCheckpointForTesting()
-    {
-        if (_current < 0 || readOnlyExplorationCount(_sessions[_current]) <
-            explorationCheckpointCalls ||
-            hasExplorationCheckpoint(_sessions[_current])) return false;
-        appendExplorationCheckpoint(_sessions[_current]);
-        return true;
-    }
-
-    /// Test-only: tool results since the last `update_plan` on the active path.
-    public int toolResultsSincePlanUpdateForTesting() const
-    {
-        return _current < 0 ? 0 :
-            toolResultsSincePlanUpdate(_sessions[_current]);
-    }
-
-    /// Test-only: run the stale-plan reminder check and report whether it
-    /// queued a reminder for the active session.
-    public bool queueStalePlanGuidanceForTesting()
-    {
-        return _current >= 0 && queueStalePlanGuidance(_sessions[_current]);
-    }
-
-    /// Test-only: toggle tracked plan mode (the persisted Settings switch) so a
-    /// test can exercise the plan-first gate without opening the Settings
-    /// dialog. Restore it to false when the test ends.
-    public void setStrictPlanEnabledForTesting(bool value)
-    {
-        setStrictPlanSetting(value);
-    }
 
     /// Discard the compatibility snapshot in memory and replay only the durable
     /// event journal, mirroring the startup fallback without touching disk.

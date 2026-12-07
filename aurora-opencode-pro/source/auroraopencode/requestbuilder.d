@@ -9,7 +9,7 @@ import auroraopencode.outputguard : outputFailurePrefix, outputRecoveryMarker;
 import std.string : startsWith;
 import auroraopencode.grepformat : compactGrepHistory;
 import auroraopencode.controlhistory : controlHistoryBoundary, turnControlState;
-import auroraopencode.completionhandoff : completionHandoffMarker;
+
 
 // Wire projection is independent of widgets, settings, and provider I/O.
 public ChatRequestMessage[] projectRequestMessages(
