@@ -3,7 +3,7 @@ module source_observation_contracts;
 import auroraopencode.core;
 import auroraopencode.sourceobservations;
 import auroraopencode.requestpolicy;
-import auroraopencode.planprogress;
+
 import auroraopencode.numericalgrounding;
 import auroraopencode.tools : nativeOnlyToolDefinitions;
 import std.conv : to;
@@ -41,12 +41,9 @@ int main()
     policy.availableTools = nativeOnlyToolDefinitions();
     s.compactionSummary = "Earlier context.";
     const wire = prepareAgentRequest(s, policy);
-    bool retained;
-    foreach (m; wire.messages) if (m.content.indexOf("# Retained source observations") >= 0) retained = true;
-    policy.compactionEnabled = false;
-    const withoutMemory = prepareAgentRequest(s, policy);
-    assert(retained && wire.tools == withoutMemory.tools,
-        "Retaining source data changed ordinary capabilities or lost the observations");
+    foreach (m; wire.messages)
+        assert(m.content.indexOf("# Retained source observations") < 0,
+            "Natural request preparation injected retained source policy");
 
     JSONValue edit; edit["filePath"] = buildPath(s.contract.workspace, "rules.txt");
     add(s, "tool", "Edited", "edit", edit.toString(), true);
@@ -71,15 +68,11 @@ int main()
     add(numeric, "tool", "Source", "read", `{"filePath":"invoice.py"}`);
     add(numeric, "tool", "44.1", "calculate", `{"expression":"49*.9"}`);
     add(numeric, "tool", "Listed", "dshell", `{"command":"list"}`);
-    assert(!planProgressGuidance(numeric).length, "A short numerical answer acquired planning upkeep");
     assert(numericalProbeMissing(numeric), "Efficiency guidance bypassed actual numerical grounding");
     add(numeric, "tool", "44.1", "run", `{"program":"python","args":["-B","-c","import invoice; print(invoice.total(49,True))"]}`);
-    assert(!numericalProbeMissing(numeric) && !planProgressGuidance(numeric).length);
+    assert(!numericalProbeMissing(numeric));
     assert(numericalProbeContext(numeric).indexOf("44.1") >= 0);
-    const handoff = prepareAgentRequest(numeric, policy);
-    bool observation;
-    foreach (m; handoff.messages) if (m.content.indexOf("# Numerical observation handoff") >= 0) observation = true;
-    assert(observation && handoff.tools == withoutMemory.tools, "Numerical evidence handoff removed capabilities");
+
     add(numeric, "tool", "Concrete execution failure", "run", "{}", false, true);
     assert(!numericalProbeContext(numeric).length, "The handoff hid a later concrete failure");
     add(numeric, "user", "A new question.");

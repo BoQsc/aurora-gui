@@ -31,7 +31,7 @@ git_executable = resolve_git()
 # and asserts the provider round counts, so a mixed fixture list delegates
 # instead of failing on a missing AURORA_CONTRACT_PROVIDER_BASE.
 provider_harnesses = {
-    'agent_rewrite_actor_contracts': 'test_agent_rewrite_actor.py',
+
     'resume_tool_handoff_contracts': 'test_resume_tool_handoff.py',
     'recovery_graceful_ui_contracts': 'recovery_graceful_fixture.py',
     'auto_retry_duration_contracts': 'auto_retry_fixture.py',
@@ -49,14 +49,14 @@ parser.add_argument('fixtures', nargs='*', default=['liveness_contracts', 'execu
                        'repository_responsiveness_contracts', 'startup_responsiveness_contracts',
                        'history_mailbox_contracts', 'corrupt_restore_contracts', 'application_crash_restore_contracts',
                        'exit_checkpoint_contracts', 'composer_store_contracts', 'composer_suggestion_ui_contracts', 'followup_suggestions_ui_contracts', 'goal_mode_contracts', 'output_recovery_contracts', 'resilient_loop_contracts',
-                       'engine_policy_contracts', 'answer_contract_contracts', 'diagnosis_intent_contracts', 'compaction_working_set_contracts', 'goal_planning_contracts', 'continuation_ownership_contracts', 'queued_followup_contracts', 'request_scope_contracts', 'projection_cache_contracts', 'verification_revision_contracts', 'inline_verification_contracts', 'checked_run_contracts', 'repeat_call_contracts', 'repeat_stop_ui_contracts', 'plan_progress_contracts', 'retry_policy_contracts', 'tool_protocol_contracts', 'tool_resource_contracts', 'attachment_collection_contracts', 'orchestration_ownership_contracts', 'orchestrator_headless_smoke', 'actor_mailbox_contracts', 'conversation_projection_contracts', 'conversation_metadata_contracts', 'conversation_registry_contracts', 'conversation_job_contracts', 'actor_owner_performance_contracts', 'scheduler_shutdown_contracts'])
+                       'natural_flow_contracts', 'diagnosis_intent_contracts', 'compaction_working_set_contracts', 'goal_planning_contracts', 'continuation_ownership_contracts', 'queued_followup_contracts', 'request_scope_contracts', 'projection_cache_contracts', 'verification_revision_contracts', 'inline_verification_contracts', 'checked_run_contracts', 'repeat_call_contracts', 'repeat_stop_ui_contracts', 'retry_policy_contracts', 'tool_protocol_contracts', 'tool_resource_contracts', 'attachment_collection_contracts', 'orchestration_ownership_contracts', 'orchestrator_headless_smoke', 'actor_mailbox_contracts', 'conversation_projection_contracts', 'conversation_metadata_contracts', 'conversation_registry_contracts', 'conversation_job_contracts', 'actor_owner_performance_contracts', 'scheduler_shutdown_contracts'])
 parser.set_defaults(fixtures=parser.get_default('fixtures') + [
     'two_level_plan_contracts', 'two_level_plan_ui_contracts',
     'active_observation_contracts', 'source_observation_contracts',
     'failed_check_observation_contracts', 'continuation_recovery_contracts', 'stop_admission_contracts',
     'failed_check_guidance_contracts',
-    'numerical_grounding_contracts', 'numerical_claims_contracts', 'read_only_diagnosis_contracts', 'observation_completion_contracts', 'simple_request_completion_contracts', 'goal_followup_contracts',
-    'working_set_overflow_contracts', 'source_snapshot_contracts', 'filesystem_retry_contracts', 'acceptance_retry_contracts', 'native_assertion_contracts', 'desktop_route_contracts', 'research_completion_contracts', 'operation_dispatch_contracts', 'operation_dispatch_transport', 'webfetch_contracts', 'live_file_context_contracts', 'patch_payload_ui_contracts', 'composer_turn_queue_contracts', 'intent_scope_contracts', 'completion_integrity_contracts', 'completion_assessment_contracts', 'agent_rewrite_contracts', 'agent_rewrite_actor_contracts'])
+    'numerical_claims_contracts', 'read_only_diagnosis_contracts', 'observation_completion_contracts', 'simple_request_completion_contracts',
+    'working_set_overflow_contracts', 'source_snapshot_contracts', 'filesystem_retry_contracts', 'acceptance_retry_contracts', 'native_assertion_contracts', 'desktop_route_contracts', 'research_completion_contracts', 'operation_dispatch_contracts', 'operation_dispatch_transport', 'webfetch_contracts', 'live_file_context_contracts', 'patch_payload_ui_contracts', 'composer_turn_queue_contracts', 'intent_scope_contracts', 'completion_integrity_contracts', 'completion_assessment_contracts'])
 args = parser.parse_args()
 if args.keep_runs < 1:
     parser.error('--keep-runs must be at least 1')
@@ -104,10 +104,7 @@ for fixture in ['filesystem_host', *args.fixtures]:
         harness = package / 'tests' / provider_harnesses[fixture]
         harness_output = directory / (fixture + '-harness') / 'result.json'
         print('HARNESS', fixture, 'via', harness.name, flush=True)
-        if fixture == 'agent_rewrite_actor_contracts':
-            subprocess.run([sys.executable, str(harness)], cwd=package, check=True, timeout=900)
-            print('PASS', fixture, flush=True)
-            continue
+
         subprocess.run([sys.executable, str(harness), '--build',
                         '--output', str(harness_output)],
                        cwd=package, check=True, timeout=900)

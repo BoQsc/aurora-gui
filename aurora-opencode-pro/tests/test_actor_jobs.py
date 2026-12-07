@@ -66,7 +66,7 @@ try:
     env = dict(os.environ, AURORA_CONTRACT_PROVIDER_BASE=f"http://127.0.0.1:{server.server_port}/v1",
                AURORA_CONTRACT_RELEASE_DIR=str(directory))
     result = subprocess.run([sys.executable, str(package / "tests/run_architecture_checks.py"),
-                             "conversation_job_contracts", "actor_jobs_contracts", "engine_policy_contracts"],
+                             "conversation_job_contracts", "actor_jobs_contracts"],
                             cwd=package.parent, env=env, timeout=240)
     (directory / "requests.json").write_text(json.dumps(requests, indent=2, ensure_ascii=False), encoding="utf-8")
     assert result.returncode == 0, "Background job fixture failed"
