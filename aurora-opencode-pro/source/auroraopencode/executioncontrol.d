@@ -4,7 +4,7 @@ import auroraopencode.core : ChatMessage, ChatSession, activeMessagePath;
 import auroraopencode.taskflow : executionDiagnosisMarker, taskEvidenceIndex, supportedStep,
     taskHasActionEvidence, missingVerificationInput, turnHasArtifactEdit;
 import auroraopencode.taskcontext : taskExcerpt;
-import auroraopencode.planmode : planModeBlockedTool, planModeProposalPending;
+
 import auroraopencode.tools : diagnosticRefusalPrefix;
 import auroraopencode.workspaceeffects : observedWorkspaceMutation;
 import auroraopencode.desktopaccess : desktopPolicyRefused;
@@ -509,7 +509,7 @@ ExecutionState executionState(const ref ChatSession session, bool strictPlan = f
             if (!message.failed && observedWorkspaceMutation(message)) state.attempts = 0;
             // A Plan-mode refusal is the user's gate working, not a failed
             // attempt to recover; do not feed it back as an observed obstacle.
-            if (message.failed && !planModeBlockedTool(message) &&
+            if (message.failed &&
                 !diagnosticBlockedTool(message))
             {
                 state.failure = failureExcerpt(message, 800);
@@ -620,7 +620,7 @@ string executionToolRecovery(const ref ChatSession session)
         if ((message.role == "user" && !message.internal) ||
             (message.internal && message.content.startsWith("Execution obstacle: "))) break;
         if (message.role != "tool") continue;
-        if (planModeBlockedTool(message) || diagnosticBlockedTool(message)) continue;
+        if (diagnosticBlockedTool(message)) continue;
         if (message.verificationCheck.length && !message.failed) break;
         if (message.failed && ++failures[message.toolName] >= 3)
         {
@@ -666,8 +666,7 @@ bool executionReadyToAnswer(const ref ChatSession session)
     import auroraopencode.goalmode : goalActive;
     if (goalActive(session) || session.queuedGuidance.length || session.verificationStatus != "passed" ||
         session.contract.currentIntent == "analysis" || session.contract.intent == "analysis") return false;
-    import auroraopencode.planmode : experimentalStrictPlanEnabled;
-    const state = executionState(session, experimentalStrictPlanEnabled());
+    const state = executionState(session);
     return !state.remaining.length && !state.actionMissing;
 }
 
@@ -679,7 +678,7 @@ bool executionShouldContinue(const ref ChatSession session, bool toolsEnabled, c
     import auroraopencode.requestintent : answerOnlyRequest, requestIntent, RequestIntent, actionApprovalRequest,
         workRestrictionRequest;
     import auroraopencode.goalmode : goalContinuationActive;
-    if (!toolsEnabled || planModeProposalPending(session) || taskAwaitingInput(session)) return false;
+    if (!toolsEnabled || taskAwaitingInput(session)) return false;
     if (state.numericalGroundingMissing) return true;
     if (state.verificationRequired && turnHasArtifactEdit(session)) return true;
     if (goalContinuationActive(session)) return state.remaining.length > 0;

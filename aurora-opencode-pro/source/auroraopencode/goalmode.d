@@ -285,17 +285,7 @@ public bool goalActive(const ref ChatSession session)
 /// the user explicitly enabled strict planning.
 public bool goalOutstandingWork(const ref ChatSession session)
 {
-    import auroraopencode.planmode : experimentalStrictPlanEnabled;
-    if (experimentalStrictPlanEnabled())
-    {
-    foreach (step; session.taskSteps)
-        if (step.status != "completed") return true;
-    foreach (plan; session.nestedPlans)
-        foreach (step; plan.steps)
-            if (step.status != "completed") return true;
-    foreach (item; session.contract.workItems)
-        if (item.required && item.step.status != "completed") return true;
-    }
+
     return session.verificationStatus == "required" ||
         session.verificationStatus == "failed" || session.contract.dependency.length > 0;
 }
@@ -662,7 +652,7 @@ public string goalCompletionError(const ref ChatSession session, string argument
     else if (auto evidence = "evidence" in value.object)
         if (evidence.type != JSONType.array)
             return "goal_complete evidence must be an array of tool-call IDs.";
-    import auroraopencode.planmode : experimentalStrictPlanEnabled;
+
     // Deferred means unfinished. A goal never completes with work parked for a
     // later turn, even when the item is an optional follow-up.
     import auroraopencode.taskcontext : taskExcerpt;
@@ -671,27 +661,7 @@ public string goalCompletionError(const ref ChatSession session, string argument
             return "A work item is deferred (" ~ taskExcerpt(item.step.text, 120) ~ "). " ~
                 "A deferred item is unfinished work: complete it and record its evidence " ~
                 "before calling goal_complete. The persistent goal never completes with deferred work.";
-    if (experimentalStrictPlanEnabled())
-    {
-        foreach (step; session.taskSteps)
-            if (step.status != "completed")
-                return "The checklist still has unfinished outcomes. Finish them or update the plan, then call goal_complete.";
-        foreach (plan; session.nestedPlans)
-            foreach (step; plan.steps)
-                if (step.status != "completed")
-                    return "A nested plan still has unfinished steps. Finish them before completing the goal.";
-    }
-    if (experimentalStrictPlanEnabled()) foreach (item; session.contract.workItems)
-        if (item.required && item.step.status != "completed")
-        {
-            import auroraopencode.taskcontext : taskExcerpt;
-            const label = taskExcerpt(item.step.text, 120);
-            if (item.step.status == "deferred")
-                return "A work item is deferred (" ~ label ~ "). A deferred item is unfinished work: " ~
-                    "complete it and record its evidence before calling goal_complete. " ~
-                    "The persistent goal never completes with deferred work.";
-            return "Work remains open (" ~ label ~ "). Finish it before completing the goal.";
-        }
+
     if (!answerGoal)
     {
         if (declaresDeferredWork(field("summary") ~ "\n" ~ currentAnswerProse(session)))

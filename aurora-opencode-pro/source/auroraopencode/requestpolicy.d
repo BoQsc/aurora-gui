@@ -6,7 +6,7 @@ import auroraopencode.contextpolicy : checkpointOnActivePath, compactRequestMess
     compactionBudgetBytes, compactionSummaryCapacity, prepareCompactedRequest,
     sessionInstructionsBlock;
 import auroraopencode.desktoproute : desktopRoute;
-import auroraopencode.planmode : planModeEnabledBySetting, planModePromptBlock;
+
 import auroraopencode.projectioncache : RequestProjectionCache, ProjectionRevision, projectContext;
 import std.json : JSONType, JSONValue, parseJSON;
 
@@ -91,8 +91,7 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     reconcileTaskVerification(session);
 
     string systemText = policy.baseSystemPrompt;
-    if (session.planMode && planModeEnabledBySetting)
-        systemText ~= planModePromptBlock();
+
     systemText ~= sessionInstructionsBlock(session) ~ policy.verbosity;
     if (systemText.length)
     {

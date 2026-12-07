@@ -1,6 +1,7 @@
 module auroraopencode.conversationactor;
 
 import auroraopencode.agentloop : rejectedContextBudget;
+import auroraopencode.planreminder : planReminderDue, planReminderText;
 import auroraopencode.lifecyclediagnostics : logAgentLifecycle, lifecycleErrorCategory;
 
 import auroraopencode.core;
@@ -43,7 +44,7 @@ import auroraopencode.goalmode : goalActive, recordGoalSet, recordGoalOutcome, c
     goalContinuationInstruction, goalIsAnswerTurn, goalStallInstruction;
 import auroraopencode.planhistory : recordPlanHistory;
 // experimental: planmode - delete with source/auroraopencode/planmode.d
-import auroraopencode.planmode : experimentalPlanModeEnabled, planModePromptBlock;
+
 import auroraopencode.goalmutation : resetTaskForNewGoal, restoreGoalTask;
 import auroraopencode.outputrecovery : outputRecoveryCount, maxOutputRecoveries,
     goalAuditRecoveryCount;
@@ -1194,7 +1195,7 @@ public final class ConversationActor
         context.diagnosticReadOnly = batchConfig.request.diagnosticReview;
         import auroraopencode.executioncontrol : desktopRestricted;
         context.desktopRestricted = desktopRestricted(session);
-        context.planMode = session.planMode && experimentalPlanModeEnabled();
+        context.planMode = false;
         context.developerCaptured = true; context.developer = batchConfig.developer;
         context.computer = ComputerUseContext(true, sessionRoutingKey(session),
             batchConfig.baseUrl, batchConfig.apiKey, roundModel, false, cast(uint) id);
@@ -1297,6 +1298,7 @@ public final class ConversationActor
             pruneHistoryImages(session, activeMessagePath(session), config.request.imageLimit);
         }
         applySteering();
+        if (planReminderDue(session)) internalNote(planReminderText());
         deferRequest();
     }
     private void applySteering()

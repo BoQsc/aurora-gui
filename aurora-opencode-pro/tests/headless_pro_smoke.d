@@ -7785,50 +7785,6 @@ int main(string[] args)
 
     // Experimental substeps keep the parent checklist intact and can be
     // collapsed or hidden without losing their durable state.
-    {
-        root.newChatForTesting();
-        root.addConversationForTesting(["user", "assistant"],
-            ["Build two outcomes", "I will work through the first."]);
-        root.applyPlanForTesting(
-            `{"plan":[{"step":"First outcome","status":"in_progress"},` ~
-            `{"step":"Second outcome","status":"pending"}]}`);
-        root.setExperimentalNestedPlansForTesting(false);
-        root.rebuildForTesting();
-        assert(paintProjection(root, driver), "baseline plan did not paint");
-        const simpleHeight = root.detachedPlanRectForTesting().height;
-        root.setExperimentalNestedPlansForTesting(true);
-        root.injectToolResultForTesting("read", "Inspected first outcome source", false,
-            `{"filePath":"first.d"}`);
-        root.injectToolResultForTesting("update_subplan", "Subplan updated",
-            false, `{"parent_step":1,"plan":[` ~
-            `{"step":"Inspect","status":"completed"},` ~
-            `{"step":"Implement","status":"in_progress"},` ~
-            `{"step":"Review","status":"pending"}]}`);
-        assert(root.taskStepCountForTesting() == 2 &&
-            root.nestedPlanStepCountForTesting(1) == 3,
-            "substeps replaced the main checklist");
-        assert(paintProjection(root, driver), "expanded substeps did not paint");
-        const expandedHeight = root.detachedPlanRectForTesting().height;
-        assert(expandedHeight > simpleHeight,
-            "substeps did not expand the plan panel");
-        root.toggleNestedPlanForTesting(0);
-        assert(paintProjection(root, driver), "collapsed substeps did not paint");
-        assert(root.detachedPlanRectForTesting().height == simpleHeight,
-            "collapsed substeps still occupied panel height");
-        root.persistForTesting();
-        root.reloadSessionsForTesting();
-        assert(root.nestedPlanStepCountForTesting(1) == 3,
-            "substeps did not survive a session reload");
-        assert(paintProjection(root, driver) &&
-            root.detachedPlanRectForTesting().height == simpleHeight,
-            "collapsed substeps reopened after a session reload");
-        root.setExperimentalNestedPlansForTesting(false);
-        assert(paintProjection(root, driver), "opted-out plan did not paint");
-        assert(root.detachedPlanRectForTesting().height == simpleHeight &&
-            root.taskStepCountForTesting() == 2,
-            "turning off experimental substeps changed the main plan");
-        writeln("Experimental substeps preserve the collapsible main plan");
-    }
 
     // A working subplan must not silently replace a long parent checklist.
     {

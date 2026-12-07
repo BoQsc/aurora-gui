@@ -103,10 +103,7 @@ import auroraopencode.orchestrator : setOrchestratorSetting,
     experimentalOrchestratorFilterTools,
     experimentalOrchestratorSubagents,
     OrchestratorAssignment, OrchestrationBatch;
-// experimental: planmode - delete with source/auroraopencode/planmode.d
-import auroraopencode.planmode : experimentalPlanModeEnabled,
-    experimentalStrictPlanEnabled, planModePromptBlock, setPlanModeSetting,
-    setStrictPlanSetting, trackedPlanPromptBlock;
+
 import auroraopencode.requestintent : diagnosticFollowUpRequest, explanationOnlyRequest,
     answerOnlyRequest, controlInstructionText;
 import auroraopencode.taskflow : acceptTaskRequest, normalizedPlan, planUpdateError, incrementalPlan,
@@ -138,6 +135,7 @@ import auroraopencode.restorestore : RestoreBundle, readRestoreBundle, readThrea
 import auroraopencode.outputguard : agentOutputIssue, outputFailurePrefix,
     outputRecoveryMarker, outputIssueDescription;
 import auroraopencode.agentloop : recoverAgent;
+import auroraopencode.planreminder : planReminderDue, planReminderText;
 import auroraopencode.outputrecovery : answerReplayed, outputRecoveryCount,
     maxOutputRecoveries, auditStallIssue, goalAuditRecoveryCount,
     outputRecoveryAllowed, unfinishedTaskRecoveryInstruction;
@@ -14509,11 +14507,7 @@ public final class OpenCodeRoot : VBox
     private Button _modelButton;
     private ThinkingControl _thinkingBox;
     private CheckBox _toolsBox;
-    // experimental: planmode - user-triggered propose-before-editing.
-    private CheckBox _planModeBox;
-    private Button _approvePlanButton;
-    private Button _adjustPlanButton;
-    private Button _rejectPlanButton;
+
     private KeyStatusBadge _keyBadge;
     private Label _status;
     private TextField _filterField;
@@ -15422,10 +15416,7 @@ private string _suggestExcludeId;
         // experimental: orchestrator - apply the persisted switch before any
         // toolset/prompt build.
         setOrchestratorSetting(_settings.experimentalOrchestrator);
-        // experimental: planmode - apply the persisted switch before any
-        // prompt build.
-        setStrictPlanSetting(_settings.experimentalStrictPlan);
-        setPlanModeSetting(_settings.experimentalPlanMode);
+
         // The subagent action needs the provider; hand it over with the switch.
         setComputerUseProvider(_settings.baseUrl, _settings.apiKey,
             _settings.model);
@@ -18305,22 +18296,6 @@ private string _suggestExcludeId;
                 : "Tools disabled.");
         };
 
-        // experimental: planmode - the user arms Plan mode for this
-        // conversation. While armed, mutating tools are refused and the agent
-        // stops after proposing. Delete with planmode.d.
-        _planModeBox = composerControls.add(new CheckBox("Plan"));
-        _planModeBox.setId("oc-planmode");
-        hugCheckBoxLabel(_planModeBox, "Plan");
-        _planModeBox.onChanged = delegate(bool value) { togglePlanMode(value); };
-        _approvePlanButton = composerControls.add(new Button("Approve"));
-        _approvePlanButton.setId("oc-plan-approve");
-        _approvePlanButton.onClick = delegate() { approvePlanMode(); };
-        _adjustPlanButton = composerControls.add(new Button("Adjust"));
-        _adjustPlanButton.setId("oc-plan-adjust");
-        _adjustPlanButton.onClick = delegate() { adjustPlanMode(); };
-        _rejectPlanButton = composerControls.add(new Button("Reject"));
-        _rejectPlanButton.setId("oc-plan-reject");
-        _rejectPlanButton.onClick = delegate() { rejectPlanMode(); };
 
         // Push the conversation timer to the right edge of the footer so it is
         // always visible, even when a long model name and the toggles fill the
@@ -18792,8 +18767,6 @@ private string _suggestExcludeId;
         _goalCenter.layoutHints().minHeight = GoalBar.layoutHeight;
         updateGoalBar();
 
-        updatePlanControls();
-
         chatPanel.add(_messagesScroll);
         chatPanel.add(_goalCenter);
         chatPanel.add(composerCenter);
@@ -19138,7 +19111,6 @@ private string _suggestExcludeId;
         clearActivity();
         rebuildMessageColumn();
         updateGoalBar();
-        updatePlanControls();
         if (_status !is null) updateStatus("");
     }
 
@@ -20090,7 +20062,6 @@ private string _suggestExcludeId;
         refreshUsageBadge();
         refreshTimerBadge(true);
         updateGoalBar();
-        updatePlanControls();
         // A saved input pause that no longer names an essential fact must not
         // leave an active goal looking idle. Retry the startup recovery now
         // that this conversation is visible; lazy history retries it in
@@ -21244,7 +21215,6 @@ private string _suggestExcludeId;
     /// actually has checklist steps.
     private void updatePlanPanel()
     {
-        updatePlanControls();
         if (_planPanel is null) return;
         if (!_settings.detachedPlan || _current < 0)
         {
@@ -21259,101 +21229,6 @@ private string _suggestExcludeId;
             _settings.planHistoryStrip,session.id);
     }
 
-    // experimental: planmode - the gate's composer UI. Delete with planmode.d.
-    private ChatSession* planModeSession()
-    {
-        if (_current < 0 || _current >= cast(int) _sessions.length) return null;
-        return &_sessions[_current];
-    }
-
-    /// Reflect the armed conversation in the composer: the Plan switch, the
-    /// approval controls once a plan exists, and the placeholder hint.
-    private void updatePlanControls()
-    {
-        if (_planModeBox is null) return;
-        const available = experimentalPlanModeEnabled();
-        _planModeBox.setVisible(available);
-        const session = planModeSession();
-        const armed = available && session !is null && session.planMode;
-        _planModeBox.setChecked(armed, false);
-        const proposing = armed && session.taskSteps.length > 0;
-        _approvePlanButton.setVisible(proposing);
-        _adjustPlanButton.setVisible(proposing);
-        _rejectPlanButton.setVisible(proposing);
-        if (_input !is null && !turnIsBusy())
-            _input.setPlaceholder(armed
-                ? "Plan mode: investigate and propose — no edits yet…"
-                : "Ask anything…  @file · /goal · /btw · /review");
-    }
-
-    private void togglePlanMode(bool value)
-    {
-        if (!experimentalPlanModeEnabled())
-        {
-            _planModeBox.setChecked(false, false);
-            return;
-        }
-        auto session = planModeSession();
-        if (session is null) return;
-        if (turnIsBusy())
-        {
-            _planModeBox.setChecked(session.planMode, false);
-            updateStatus("Finish or stop the current turn before changing Plan mode.");
-            return;
-        }
-        session.planMode = value;
-        publishThreadUpdated(*session);
-        markDirty();
-        updatePlanControls();
-        updateStatus(value
-            ? "Plan mode on: the agent investigates and proposes; edits wait for approval."
-            : "Plan mode off.");
-    }
-
-    /// Approval lifts the gate and resumes the agent on the same branch, so the
-    /// approved plan actually runs instead of leaving the conversation idle.
-    private void approvePlanMode()
-    {
-        auto session = planModeSession();
-        if (session is null || !session.planMode) return;
-        session.planMode = false;
-        publishThreadUpdated(*session);
-        markDirty();
-        updatePlanControls();
-        int reply = -1;
-        foreach_reverse (index; activeMessagePath(*session))
-            if (session.messages[index].role == "assistant" &&
-                !session.messages[index].failed)
-            {
-                reply = cast(int) index;
-                break;
-            }
-        if (reply >= 0 && prepareContinue(_current, reply))
-        {
-            startChatRequest(_current);
-            return;
-        }
-        updateStatus("Plan approved. Send a message to start the approved work.");
-    }
-
-    private void adjustPlanMode()
-    {
-        if (_input is null) return;
-        _input.setText("Change the plan: ");
-        _input.requestFocus();
-        updateStatus("Describe the change; the revised plan still needs approval.");
-    }
-
-    private void rejectPlanMode()
-    {
-        auto session = planModeSession();
-        if (session is null) return;
-        session.planMode = false;
-        publishThreadUpdated(*session);
-        markDirty();
-        updatePlanControls();
-        updateStatus("Plan rejected. Nothing was changed.");
-    }
 
     private void toggleNestedPlan(size_t parent)
     {
@@ -23702,7 +23577,7 @@ private void pollButtonSuggestionRequest()
         policy.cancelled = cancelled;
         policy.finishReason = finishReason;
         policy.toolsEnabled = toolsEnabledForSession(_sessions[sessionIndex]);
-        policy.strictPlan = experimentalStrictPlanEnabled();
+
         policy.orchestratorEnabled = experimentalOrchestratorEnabled();
         policy.pendingChildren = hasPendingSubagents(_sessions[sessionIndex].id);
         policy.diagnosticAvailable = _settings.diagnosticModel.length > 0 &&
@@ -24420,8 +24295,7 @@ private void pollButtonSuggestionRequest()
         changeContext.diagnosticReadOnly = _execution.diagnosticActive;
         import auroraopencode.executioncontrol : desktopRestricted;
         changeContext.desktopRestricted = desktopRestricted(_sessions[sessionIndex]);
-        changeContext.planMode = _sessions[sessionIndex].planMode &&
-            experimentalPlanModeEnabled();
+
         changeContext.developerCaptured = true;
         // Resolve through the tool-source handler: production returns the same
         // detected checkout, while an isolated sandbox can pin it away so its
@@ -24799,6 +24673,15 @@ private void pollButtonSuggestionRequest()
             {
                 noteActivity("applyToolResult guidance tool=" ~ event.toolName);
                 appendQueuedGuidance(*session);
+                if (planReminderDue(*session))
+                {
+                    ChatMessage reminder;
+                    reminder.role = "user";
+                    reminder.internal = true;
+                    reminder.time = currentTimestamp();
+                    reminder.content = planReminderText();
+                    appendMessage(*session, reminder);
+                }
                 _execution.toolContinuationPending = true;
             }
         }
@@ -27354,7 +27237,7 @@ private void pollButtonSuggestionRequest()
         key.put(experimentalWebSearchEnabled() ? "|web" : "|no-web");
         key.put(experimentalComputerUseEnabled() ? "|computer" : "|no-computer");
         key.put(experimentalScreenCaptureEnabled() ? "|screen" : "|no-screen");
-        key.put(experimentalStrictPlanEnabled() ? "|plan" : "|no-plan");
+
         // Project rules are files on disk: key on their size and modification
         // time so writing or editing AGENTS.md refreshes the cached prompt
         // instead of leaving the session on a stale one.
@@ -30098,42 +29981,6 @@ private void pollButtonSuggestionRequest()
         chatRedesignRow.add(chatRedesignCheck);
         optionsBody.add(chatRedesignRow);
 
-        // experimental: planmode - stricter, non-templating checklist upkeep.
-        // Off by default; the invariants never force a research step.
-        auto strictPlanRow = new HBox(8);
-        strictPlanRow.layoutHints().preferredHeight = 32;
-        auto strictPlanCheck =
-            new CheckBox("Tracked plan mode (stricter checklist)");
-        strictPlanCheck.setId("oc-strictplan");
-        strictPlanCheck.setChecked(_settings.experimentalStrictPlan, false);
-        strictPlanCheck.onChanged = delegate(bool value)
-        {
-            _settings.experimentalStrictPlan = value;
-            setStrictPlanSetting(value);
-            saveSettingsNow();
-            if (_current >= 0) rebuildMessageColumn();
-        };
-        strictPlanRow.add(strictPlanCheck);
-        optionsBody.add(strictPlanRow);
-
-        // experimental: planmode - user-triggered propose-before-editing. On by
-        // default; this switch controls whether the composer Plan control
-        // exists. Delete with planmode.d.
-        auto planModeRow = new HBox(8);
-        planModeRow.layoutHints().preferredHeight = 32;
-        auto planModeCheck = new CheckBox("Plan mode (propose before edits)");
-        planModeCheck.setId("oc-planmode-setting");
-        planModeCheck.setChecked(_settings.experimentalPlanMode, false);
-        planModeCheck.onChanged = delegate(bool value)
-        {
-            _settings.experimentalPlanMode = value;
-            setPlanModeSetting(value);
-            saveSettingsNow();
-            updatePlanControls();
-            if (_current >= 0) rebuildMessageColumn();
-        };
-        planModeRow.add(planModeCheck);
-        optionsBody.add(planModeRow);
 
         auto captureRow = new HBox(8);
         captureRow.layoutHints().preferredHeight = 32;
@@ -31111,7 +30958,7 @@ private void pollButtonSuggestionRequest()
         registerContextSystemPromptModules(activeWorkspace());
         string prompt = buildSystemPrompt(!_settings.legacyTools,
             activeWorkspace(), platform, _settings.verbosity);
-        prompt ~= trackedPlanPromptBlock();
+
         if (_current >= 0) prompt ~= durableTaskPrompt(_sessions[_current],
             _settings.experimentalNestedPlans);
 
@@ -32255,8 +32102,7 @@ private void pollButtonSuggestionRequest()
         if (taskInvestigation(session)) return false;
         return session.taskStatus == "active" ||
             session.verificationStatus == "required" ||
-            session.verificationStatus == "failed" ||
-            (experimentalStrictPlanEnabled() && hasIncompleteTaskSteps(session));
+            session.verificationStatus == "failed";
     }
 
     private bool sessionCanContinue(int sessionIndex)
@@ -39559,45 +39405,6 @@ private void pollButtonSuggestionRequest()
         if (_current >= 0) rebuildMessageColumn();
     }
 
-    public void setExperimentalStrictPlanForTesting(bool value)
-    {
-        _settings.experimentalStrictPlan = value;
-        setStrictPlanSetting(value);
-        if (_current >= 0) rebuildMessageColumn();
-    }
-
-    // experimental: planmode - drive the real switch headlessly, exactly as
-    // the composer Plan control and the Settings checkbox do.
-    public void setExperimentalPlanModeForTesting(bool value)
-    {
-        _settings.experimentalPlanMode = value;
-        setPlanModeSetting(value);
-        updatePlanControls();
-    }
-
-    /// Test-only: toggle the active conversation's Plan mode through the same
-    /// path the composer control uses.
-    public void setPlanModeForTesting(bool value)
-    {
-        togglePlanMode(value);
-    }
-
-    public bool planModeForTesting()
-    {
-        const session = planModeSession();
-        return session !is null && session.planMode;
-    }
-
-    /// Test-only: the approval controls' visibility, in Approve/Adjust/Reject
-    /// order, so a headless run can prove the gate is offered exactly when a
-    /// plan is waiting.
-    public string planApprovalControlsForTesting()
-    {
-        if (_approvePlanButton is null) return "";
-        return (_approvePlanButton.visible() ? "A" : "-") ~
-            (_adjustPlanButton.visible() ? "d" : "-") ~
-            (_rejectPlanButton.visible() ? "R" : "-");
-    }
 
     // >>> pet:begin (test-only hooks; drive the real switch headlessly, exactly
     // as the Settings checkbox does)

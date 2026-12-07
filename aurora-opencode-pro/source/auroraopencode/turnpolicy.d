@@ -1,7 +1,7 @@
 module auroraopencode.turnpolicy;
 
 import auroraopencode.core : ChatSession, activeMessagePath;
-import auroraopencode.planmode : planModeProposalPending;
+
 import std.string : strip;
 
 enum TurnAction { settle, failed, interrupted, applySteering, request, waitInput, waitChildren, reportChild }
@@ -86,16 +86,6 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
         return result;
     }
 
-    // Plan mode is the one user-controlled boundary: a recorded proposal waits
-    // for the user's approval. It is not a harness guess about what to do.
-    if (planModeProposalPending(session))
-    {
-        result.action = TurnAction.waitInput;
-        result.turnStatus = "completed";
-        result.taskStatus = "waiting_input";
-        result.status = "Plan proposed · approve or adjust it to continue.";
-        return result;
-    }
 
     bool sawReply;
     bool hasCalls;

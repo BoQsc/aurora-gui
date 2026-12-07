@@ -1,6 +1,5 @@
 module auroraopencode.tools;
-import auroraopencode.planmode : experimentalStrictPlanEnabled, planBlocksTool,
-    planModeRefusal;
+
 import auroraopencode.toolstate : ToolState;
 import auroraopencode.inputcontract : requestInputSchema;
 import auroraopencode.verificationrecipe : verificationToolDefinition;
@@ -719,7 +718,7 @@ private OpenCodeToolDef goalCompleteToolDefinition()
 /// Record the visible plan, with at most one step in progress.
 private OpenCodeToolDef readPlanToolDefinition()
 {
-    const description = experimentalStrictPlanEnabled()
+    const description = false
         ? "Read task state without changing or activating it. Omit task_id for current work; supply a background task ID to recover exact earlier requirements after compaction. Summary shows objective, position and outstanding work. Details defaults to outcomes when a plan exists, otherwise actions. Set view=history to recover retained plan revisions with their reasons. Outcome IDs belong in update_plan.plan. Set collection=actions (or parent_id) for action IDs: update those in update_plan.work_items."
         : "Read the saved objective, current checklist and remaining work without changing them. Use details for the full steps or to recover requirements after compaction. Set view=history to recover retained plan revisions with their reasons. Use update_plan with the complete list of step text and status to revise the checklist.";
     return OpenCodeToolDef("read_plan", description,
@@ -735,14 +734,12 @@ private OpenCodeToolDef readHistoryToolDefinition()
 
 private OpenCodeToolDef updatePlanToolDefinition()
 {
-    if (!experimentalStrictPlanEnabled())
+    if (!false)
         return OpenCodeToolDef("update_plan",
-            "Maintain one advisory plan for substantial work. Main steps are stable user-visible outcomes; " ~
-            "detail belongs under their parent_id. Small requests need no plan. Omitted rows/fields persist; " ~
-            "update by returned stable IDs, adding a new outcome with step and status. " ~
-            "Change the main structure for changed scope or material findings, not routine retries. " ~
-            "Checks and task completion remain independent of checkboxes.",
-            `{"type":"object","properties":{"parent_id":{"type":"string","description":"Omit for main outcomes; use an existing main-step ID to update only its subplan"},"objective":{"type":"string"},"explanation":{"type":"string"},"plan_mode":{"type":"string","enum":["merge","full","patch"],"description":"Defaults merge: preserve omitted work; full supplies an ordered snapshot"},"replace_entire_plan":{"type":"boolean","description":"Explicit replacement for changed scope; explain why"},"plan":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"step":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]},"done":{"type":"string"},"kind":{"type":"string","enum":["research","edit","verify","answer","other"]},"evidence":{"type":"array","items":{"type":"string"}},"blocker":{"type":"string"}},"anyOf":[{"required":["id"]},{"required":["step","status"]}],"additionalProperties":false}}},"anyOf":[{"required":["plan"]},{"required":["objective"]}],"additionalProperties":false}`);
+            "Record or update one short flat plan after investigating. Steps are user-visible outcomes. " ~
+            "Reuse stable ids to update rows; omitted rows persist. Follow the plan and revise it when unexpected work appears. " ~
+            "No evidence bookkeeping is required; checks and completion remain independent.",
+            `{"type":"object","properties":{"explanation":{"type":"string"},"plan":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"step":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]},"done":{"type":"string"},"blocker":{"type":"string"}},"anyOf":[{"required":["id"]},{"required":["step","status"]}],"additionalProperties":false}}},"required":["plan"],"additionalProperties":false}`);
     auto definition = OpenCodeToolDef(
         "update_plan",
         "Strict tracked planning: keep stable outcome IDs, observable done criteria and compatible successful evidence. " ~
@@ -816,21 +813,6 @@ private OpenCodeToolDef createFolderToolDefinition()
     );
 }
 
-/// Compatibility alias for updating the second level of the current plan.
-private OpenCodeToolDef updateSubplanToolDefinition()
-{
-    auto definition = updatePlanToolDefinition();
-    definition.name = "update_subplan";
-    definition.description = "Update detail under one existing main-plan outcome. Prefer parent_id (stable ID); parent_step is a legacy row number. Omitted children persist. This updates the same current plan and never replaces its main outcomes or completes the task.";
-    auto schema = parseJSON(definition.parametersJson);
-    foreach(key;["objective","constraints","decisions","work_context","work_items"])
-        schema["properties"].object.remove(key);
-    schema["properties"]["parent_step"] = parseJSON(`{"type":"integer","minimum":1,"description":"Legacy 1-based main-step row; prefer parent_id"}`);
-    schema["required"] = JSONValue(["plan"]);
-    schema["anyOf"] = parseJSON(`[{"required":["parent_id"]},{"required":["parent_step"]}]`);
-    definition.parametersJson = schema.toString();
-    return definition;
-}
 
 /// Open a local file/directory or web URL with the operating system's default
 /// application. This avoids platform shell commands such as Windows `start`,
@@ -1049,7 +1031,7 @@ public OpenCodeToolDef[] builtinToolDefinitions()
         readHistoryToolDefinition(),
         goalCompleteToolDefinition(),
         taskBlockerToolDefinition(),
-        updateSubplanToolDefinition(),
+
         rebuildToolDefinition(),
         syncToolDefinition(),
         OpenCodeToolDef(
@@ -1136,7 +1118,7 @@ public OpenCodeToolDef[] nativeOnlyToolDefinitions()
         readHistoryToolDefinition(),
         goalCompleteToolDefinition(),
         taskBlockerToolDefinition(),
-        updateSubplanToolDefinition(),
+
         rebuildToolDefinition(),
         syncToolDefinition(),
         OpenCodeToolDef(
@@ -5554,7 +5536,7 @@ private ToolExecution runUpdatePlan(string args, string workspace)
     if (auto field = "plan" in value.object)
         if (field.type == JSONType.array)
             plan = field.array;
-    if (plan.length == 0 && !experimentalStrictPlanEnabled())
+    if (plan.length == 0 && !false)
         return ToolExecution("update_plan", "Plan updated", false);
     if (plan.length == 0)
         return ToolExecution("update_plan",
@@ -5977,26 +5959,6 @@ private string comparableSearchPath(string path)
     return result;
 }
 
-private ToolExecution runUpdateSubplan(string args, string workspace)
-{
-    JSONValue root;
-    try root = parseJSON(args);
-    catch (Exception) root = JSONValue.init;
-    if (root.type != JSONType.object)
-        return ToolExecution("update_subplan",
-            "Error: update_subplan requires parent_step and plan.", true);
-    string parent;
-    if (auto id = "parent_id" in root.object)
-        if (id.type == JSONType.string && id.str.length) parent = " [parent_id: " ~ id.str ~ "]";
-    if (!parent.length)
-        if (auto row = "parent_step" in root.object)
-            if (row.type == JSONType.integer && row.integer >= 1) parent = " for step " ~ to!string(row.integer);
-    if (!parent.length) return ToolExecution("update_subplan","Error: supply a stable parent_id (or legacy parent_step).",true);
-    auto result = runUpdatePlan(args,workspace);
-    result.name = "update_subplan";
-    if (!result.failed) result.output = "Subplan" ~ parent ~ ":\n" ~ result.output;
-    return result;
-}
 
 /// Reject the especially dangerous case where a tool expands a project search
 /// to one of its parent directories (for example, from one repository to the
@@ -6842,10 +6804,7 @@ public ToolExecution executeTool(const OpenCodeToolCall call,
         import auroraopencode.isolation : isolatedToolError;
         const isolationError = isolatedToolError(call.name, call.arguments, workspace);
         if (isolationError.length) return ToolExecution(call.name, isolationError, true);
-        // experimental: planmode - the user armed Plan mode for this
-        // conversation, so nothing may change until the plan is approved.
-        if (changeContext.planMode && planBlocksTool(call.name, call.arguments))
-            return ToolExecution(call.name, planModeRefusal(call.name), true);
+
         const developerSource = changeContext.developerCaptured ? changeContext.developer.source : developerToolSourceDirectory();
         auto targets = mutationTargetPaths(call, workspace);
         auto leasePaths = targets.dup;
@@ -7564,7 +7523,7 @@ private ToolExecution dispatchTool(const OpenCodeToolCall call,
         case "request_input":
         {
             import auroraopencode.taskcontinuation : taskBlockerError;
-            const error = taskBlockerError(call.arguments, context.planMode);
+            const error = taskBlockerError(call.arguments, false);
             if (error.length) return ToolExecution(call.name, "Error: " ~ error, true);
             const args = parseJSON(call.arguments);
             const reason = jsonString(args, "reason");
@@ -7572,8 +7531,7 @@ private ToolExecution dispatchTool(const OpenCodeToolCall call,
             return ToolExecution(call.name, "Required information: " ~ reason ~
                 (question.length ? "\nRequired input: " ~ question : ""), false);
         }
-        case "update_subplan":
-            return runUpdateSubplan(call.arguments, workspace);
+
         case "copy":
             return runCopy(call.arguments, workspace, cancellation, observer);
         case "move":

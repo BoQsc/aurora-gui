@@ -2,7 +2,7 @@ module auroraopencode.taskflow;
 
 import auroraopencode.core;
 import auroraopencode.requestintent;
-import auroraopencode.planmode : experimentalStrictPlanEnabled;
+
 import auroraopencode.planhistory : recordPlanHistory;
 import auroraopencode.verification : verificationCheck;
 import auroraopencode.inputcontract : inputRequestStep;
@@ -708,7 +708,7 @@ bool supportedStep(const ref ChatSession session, const ref TaskStep step, const
     if (step.status != "completed") return false;
     // A checklist records the agent's work position. Verification is tracked
     // independently; receipt bookkeeping must not reopen a completed plan.
-    if (!experimentalStrictPlanEnabled()) return true;
+    if (!false) return true;
     foreach (id; step.evidence)
         if (auto proof = id in index)
             if (compatibleEvidence(step, *proof, true)) return true;
@@ -852,7 +852,7 @@ bool taskHasActionEvidence(const ref ChatSession session, bool includeResearch =
     return false;
 }
 
-bool taskRequiresPlan(const ref ChatSession session, bool strictPlan = experimentalStrictPlanEnabled())
+bool taskRequiresPlan(const ref ChatSession session, bool strictPlan = false)
 {
     // Work size may suggest a plan, but only the explicitly enabled strict
     // mode can require one. Completed work must not trigger planning rounds.
@@ -955,7 +955,7 @@ bool incrementalPlan(JSONValue root)
     // With the strict checklist enabled, a bare plan array is the full
     // acceptance snapshot: silently merging a short submission would hide the
     // dropped outcome. An explicit plan_mode:"patch" is the incremental form.
-    if (mode is null && experimentalStrictPlanEnabled()) return false;
+    if (mode is null && false) return false;
     return mode is null || (mode.type == JSONType.string && mode.str != "full");
 }
 
@@ -977,7 +977,7 @@ string planShapeError(JSONValue root)
             if (key in root.object) return "";
         return "Error: patch mode requires plan, action or task metadata updates.";
     }
-    if (plan.type != JSONType.array || (experimentalStrictPlanEnabled() && !plan.array.length))
+    if (plan.type != JSONType.array || (false && !plan.array.length))
         return "Error: plan must be an array of steps.";
     bool[string] seen;
     foreach (row; plan.array)
@@ -1080,7 +1080,7 @@ TaskStep[] normalizedPlan(const ref ChatSession session, JSONValue value, const(
         if (!step.id.length) step.id = "step-" ~ sha256Of(session.contract.id ~ "\n" ~ owner ~ "\n" ~ step.text).toHexString()[0 .. 16].idup;
         if (!step.kind.length) step.kind = inferredPlanKind(step.text);
         if (!step.done.length) step.done = step.text;
-        if (experimentalStrictPlanEnabled() && step.status == "completed" && !step.evidence.length)
+        if (false && step.status == "completed" && !step.evidence.length)
         {
             if (!indexed) { index = taskEvidenceIndex(session); path = taskMessagePath(session); indexed = true; }
             foreach_reverse (slot; path)
@@ -1359,7 +1359,7 @@ string planUpdateError(const ref ChatSession session, string arguments, const(Ta
                     foreach (step; previous) if (step.id == row["id"].str) found=true;
                     if (!found) return "Error: unknown stable step ID. Add a new outcome with step and status, or reuse an existing ID.";
                 }
-    if (!experimentalStrictPlanEnabled())
+    if (!false)
     {
         if (auto explanation = "explanation" in root.object)
             if (explanation.type != JSONType.string) return "Error: explanation must be a string.";

@@ -6,7 +6,7 @@ import auroraopencode.requestintent : RequestIntent, actionApprovalRequest, answ
     permissionQuestionReply, requestIntent;
 import auroraopencode.taskflow : supportedStep, taskHasActionEvidence, taskEvidenceIndex, taskRequiresPlan, taskInvestigation, missingVerificationInput;
 import auroraopencode.workevidence : observedResultKey;
-import auroraopencode.planmode : experimentalStrictPlanEnabled;
+
 import auroraopencode.inputcontract : inputRequestStep;
 import std.digest.sha : sha256Of;
 import std.digest : toHexString;
@@ -40,7 +40,7 @@ struct TaskContinuation
 
 }
 
-bool unfinishedTask(const ref ChatSession session, bool strictPlan = experimentalStrictPlanEnabled())
+bool unfinishedTask(const ref ChatSession session, bool strictPlan = false)
 {
     auto evidenceIndex = taskEvidenceIndex(session, false);
     foreach (step; session.taskSteps)
@@ -89,7 +89,7 @@ private bool verificationOnly(const ref ChatSession session)
 /// Compatibility entry point. Execution decisions now use the shared outcome
 /// ledger rather than parsing a succession of plan and audit checkpoints.
 TaskContinuation taskContinuation(const ref ChatSession session, bool toolsEnabled,
-    bool strictPlan = experimentalStrictPlanEnabled())
+    bool strictPlan = false)
 {
     import auroraopencode.executioncontrol : executionState, executionShouldContinue;
     TaskContinuation result;
@@ -152,7 +152,7 @@ string taskBlockerError(string arguments, bool planMode = false)
 
 string taskInputError(const ref ChatSession session, string arguments)
 {
-    const error = taskBlockerError(arguments, session.planMode);
+    const error = taskBlockerError(arguments, false);
     if (error.length) return error;
     const value = parseJSON(arguments);
     string[] remaining;

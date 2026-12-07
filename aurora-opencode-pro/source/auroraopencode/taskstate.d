@@ -438,7 +438,7 @@ string taskControlError(const ref ChatSession s, string arguments)
         }
         if (action != "complete") return "Unknown task action.";
         if (workRestrictionRequest(latestActualUserRequest(s))) return "The user limited this turn to a reply or hold; preserve the parent delivery state.";
-        if (s.planMode) return "The user selected Plan mode; delivery cannot be completed before approval.";
+
         if (!field(v, "summary").length) return "Completion requires a result summary.";
         if (!("remaining" in v.object) || v["remaining"].type != JSONType.array || v["remaining"].array.length)
             return "Keep unfinished outcomes open. Report progress or record an evidenced dependency instead of completion.";

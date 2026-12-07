@@ -7,8 +7,7 @@ import auroraopencode.planhistory : recordPlanHistory;
 /// the advisory plan rather than requiring another model round for checkboxes.
 public void reconcileCompletedGoalPlan(ref ChatSession session)
 {
-    import auroraopencode.planmode : experimentalStrictPlanEnabled;
-    if (experimentalStrictPlanEnabled()) return;
+
     bool changed;
     foreach (ref step; session.taskSteps)
         if (step.status != "completed") { step.status = "completed"; changed = true; }
