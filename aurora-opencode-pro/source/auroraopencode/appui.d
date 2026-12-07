@@ -24679,7 +24679,7 @@ private void pollButtonSuggestionRequest()
                     reminder.role = "user";
                     reminder.internal = true;
                     reminder.time = currentTimestamp();
-                    reminder.content = planReminderText();
+                    reminder.content = planReminderText(*session);
                     appendMessage(*session, reminder);
                 }
                 _execution.toolContinuationPending = true;

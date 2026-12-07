@@ -4,7 +4,7 @@ import auroraopencode.archives;
 import auroraopencode.structureddata;
 import auroraopencode.environmentinspect;
 import auroraopencode.core : OpenCodeToolCall, setOpencodeStateDirectoryForTesting;
-import auroraopencode.tools : executeTool, ToolCancellation, killAllSupervisedProcesses;
+import auroraopencode.tools : ChangeContext, executeTool, ToolCancellation, killAllSupervisedProcesses;
 import auroraopencode.toolscheduler : parallelTool;
 import std.algorithm : canFind;
 import std.conv : to;
@@ -154,6 +154,31 @@ int main(string[] args)
     waiting["timeout"] = 5000;
     auto done = call("process", waiting.toString());
     assert(done["exitCode"].integer == 0 && done["output"].str.canFind("late") && !done["output"].str.canFind("early"));
+    // A blocking wait must publish live checkups while the process is still
+    // running, so the tool row never shows one silent deadline-long line.
+    launch["args"].array[2] = JSONValue("import time; print('checkup output',flush=True); time.sleep(2); print('checkup done')");
+    started = executeTool(OpenCodeToolCall("start-checkup", "run", launch.toString()), root);
+    assert(!started.failed, started.output);
+    id = started.output[started.output.indexOf("processId: ") + 11 .. $];
+    id = id[0 .. id.indexOf('\n')].strip();
+    waiting["processId"] = id; waiting["offset"] = 0;
+    waiting["event"] = "exit"; waiting["timeout"] = 5000;
+    string[] checkups;
+    bool checkupWhileRunning;
+    const checkupClock = MonoTime.currTime;
+    const waited = executeTool(OpenCodeToolCall("checkups", "process", waiting.toString()), root,
+        null, ChangeContext.init, delegate(string output)
+        {
+            checkups ~= output;
+            if ((MonoTime.currTime - checkupClock).total!"msecs" < 1_500 &&
+                output.canFind("checkup output") && output.canFind("running"))
+                checkupWhileRunning = true;
+        });
+    assert(!waited.failed, waited.output);
+    assert(checkups.length > 0 && checkupWhileRunning,
+        "Process wait published no live checkup while the process was still running");
+    const waitedResult = parseJSON(waited.output);
+    assert(waitedResult["exitCode"].integer == 0 && waitedResult["output"].str.canFind("checkup done"));
     // Cancellation interrupts the wait promptly without orphaning its process.
     launch["args"].array[2] = JSONValue("import time; time.sleep(10)");
     started = executeTool(OpenCodeToolCall("start2", "run", launch.toString()), root);

@@ -187,7 +187,8 @@ private string coreSection(in SystemPromptContext ctx)
 private string planningSection(in SystemPromptContext ctx)
 {
     return "\n# Approach\n" ~
-        "Investigate enough to understand the work, then record a short plan with update_plan and follow it. " ~
+        "Planning is advisory: investigate enough to understand the work, then record a short plan with update_plan and follow it. " ~
+        "For implementation or diagnosis work, record the plan before the first edit or check, not after the work is done. " ~
         "Revise the plan when evidence or unexpected work changes it. The plan is a tool, not a gate: do not wait for permission and do not add bookkeeping steps. Small requests need no plan. " ~
         "Use the smallest complete solution and scale bookkeeping to the work. Save results, dependencies and the next useful step for long work. " ~
         "Reuse known source and passing checks; refresh only missing, changed or contradicted information. " ~

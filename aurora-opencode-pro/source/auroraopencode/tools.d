@@ -736,7 +736,7 @@ private OpenCodeToolDef updatePlanToolDefinition()
 {
     if (!false)
         return OpenCodeToolDef("update_plan",
-            "Record or update one short flat plan after investigating. Steps are user-visible outcomes. " ~
+            "Record or update one advisory plan after investigating: a short flat checklist of user-visible outcomes. " ~
             "Reuse stable ids to update rows; omitted rows persist. Follow the plan and revise it when unexpected work appears. " ~
             "No evidence bookkeeping is required; checks and completion remain independent.",
             `{"type":"object","properties":{"explanation":{"type":"string"},"plan":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"step":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]},"done":{"type":"string"},"blocker":{"type":"string"}},"anyOf":[{"required":["id"]},{"required":["step","status"]}],"additionalProperties":false}}},"required":["plan"],"additionalProperties":false}`);
@@ -3465,6 +3465,40 @@ private string processStatusText(const SupervisedProcess process)
     return result;
 }
 
+/// Live checkups for a blocking `process wait`. The wait loop publishes these
+/// through the same observer a foreground command uses, so a minute-long wait
+/// shows status, elapsed time, output growth and the newest output instead of a
+/// single silent "Waiting for output…" row for the whole deadline.
+private enum processWaitCheckupInterval = 1_000; // ms between wait checkups
+
+private string processWaitCheckup(const SupervisedProcess process, bool running,
+    ulong available, ulong startedBytes, MonoTime waitStarted,
+    MonoTime lastGrowthAt, MonoTime deadline)
+{
+    string tail;
+    if (available > 0)
+        try tail = processOutputTail(process.outputPath, available, 1024);
+        catch (Exception) {}
+    const now = MonoTime.currTime;
+    const elapsedSeconds = (now - waitStarted).total!"seconds";
+    const quietSeconds = (now - lastGrowthAt).total!"seconds";
+    const remainingMs = (deadline - now).total!"msecs";
+    const remainingSeconds = remainingMs > 0 ? (remainingMs + 999) / 1000 : 0;
+    auto text = appender!string();
+    if (tail.length) text.put(tail ~ "\n");
+    text.put("process " ~ process.id ~ " | " ~ (running ? "running" : "exited") ~
+        " | elapsed " ~ to!string(elapsedSeconds) ~ "s" ~
+        " | output " ~ to!string(available) ~ " bytes" ~
+        (available > startedBytes ? " (+" ~ to!string(available - startedBytes) ~
+            " during this wait)" : "") ~
+        " | no new output for " ~ to!string(quietSeconds) ~ "s\n");
+    text.put(running
+        ? "Waiting for exit; " ~ to!string(remainingSeconds) ~
+            "s left on this wait. Stop ends the wait and keeps the process supervised.\n"
+        : "Process exited; returning its output.\n");
+    return text.data;
+}
+
 private ToolExecution runProcessTool(string args, ToolCancellation cancellation = null, ToolOutputObserver observer = null)
 {
     JSONValue value;
@@ -3521,7 +3555,12 @@ private ToolExecution runProcessTool(string args, ToolCancellation cancellation 
         if (offset < 0 || limit < 4 || limit > 24000 || timeout < 0 || timeout > 60000 ||
             (event != "exit" && event != "output"))
             return ToolExecution("process", "Error: invalid cursor, limit, timeout or wait event.", true);
-        const deadline = MonoTime.currTime + timeout.msecs;
+        const waitStarted = MonoTime.currTime;
+        const deadline = waitStarted + timeout.msecs;
+        const startedBytes = exists(process.outputPath) ? getSize(process.outputPath) : 0;
+        ulong lastCheckupBytes = startedBytes;
+        MonoTime lastGrowthAt = waitStarted;
+        MonoTime nextCheckup = waitStarted;
         bool running, failed;
         int exitCode;
         string status;
@@ -3536,14 +3575,26 @@ private ToolExecution runProcessTool(string args, ToolCancellation cancellation 
             exitCode = process.exitCode;
             failed = !running && (process.timedOut || (exitCode != 0 && !process.killed));
             status = running ? "running" : process.timedOut ? "timed_out" : process.killed ? "killed" : "exited";
-            if (action == "output" || !running || MonoTime.currTime >= deadline ||
-                (event == "output" && available > offset))
+            const done = action == "output" || !running || MonoTime.currTime >= deadline ||
+                (event == "output" && available > offset);
+            _processMutex.unlock();
+            if (done) break;
+            if (observer !is null && MonoTime.currTime >= nextCheckup)
             {
-                _processMutex.unlock();
-                break;
+                nextCheckup = MonoTime.currTime + processWaitCheckupInterval.msecs;
+                if (available != lastCheckupBytes)
+                {
+                    lastCheckupBytes = available;
+                    lastGrowthAt = MonoTime.currTime;
+                }
+                try observer(processWaitCheckup(process, running, available,
+                    startedBytes, waitStarted, lastGrowthAt, deadline));
+                catch (Exception) {} // a progress observer must not fail the wait
             }
+            _processMutex.lock();
             auto remaining = deadline - MonoTime.currTime;
-            _processChanged.wait(remaining < 200.msecs ? remaining : 200.msecs);
+            if (remaining.total!"msecs" > 0)
+                _processChanged.wait(remaining < 200.msecs ? remaining : 200.msecs);
             _processMutex.unlock();
         }
         available = exists(process.outputPath) ? getSize(process.outputPath) : 0;

@@ -1,29 +1,47 @@
 module auroraopencode.planreminder;
 
 import auroraopencode.core : ChatSession, ChatMessage, activeMessagePath;
-import std.string : indexOf, startsWith;
+import auroraopencode.toolprogresspolicy : isMutatingTool;
+import std.string : startsWith;
 
 enum planReminderMarker = "Planning reminder: ";
-enum planReminderAfterInvestigations = 3;
+// An investigation reminder that waits for the whole exploration budget is
+// already too late to shape the work. Two meaningful observations are enough
+// to know whether the task needs a plan, and a repeat keeps an ignored
+// advisory from disappearing for the rest of a long turn.
+enum planReminderAfterInvestigations = 2;
+enum planReminderAfterMutations = 1;
+enum planReminderRepeatAfterToolResults = 4;
+enum planReminderMaxPerTurn = 3;
+// A recorded plan only helps while it stays current. A plan with unfinished
+// steps that runs this many tool results without an update_plan call has
+// drifted from the work and gets the same bounded nudge.
+enum planUpkeepAfterToolResults = 8;
 
-private bool investigationTool(string name, string arguments)
+private bool investigationTool(string name)
 {
     switch (name)
     {
         case "read", "grep", "glob", "list", "read_plan", "read_history",
-            "process", "tool_status", "environment", "webfetch", "websearch":
+            "process", "tool_status", "environment", "webfetch", "websearch",
+            "run", "dshell", "view_image", "screen", "checksum", "computer":
             return true;
-        case "dshell":
-            return arguments.indexOf("\"list\"") >= 0 || arguments.indexOf(" list") >= 0;
         default:
             return false;
     }
 }
 
+private bool mutationTool(string name)
+{
+    return isMutatingTool(name) || name == "sync" || name == "rebuild";
+}
+
 struct PlanTurnState
 {
-    int investigations;
-    bool planRecorded, reminderSent;
+    int investigations, mutations, toolResults, reminders;
+    int lastReminderAt = -1;
+    int toolResultsSincePlan;
+    bool planRecorded;
 }
 
 /// Count the current user turn only. A new real request resets the reminder.
@@ -41,29 +59,61 @@ PlanTurnState planTurnState(const ref ChatSession session)
         if (message.internal && message.role == "user" &&
             message.content.startsWith(planReminderMarker))
         {
-            result.reminderSent = true;
+            ++result.reminders;
+            result.lastReminderAt = result.toolResults;
             continue;
         }
         if (message.role != "tool") continue;
+        ++result.toolResults;
         if (!message.failed && message.toolName == "update_plan")
         {
             result.planRecorded = true;
+            result.toolResultsSincePlan = 0;
             continue;
         }
-        if (!message.failed && investigationTool(message.toolName, message.toolArgs))
+        if (message.failed) continue;
+        ++result.toolResultsSincePlan;
+        if (mutationTool(message.toolName))
+        {
+            ++result.mutations;
+            continue;
+        }
+        if (investigationTool(message.toolName))
             ++result.investigations;
     }
     return result;
 }
 
-/// One reminder after the initial investigation when no plan exists yet.
-/// It never gates a tool, forces a plan update or repeats within the turn.
+private bool planHasIncompleteWork(const ref ChatSession session)
+{
+    foreach (step; session.taskSteps)
+        if (step.status != "completed") return true;
+    foreach (plan; session.nestedPlans)
+        foreach (step; plan.steps)
+            if (step.status != "completed") return true;
+    return false;
+}
+
+/// Remind after the initial investigation, after the first change when no plan
+/// exists, and again while the reminder is ignored. A recorded plan with
+/// unfinished steps is also reconciled after a long run of tool results.
+/// It never gates a tool, forces a plan update or repeats without bound.
 bool planReminderDue(const ref ChatSession session)
 {
-    if (session.taskSteps.length) return false;
     const state = planTurnState(session);
-    return !state.planRecorded && !state.reminderSent &&
-        state.investigations >= planReminderAfterInvestigations;
+    if (state.reminders >= planReminderMaxPerTurn) return false;
+    const planExists = session.taskSteps.length > 0 || session.nestedPlans.length > 0;
+    if (!planExists)
+    {
+        if (state.investigations < planReminderAfterInvestigations &&
+            state.mutations < planReminderAfterMutations) return false;
+        return state.reminders == 0 ||
+            state.toolResults >= state.lastReminderAt + planReminderRepeatAfterToolResults;
+    }
+    if (!planHasIncompleteWork(session)) return false;
+    if (state.toolResultsSincePlan < planUpkeepAfterToolResults) return false;
+    return state.reminders == 0 ||
+        state.toolResults >= state.lastReminderAt + planUpkeepAfterToolResults;
 }
 
 string planReminderText()
@@ -72,4 +122,26 @@ string planReminderText()
         "You have completed the initial investigation. Record a short plan with update_plan " ~
         "for the remaining work, then follow it and revise it when unexpected work appears. " ~
         "The plan is a tool, not a gate; do not add bookkeeping steps.";
+}
+
+/// The reminder that matches why it is due now. The first advisory stays
+/// short; repeats are explicit that the previous reminder was not acted on.
+string planReminderText(const ref ChatSession session)
+{
+    const state = planTurnState(session);
+    const planExists = session.taskSteps.length > 0 || session.nestedPlans.length > 0;
+    if (planExists)
+        return planReminderMarker ~
+            "Your recorded plan still has unfinished steps and has not been updated for several tool results. " ~
+            "Reconcile it now with update_plan: mark what is actually done, state what remains, and continue following it. " ~
+            "The plan is a tool, not a gate.";
+    if (state.mutations > 0)
+        return planReminderMarker ~
+            "You have started changing the work without a recorded plan. Record the remaining work with update_plan now, " ~
+            "then follow it and revise it as findings change. The plan is a tool, not a gate.";
+    if (state.reminders > 0)
+        return planReminderMarker ~
+            "You still have not recorded a plan. Call update_plan now with the concrete remaining work, " ~
+            "then follow it and revise it as findings change. The plan is a tool, not a gate.";
+    return planReminderText();
 }

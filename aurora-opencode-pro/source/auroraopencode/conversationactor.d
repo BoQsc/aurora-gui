@@ -1298,7 +1298,7 @@ public final class ConversationActor
             pruneHistoryImages(session, activeMessagePath(session), config.request.imageLimit);
         }
         applySteering();
-        if (planReminderDue(session)) internalNote(planReminderText());
+        if (planReminderDue(session)) internalNote(planReminderText(session));
         deferRequest();
     }
     private void applySteering()
