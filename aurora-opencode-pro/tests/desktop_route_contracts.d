@@ -184,6 +184,28 @@ int main()
     check(followUp.observe && followUp.input, "a follow-up keeps the task's desktop authorization");
     check(followUp.reason.canFind("continues that task"), "the inherited route names its source");
     check(offered(desktopTask, "computer") && offered(desktopTask, "screen"), "the follow-up exposes the tool its task is about");
+    // A delivered task restarts the scope at its follow-up, so the follow-up's
+    // own words decide the route. "list ... by navigating" states the method
+    // instead of an imperative; the request still needs the desktop tool, and
+    // without it the agent had no route to the page it was told to read.
+    auto navigationFollowUp = task("quickly use computer use and navigate to profile of youtube");
+    add(navigationFollowUp, "assistant", "Opened the channel profile.");
+    add(navigationFollowUp, "user", "try to list all the videos by navigating");
+    navigationFollowUp.contract.startMessageId = navigationFollowUp.activeLeafId;
+    const navigationRoute = desktopRoute(navigationFollowUp);
+    check(navigationRoute.observe && navigationRoute.input,
+        "a navigation follow-up in a new task scope keeps desktop access");
+    check(offered(navigationFollowUp, "computer") && offered(navigationFollowUp, "screen"),
+        "the navigation follow-up exposes the tools it needs");
+    // Navigation grants the desktop only for a browsable surface: source trees,
+    // files and API research stay programmatic.
+    foreach (request; ["Navigate the repository to find the parser.",
+            "Browse the files in the workspace.", "Research the YouTube API instead."])
+    {
+        auto programmatic = task(request);
+        check(!desktopRoute(programmatic).observe,
+            "navigation without a browsable surface stays programmatic: " ~ request);
+    }
     // A cause-seeking question stays a direct question: it never resumes
     // desktop input, and the inherited route is discarded below.
     add(desktopTask, "user", "Why did the minimized capture fail?");

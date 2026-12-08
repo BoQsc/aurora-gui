@@ -17,6 +17,17 @@ private bool containsAny(string text, const(string)[] phrases)
     return false;
 }
 
+/// A noun that names a browsable surface. Navigation verbs become desktop work
+/// only when they point at one of these; "navigate the repository" and "browse
+/// the files" stay programmatic. Whole words only: "table" must not match
+/// "tab".
+private bool namesBrowsableSurface(string text)
+{
+    import std.regex : matchFirst;
+    return cast(bool) matchFirst(text,
+        `\b(?:videos?|channels?|playlists?|tabs?|pages?|websites?|webpages?|browsers?|urls?|youtube|google|feeds?)\b`);
+}
+
 /// A cause-seeking message can still ask for the whole working path to be
 /// exercised. That is an explicit action request, not permission to resume an
 /// unrelated desktop task: the task instruction still has to grant input.
@@ -44,8 +55,18 @@ private DesktopRoute instructionRoute(string raw, out bool gui,
     // Hovering is pointer input like click/drag. Without it, "open ... and
     // hover ..." was routed as ordinary work and the computer tool was
     // withheld, so the agent could not perform the requested interaction.
+    // Navigation is pointer work. "try to list all the videos by navigating"
+    // was routed as ordinary work, so the computer tool was withheld and the
+    // agent had no route to the page it was told to read. A method clause
+    // ("by navigating") never sits in imperative position, so it needs its own
+    // form. The surface word keeps source-tree navigation programmatic.
+    const navigation = requestsVerb(request,
+            ["navigate", "navigating", "navigation", "browse", "browsing"]) ||
+        containsAny(request, ["by navigating", "by browsing", "via navigating",
+            "through navigation"]);
     const gestures = requestsVerb(request, ["click", "double-click", "right-click", "drag", "scroll", "play", "hover"]) ||
-        (gui && requestsVerb(request, ["press", "type", "focus"]));
+        (gui && requestsVerb(request, ["press", "type", "focus"])) ||
+        (navigation && namesBrowsableSurface(request));
     // The Settings label is "Computer use": naming the feature ("use computer
     // use to ...") is as explicit as "use the computer tool" and must expose
     // the tool even when the request contains no click/drag verb.
