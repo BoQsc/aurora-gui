@@ -39,7 +39,6 @@ int main()
     settings.workspace = directory;
     settings.experimentalComputerUse = true;
     settings.experimentalReactiveParagraph = false;
-    settings.computerThinking = "";
     saveSettings(settings);
 
     WindowOptions options;
@@ -60,28 +59,30 @@ int main()
     assert(!root.startupPendingForTesting(),
         "the offscreen UI never finished starting");
 
-    // The cascade names the model computer use will call and marks the inherited
-    // level, so the control says what will actually run.
+    // Desktop work defaults to Low, so the cascade names the model computer use
+    // will call and checks Low on a settings file that never chose a level.
     auto labels = root.computerUseMenuLabelsForTesting();
     writeln("computer use rows: ", labels);
     assert(labels.length == 6,
         "expected model + 5 levels, got " ~ labels.to!string);
     assert(labels[0] == "[ ] Model: " ~ settings.model,
         "the cascade does not name the computer-use model: " ~ labels[0]);
-    assert(labels[1] == "[x] Same as chat",
-        "an unconfigured level must read as Same as chat: " ~ labels[1]);
-    assert(labels[2] == "[ ] Off" && labels[3] == "[ ] Low" &&
+    assert(labels[1] == "[ ] Same as chat",
+        "a fresh level must not read as Same as chat: " ~ labels[1]);
+    assert(labels[2] == "[ ] Off" && labels[3] == "[x] Low" &&
         labels[4] == "[ ] Medium" && labels[5] == "[ ] High",
         "the level rows are wrong: " ~ labels.to!string);
-    assert(root.computerThinkingForTesting().length == 0);
-    assert(computerUseThinkingMode.length == 0,
-        "the computer module already has a level before one is chosen");
+    assert(root.computerThinkingForTesting() == "low");
+    assert(computerUseThinkingMode == "low",
+        "the Low default did not reach the computer-use module");
+    assert(loadSettings().computerThinking == "low");
 
     // Choosing High persists it and pushes it into the computer tool's rounds.
     root.setComputerThinkingForTesting("high");
     assert(root.computerThinkingForTesting() == "high");
     assert(computerUseThinkingMode == "high",
         "the selected level did not reach the computer-use module");
+    root.flushSettingsForTesting();
     assert(loadSettings().computerThinking == "high",
         "the selected level did not persist");
     labels = root.computerUseMenuLabelsForTesting();
@@ -130,17 +131,22 @@ int main()
     assert(root.requestThinkingModeForTesting(chatSession) == "medium",
         "a plain turn did not keep the conversation's mode");
 
-    // Clearing the level returns the computer round to the conversation's mode.
-    root.setComputerThinkingForTesting("");
-    assert(root.computerThinkingForTesting().length == 0);
-    assert(computerUseThinkingMode.length == 0);
+    // Same as chat returns the computer round to the conversation's mode and
+    // leaves the loop on its provider default.
+    root.setComputerThinkingForTesting("chat");
+    assert(root.computerThinkingForTesting() == "chat");
+    assert(computerUseThinkingMode.length == 0,
+        "following the chat must not pin a loop level");
+    labels = root.computerUseMenuLabelsForTesting();
+    assert(labels[1] == "[x] Same as chat",
+        "Same as chat was not checked: " ~ labels[1]);
     assert(root.requestThinkingModeForTesting(computerSession) == "medium",
         "Same as chat did not restore the conversation's mode");
 
-    // The cascade opens away from the window edge, to the left of its row.
+    // The cascade slides out to the right of its row.
     root.setComputerThinkingForTesting("low");
-    assert(root.computerUseSubmenuOpensLeftForTesting(),
-        "the Computer use cascade did not open to the left");
+    assert(root.computerUseSubmenuOpensRightForTesting(),
+        "the Computer use cascade did not open to the right");
     window.onNativeTick(0.02);
     const shot = buildPath(tempDir(), "aurora-cu-thinking-shot", "menu.png");
     mkdirRecurse(buildPath(tempDir(), "aurora-cu-thinking-shot"));
@@ -149,6 +155,6 @@ int main()
     root.dismissPopupForTesting();
 
     writeln("PASS computer-use Thinking cascade: model, levels, persistence, " ~
-        "request override and left expansion");
+        "Low default, request override and right expansion");
     return 0;
 }

@@ -29065,26 +29065,20 @@ private void pollButtonSuggestionRequest()
 
     /// The composer Thinking dropdown's "Computer use" cascade. The first row
     /// names the model computer-use rounds will call; the rest pick their own
-    /// Thinking level. "Same as chat" is the historical behavior (the level is
-    /// inherited from this conversation), so an install that never opens this
-    /// menu keeps sending exactly what it sent before.
+    /// Thinking level. Low is the default (a frame round needs speed more than
+    /// deep thought); "Same as chat" keeps the historical inheritance.
     private ContextMenuItem computerUseThinkingMenuItem(string model)
     {
         ContextMenuItem[] rows;
         rows ~= ContextMenuItem.command("Model: " ~ model,
             delegate() {}, "", false);
         rows ~= ContextMenuItem.separatorItem();
-        rows ~= computerThinkingMenuItem("", "Same as chat");
+        rows ~= computerThinkingMenuItem("chat", "Same as chat");
         foreach (mode; ["off", "low", "medium", "high"])
             rows ~= computerThinkingMenuItem(mode,
                 mode == "off" ? "Off" : thinkingEffortLabel(mode));
-        auto item = ContextMenuItem.submenuItem("Computer use",
+        return ContextMenuItem.submenuItem("Computer use",
             IconKind.computer, rows);
-        // The user asked for the cascade to open toward the conversation, away
-        // from the window edge: request the left side explicitly instead of
-        // relying on the overflow flip.
-        item.submenuLeft = true;
-        return item;
     }
 
     private ContextMenuItem computerThinkingMenuItem(string mode, string label)
@@ -29095,16 +29089,16 @@ private void pollButtonSuggestionRequest()
     }
 
     /// Persist the computer-use Thinking level and push it into the computer
-    /// tool's model rounds. Empty means "follow this conversation's mode".
+    /// tool's model rounds. "chat" means "follow this conversation's mode".
     private void setComputerThinkingMode(string mode)
     {
         const level = (mode == "off" || mode == "low" || mode == "medium" ||
-            mode == "high") ? mode : "";
+            mode == "high") ? mode : "chat";
         _settings.computerThinking = level;
         setComputerUseThinking(level);
         saveSettingsNow();
         markDirty();
-        updateStatus(level.length == 0
+        updateStatus(level == "chat"
             ? "Computer use follows the chat's Thinking level."
             : "Computer use Thinking: " ~
                 (level == "off" ? "Off" : thinkingEffortLabel(level)) ~ ".");
@@ -29207,9 +29201,10 @@ private void pollButtonSuggestionRequest()
     /// Thinking selection. Empty means "same as chat".
     private string requestThinkingMode(const ref ChatSession session)
     {
-        if (_settings.computerThinking.length > 0 &&
+        const level = _settings.computerThinking;
+        if (level.length > 0 && level != "chat" &&
             continuesComputerBatch(session))
-            return _settings.computerThinking;
+            return level;
         return sessionThinkingMode(session);
     }
 
@@ -39182,8 +39177,8 @@ private void pollButtonSuggestionRequest()
     }
 
     /// Test-only: open the Thinking dropdown, hover its Computer use row, and
-    /// report whether the cascade opened to the left of the parent item.
-    public bool computerUseSubmenuOpensLeftForTesting()
+    /// report whether the cascade opened to the right of the parent item.
+    public bool computerUseSubmenuOpensRightForTesting()
     {
         auto menu = showReasoningControlMenu();
         if (menu is null) return false;
@@ -39197,8 +39192,19 @@ private void pollButtonSuggestionRequest()
         hover.position = Point(row.x + 20, row.y + row.height / 2);
         menu.onMouseMove(hover);
         auto child = menu.childMenu();
-        return child !is null &&
-            child.menuRect().x + child.menuRect().width <= row.x + 4;
+        if (child is null) return false;
+        const childRect = child.menuRect();
+        // Crossing the visual gap must keep the cascade open: the child owns
+        // that strip as part of its hover surface.
+        Event gapHover;
+        gapHover.position = Point(childRect.x - 1, row.y + row.height / 2);
+        child.onMouseMove(gapHover);
+        if (!(menu.childMenu() is child)) return false;
+        // Adjacent to the right, with the arrow row inside the panel's vertical
+        // span (centred on it, not pinned to the bottom edge or flipped top).
+        return childRect.x >= row.x + row.width - 4 &&
+            childRect.y <= row.y &&
+            childRect.y + childRect.height >= row.y + row.height;
     }
 
     /// Test-only: the app-wide Thinking switch held in Settings, which is not

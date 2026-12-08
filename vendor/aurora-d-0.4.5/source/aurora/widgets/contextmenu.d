@@ -26,9 +26,6 @@ struct ContextMenuItem
     /// Non-empty marks a cascading (sub-menu) item; its items render in a
     /// child menu that slides out to the right of the parent on hover.
     ContextMenuItem[] submenu;
-    /// Force this sub-menu to slide out to the LEFT of its parent item instead
-    /// of the default right (and instead of the right-edge overflow flip).
-    bool submenuLeft;
 
     static ContextMenuItem command(string label, IconKind icon,
         void delegate() action, string shortcut = "", bool enabled = true)
@@ -114,6 +111,9 @@ class ContextMenu : TransientPopup
     private enum int iconLabelGap = 5;
     private enum int labelLeftOffset =
         iconColumnLeft + iconColumnWidth + iconLabelGap;
+    /// The narrow strip between a cascade panel and its parent is part of the
+    /// panel's hover surface, so crossing it does not dismiss the panel.
+    private enum int cascadeBridgeWidth = 10;
     private int _scrollOffset;
     /**
      * Fired on mouse-move while the pointer is OUTSIDE the menu's own rect.
@@ -128,6 +128,14 @@ class ContextMenu : TransientPopup
     private int _submenuOwnerIndex = -1;
     /// The menu that opened `this` as a cascade, if any.
     private ContextMenu _parentMenu;
+    /// This menu is a cascade child: keep its top at the parent row instead of
+    /// flipping above when it does not fit below. A flipped cascade detaches
+    /// from the arrow the reader is pointing at; this menu scrolls instead.
+    private bool _cascade;
+    /// The parent row a cascade belongs to, used to place the panel's vertical
+    /// centre on that row so it starts mid-height instead of hanging off the
+    /// bottom of the window.
+    private Rect _cascadeRow;
     this(ContextMenuItem[] items, Widget focusReturn = null)
     {
         super(focusReturn);
@@ -305,6 +313,7 @@ class ContextMenu : TransientPopup
         if (childItems.length == 0) return false;
         auto child = new ContextMenu(childItems, this);
         child._parentMenu = this;
+        child._cascade = true;
         root.add(child);
         child.setBounds(Rect(0, 0, root.bounds().width, root.bounds().height));
         root.bringChildToFront(child);
@@ -313,8 +322,9 @@ class ContextMenu : TransientPopup
         // would overflow the root's right edge, flip it to the left of the item
         // so every child item stays on screen and under the cursor.
         const parentRect = itemRect(index);
+        child._cascadeRow = parentRect;
         const childWidth = child.preferredMenuWidth();
-        const openLeft = _items[cast(size_t) index].submenuLeft ||
+        const openLeft =
             parentRect.right() + childWidth > bounds().width - 4;
         // openAt() adds a 2px gap, so a left-opening child is requested far
         // enough left that its right edge meets the parent item's left edge
@@ -429,12 +439,19 @@ class ContextMenu : TransientPopup
         const aboveBottom = _hasRequestedAnchor ? _requestedAnchor.y - 2 :
             _requestedOrigin.y - 2;
         const aboveSpace = maxInt(0, aboveBottom - 4);
-        const openAbove = preferredHeight > belowSpace &&
+        const openAbove = !_cascade && preferredHeight > belowSpace &&
             aboveSpace >= minimumHeight && aboveSpace >= belowSpace;
 
         int height;
         int y;
-        if (openAbove)
+        if (_cascade)
+        {
+            // Start mid-height: the panel's centre sits on the anchor row, so
+            // it is neither pinned to the window bottom nor flipped to the top.
+            height = minInt(preferredHeight, maxInt(1, bounds().height - 8));
+            y = _cascadeRow.y + _cascadeRow.height / 2 - height / 2;
+        }
+        else if (openAbove)
         {
             height = minInt(preferredHeight, aboveSpace);
             y = aboveBottom - height;
@@ -550,6 +567,13 @@ class ContextMenu : TransientPopup
     {
         if (_menuRect.empty()) return;
         const palette = theme();
+        // A cascade panel's connector strip is painted as part of the panel,
+        // matching its hover surface, so the gap reads as UI instead of a dead
+        // zone that closes the menu when the pointer crosses it.
+        if (_parentMenu !is null)
+            canvas.fillRect(Rect(_menuRect.x - cascadeBridgeWidth,
+                _menuRect.y + 3, cascadeBridgeWidth,
+                maxInt(0, _menuRect.height - 6)), palette.panelElevated);
         // Soft, subtle drop shadow: very low alpha, small offset, like the
         // thin translucent shadow native Windows menus cast. A bold hard
         // shadow (large alpha + wide offset) looks out of place next to the
@@ -606,7 +630,7 @@ class ContextMenu : TransientPopup
                     palette.fontScale, HorizontalAlign.right, VerticalAlign.middle, true);
             if (item.hasSubmenu())
                 content.drawTextInRect(Rect(rect.right() - 20, rect.y, 16, rect.height),
-                    item.submenuLeft ? "◄" : "►", foreground, palette.fontScale,
+                    "►", foreground, palette.fontScale,
                     HorizontalAlign.center, VerticalAlign.middle, true);
         }
 
@@ -629,6 +653,9 @@ class ContextMenu : TransientPopup
         // neighbouring cascade) instead of the child swallowing the event.
         if (_parentMenu !is null && !_menuRect.contains(event.position))
         {
+            // The connector strip belongs to this panel: keep it open while the
+            // pointer crosses from the parent item.
+            if (cascadeBridge(event.position)) return true;
             _parentMenu.forwardPointerMove(event.position);
             return true;
         }
@@ -648,10 +675,21 @@ class ContextMenu : TransientPopup
     /// updateChildForHot, keeps or retracts the open cascade.
     private void forwardPointerMove(Point localPoint)
     {
+        if (_child !is null && _child.cascadeBridge(localPoint)) return;
         const index = itemAt(localPoint);
         if (index < 0 && onMouseMoveOutside !is null)
             onMouseMoveOutside(localPoint);
         setHot(index >= 0 && _items[cast(size_t) index].enabled ? index : -1);
+    }
+
+    /// Whether `point` lies in the strip a cascade panel keeps hoverable left of
+    /// itself, so crossing the visual gap does not dismiss it.
+    private bool cascadeBridge(Point point) const @safe pure nothrow @nogc
+    {
+        return _parentMenu !is null &&
+            point.x >= _menuRect.x - cascadeBridgeWidth &&
+            point.x < _menuRect.x &&
+            point.y >= _menuRect.y && point.y < _menuRect.bottom();
     }
 
     override bool onMouseDown(ref Event event)

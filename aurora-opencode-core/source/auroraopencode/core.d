@@ -1875,11 +1875,10 @@ public struct Settings
     // window messages instead of moving the real pointer. Off by default:
     // native mouse and keyboard control is the primary mode.
     bool experimentalComputerUseVirtualPointer;
-    // Thinking level used by computer-use model rounds: "", "off", "low",
-    // "medium" or "high". Empty follows the conversation's own Thinking mode
-    // (the historical behavior); an explicit level overrides it for requests
-    // that continue a computer tool batch and for the streaming desktop loop.
-    string computerThinking;
+    // Thinking level used by computer-use model rounds: "chat" (follow the
+    // conversation's own mode), "off", "low", "medium" or "high". Desktop work
+    // defaults to Low: a frame round needs speed more than deep thought.
+    string computerThinking = "low";
     // Experimental: render a tool round as a continuation of the paragraph above
     // it (no fresh bubble inset) and report the loop's pace in the status row.
     // Presentation only; the durable message model is unchanged. Off by default;
@@ -2423,9 +2422,9 @@ public Settings loadSettings()
                     {
                         const level = strip(toLower(found.str));
                         settings.computerThinking =
-                            (level == "off" || level == "low" ||
+                            (level == "chat" || level == "off" || level == "low" ||
                              level == "medium" || level == "high")
-                            ? level : "";
+                            ? level : "low";
                     }
                 if (auto found = "experimentalReactiveParagraph" in value.object)
                     if (found.type == JSONType.true_ || found.type == JSONType.false_)
