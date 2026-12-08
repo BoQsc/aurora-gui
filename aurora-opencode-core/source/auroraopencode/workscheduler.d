@@ -131,6 +131,13 @@ public final class WorkScheduler
         synchronized (_mutex) return _running.length > 0;
     }
 
+    /// A closed pool never runs queued work again; a queued item must settle
+    /// instead of waiting for a deadline that can no longer be met.
+    bool closed()
+    {
+        synchronized (_mutex) return _closed;
+    }
+
     /// Drain accepted work, then release the worker threads. The caller must
     /// cancel/release effects it owns before joining this standalone scheduler.
     void close()

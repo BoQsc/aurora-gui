@@ -33,6 +33,25 @@ int goalAuditRecoveryCount(const ref ChatSession session)
     return count;
 }
 
+/// Goal turns spent since the last real user message or useful tool result.
+/// This is the continuation budget, not a turn limit on the whole task: the
+/// counter resets as soon as the agent observes or changes something. Bookkeeping
+/// calls do not count as progress, so a model that only rewrites its plan cannot
+/// keep automatic continuation alive forever.
+int goalContinuationAttempts(const ref ChatSession session)
+{
+    int count;
+    foreach_reverse (index; activeMessagePath(session))
+    {
+        const ref message = session.messages[index];
+        if ((message.role == "user" && !message.internal) ||
+            (message.role == "tool" && !message.failed && usefulTool(message.toolName))) break;
+        if (message.internal && (message.content.startsWith("Persistent goal continuation:") ||
+            message.content.startsWith(outputRecoveryMarker))) ++count;
+    }
+    return count;
+}
+
 int outputRecoveryCount(const ref ChatSession session)
 {
     int count;

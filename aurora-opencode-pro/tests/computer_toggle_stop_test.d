@@ -30,7 +30,7 @@ private void waitOnlyContext(bool delegate() cancelled = null)
 {
     ComputerUseContext context;
     context.present = true;
-    context.desktop = DesktopRoute(true, true, false, false, "Isolated wait-only cancellation test");
+    context.desktop = DesktopRoute(true, true, false, "Isolated wait-only cancellation test");
     context.cancelled = cancelled;
     installComputerUseContext(context);
 }

@@ -6,6 +6,7 @@ import auroraopencode.contextpolicy : checkpointOnActivePath, compactRequestMess
     compactionBudgetBytes, compactionSummaryCapacity, prepareCompactedRequest,
     sessionInstructionsBlock;
 import auroraopencode.desktoproute : desktopRoute;
+import auroraopencode.planmode : planModeEnabledBySetting, planModePromptBlock;
 
 import auroraopencode.projectioncache : RequestProjectionCache, ProjectionRevision, projectContext;
 import std.json : JSONType, JSONValue, parseJSON;
@@ -91,6 +92,8 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     reconcileTaskVerification(session);
 
     string systemText = policy.baseSystemPrompt;
+    if (session.planMode && planModeEnabledBySetting)
+        systemText ~= planModePromptBlock();
 
     systemText ~= sessionInstructionsBlock(session) ~ policy.verbosity;
     if (systemText.length)
@@ -109,6 +112,26 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
             if (tool.name == "screen" && !desktop.observe) continue;
             if (tool.name == "computer" && !desktop.input) continue;
             result.tools ~= compactContextTool(tool, policy.contextLimit);
+        }
+        // An unresolved failed check is current work, not history. The
+        // completion gate refuses while one remains, so the model has to know
+        // the exact invocation before it decides what to do next. Keeping this
+        // only in the task tool's refusal made every retry an identical
+        // assessment: the model was told verification was missing while the
+        // real obstacle was one malformed earlier check.
+        import auroraopencode.executioncontrol : executionState, pendingCheckPrompt;
+        import std.algorithm : min;
+        const pendingBudget = policy.contextLimit > 0
+            ? min(cast(size_t) 8_000, compactionBudgetBytes(policy.contextLimit) / 8)
+            : 8_000;
+        const pendingState = executionState(session);
+        const pending = pendingCheckPrompt(pendingState, pendingBudget);
+        if (pending.length)
+        {
+            ChatRequestMessage checks;
+            checks.role = "system";
+            checks.content = pending;
+            result.messages ~= checks;
         }
     }
 

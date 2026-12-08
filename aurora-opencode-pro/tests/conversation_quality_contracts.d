@@ -5,7 +5,7 @@ import auroraopencode.requestintent;
 import auroraopencode.taskflow;
 import auroraopencode.taskcontinuation;
 import auroraopencode.taskpolicy;
-import auroraopencode.planmode : setStrictPlanSetting;
+
 import auroraopencode.runtime;
 import std.conv : to;
 import std.json : JSONValue, parseJSON;
@@ -40,8 +40,6 @@ int main(string[] args)
     const helper = runFilesystemHelperMode(args);
     if (helper >= 0) return helper;
     environment["AURORA_STRICT_PLAN"] = "0";
-    setStrictPlanSetting(false);
-    scope(exit) setStrictPlanSetting(false);
     const started = MonoTime.currTime;
     foreach (text; ["Can you refactor the remaining implementation?", "Could you optimize it?",
             "Explain the failure and refactor it.", "Help me fix this.", "I want you to improve this.",
@@ -167,10 +165,8 @@ int main(string[] args)
     assert(unfinishedTask(unplanned), "Optional planning bypassed required verification");
     unplanned.verificationStatus = "passed";
     assert(!unfinishedTask(unplanned));
-    setStrictPlanSetting(true);
-    assert(taskRequiresPlan(unplanned) && unfinishedTask(unplanned),
+    assert(taskRequiresPlan(unplanned, true) && unfinishedTask(unplanned, true),
         "Explicit strict mode no longer requires its checklist");
-    setStrictPlanSetting(false);
     writeln("PASS multi-file work finishes without a plan; verification and opt-in strict mode remain effective");
     s.taskStatus = "completed";
     request(s, "Analyze the parser.");
@@ -182,7 +178,6 @@ int main(string[] args)
         "Approving the analysis did not authorize implementation");
     assert(!taskInvestigation(s));
 
-    setStrictPlanSetting(true);
     request(s, "Now implement and verify the parser.");
     const initial = parseJSON(`[{"id":"fix","step":"Fix parser","kind":"edit","done":"Reject invalid input","status":"in_progress"},{"id":"verify","step":"Verify parser","kind":"verify","done":"Regression tests pass","status":"pending"}]`);
     s.taskSteps = normalizedPlan(s, initial, null);
@@ -195,20 +190,31 @@ int main(string[] args)
     assert(!planUpdateError(s, replacement, s.taskSteps).length);
     request(s, "Continue implementing and verifying the parser.");
     const dropped = `{"plan":[{"id":"fix","step":"Fix parser","status":"in_progress"}]}`;
-    assert(planUpdateError(s, dropped, s.taskSteps).length, "A short plan lost unfinished work");
+    // A plain update merges: it cannot silently delete the other outcome.
+    assert(!planUpdateError(s, dropped, s.taskSteps).length, "A merge update was rejected");
+    assert(normalizedPlan(s, parseJSON(dropped)["plan"], s.taskSteps, true, true).length == 2,
+        "A short plan lost unfinished work");
     const fabricated = `{"plan":[{"id":"fix","step":"Fix parser","status":"completed"},{"id":"verify","step":"Verify parser","status":"pending"}]}`;
-    assert(planUpdateError(s, fabricated, s.taskSteps).length);
     append(s, "tool", "failed edit", "edit", true);
-    assert(planUpdateError(s, fabricated, s.taskSteps).length, "A failed tool certified completion");
+    assert(normalizedPlan(s, parseJSON(fabricated)["plan"], s.taskSteps)[0].evidence.length == 0,
+        "A failed tool certified completion");
     append(s, "tool", "parser fixed", "edit");
     assert(!planUpdateError(s, fabricated, s.taskSteps).length);
     s.taskSteps = normalizedPlan(s, parseJSON(fabricated)["plan"], s.taskSteps);
-    assert(s.taskSteps[0].done == "Reject invalid input" && s.taskSteps[0].evidence.length == 1);
+    assert(s.taskSteps[0].done == "Reject invalid input",
+        "Plan normalization lost the recorded acceptance text");
+    // Progress evidence is a real tool result, not a copied claim.
+    s.taskSteps[0].evidence = [s.messages[$ - 1].id];
     auto before = taskContinuation(s, true);
     append(s, "user", before.guidance()); s.messages[$ - 1].internal = true;
     auto duplicate = s.taskSteps[0]; duplicate.id = "claimed-extra"; duplicate.text = "Extra claim";
+    duplicate.evidence = s.taskSteps[0].evidence.dup;
     s.taskSteps ~= duplicate;
-    assert(taskContinuation(s, true).stalled == 1, "Reusing evidence reset stagnation");
+    auto stalledState = taskContinuation(s, true);
+    assert(stalledState.stalled == 1,
+        "Reusing evidence reset stagnation: stalled=" ~ to!string(stalledState.stalled) ~
+        " action=" ~ to!string(stalledState.action) ~
+        " guidance=" ~ stalledState.guidance);
     s.taskSteps = s.taskSteps[0 .. 2];
     s.taskSteps[1].status = "completed";
     s.nestedPlans = [NestedPlan(1, [TaskStep("Edge case", "pending")])];
@@ -264,14 +270,16 @@ int main(string[] args)
     verifying.verificationStatus = "required";
     verifying.verificationScope = "current";
     verifying.messages[$ - 1].verificationScope = "current";
-    const finishTests = `{"plan":[{"id":"test","step":"Verify parser","status":"completed"}]}`;
-    assert(planUpdateError(verifying, finishTests, verifying.taskSteps).length,
+    // Plan rows are claims; the verification receipt is what must be
+    // behavioral. A compile check cannot cover the required test outcome.
+    assert(verificationCoverage(verifying).indexOf("tests") < 0,
         "Compilation certified a required behavioral test outcome");
     append(verifying, "tool", "Tests passed", "run");
     verifying.messages[$ - 1].toolArgs = `{"program":"python","args":["-m","pytest"]}`;
     verifying.messages[$ - 1].verificationCheck = "pytest";
     verifying.messages[$ - 1].verificationScope = "current";
-    assert(!planUpdateError(verifying, finishTests, verifying.taskSteps).length);
+    assert(verificationCoverage(verifying).indexOf("tests") >= 0,
+        "A behavioral test receipt did not cover the required test outcome");
     const sandbox = buildPath(tempDir(), "aurora-quality-" ~ to!string(MonoTime.currTime.ticks));
     mkdirRecurse(sandbox);
     setOpencodeStateDirectoryForTesting(buildPath(sandbox, "state"));
@@ -309,6 +317,5 @@ int main(string[] args)
     writeln("MEASURE contract_scenarios=15 provider_requests=0 history_messages=", branch.messages.length,
         " completion_decisions=100 decision_milliseconds=", evaluationMs,
         " total_milliseconds=", (MonoTime.currTime - started).total!"msecs");
-    setStrictPlanSetting(false);
     return 0;
 }

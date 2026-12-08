@@ -333,6 +333,26 @@ int main()
     }
     writeln("PASS outcome-shaped goals require work evidence");
 
+    // A limitation is a constraint unless its body names unfinished work.
+    // Treating every "Limitations:" line as remaining work made legitimate
+    // completions unreachable.
+    {
+        ChatSession limitedGoal;
+        limitedGoal.goal = "Fix the parser crash";
+        limitedGoal.goalStatus = "active";
+        ChatMessage patch = msg("tool", "Patched the parser");
+        patch.toolName = "edit"; patch.toolCallId = "call-limitation-edit";
+        appendLinked(limitedGoal, patch);
+        require(assessedGoalCompletion(limitedGoal,
+            `{"summary":"Patched the parser.\nLimitations: Windows-only renderer.",` ~
+            `"evidence":["call-limitation-edit"]}`).length == 0,
+            "a harmless limitation was treated as unfinished work");
+        require(assessedGoalCompletion(limitedGoal,
+            `{"summary":"Patched the parser.\nLimitations: the GUI is still unverified.",` ~
+            `"evidence":["call-limitation-edit"]}`).indexOf("unresolved work") >= 0,
+            "a limitation that names unfinished verification was ignored");
+    }
+
     ChatSession history;
     history.goal = "first durable goal";
     history.goalStatus = "paused";
@@ -480,28 +500,25 @@ int main()
             "Pause the active goal; this session cannot invoke goal_complete."));
         TurnPolicy policy;
         policy.toolsEnabled = true;
+        // A prose-only goal turn settles. It must never restart itself: the
+        // endless repetition was the reported "stuck in a loop" behaviour.
         foreach (attempt; 0 .. 6)
         {
-            auto recovering = decideTurn(stalled, policy);
-            require(recovering.action == TurnAction.request && recovering.advanceGoal,
-                "a stalled goal lost its recovery turn");
-            require(recovering.settleGoal.length == 0,
-                "a stalled goal was recorded as settled or paused");
-            require(recovering.guidance.length > 0,
-                "a stalled goal did not receive another directive");
-            appendLinked(stalled, msg("user", recovering.guidance, true));
-            appendLinked(stalled, msg("assistant",
-                "Pause the active goal; this session cannot invoke goal_complete."));
+            auto settled = decideTurn(stalled, policy);
+            require(!settled.continues() && !settled.advanceGoal,
+                "a stalled goal restarted the turn by itself");
+            require(settled.settleGoal.length == 0,
+                "settling paused or completed the user's goal");
+            require(settled.taskStatus == "active",
+                "a stalled goal closed its task state");
         }
-        auto escalated = decideTurn(stalled, policy);
-        require(escalated.action == TurnAction.request && escalated.advanceGoal,
-            "a long-stalled goal was parked instead of receiving an action turn");
-        require(escalated.guidance.indexOf("cause=goal_without_action") >= 0 && escalated.recoveryDelayMs > 0,
-            "the repeated stall did not escalate the directive");
-        require(escalated.taskStatus != "completed",
+        auto finalTurn = decideTurn(stalled, policy);
+        require(!finalTurn.continues(),
+            "a long-stalled goal kept starting turns");
+        require(finalTurn.taskStatus != "completed",
             "a stalled goal fabricated completion of its work");
     }
-    writeln("PASS prose-only goal turns keep running with an escalating directive until a useful action");
+    writeln("PASS prose-only goal turns settle as active and never restart themselves");
 
     foreach (definitions; [nativeOnlyToolDefinitions(), builtinToolDefinitions()])
     {

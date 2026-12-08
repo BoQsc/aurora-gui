@@ -181,7 +181,8 @@ int main(string[] arguments)
     assert(executionState(invalidated).remaining.indexOf("Behavioral check") >= 0,
         "A stale-input label erased a real failed test");
     invalidated.messages[1].content = `{"passed":false,"error":"Verification step failed.","steps":[{"passed":false}]}`;
-    assert(decideTurn(invalidated, completionPolicy).action == TurnAction.request,
+    const failedCheckTurn = decideTurn(invalidated, completionPolicy);
+    assert(!failedCheckTurn.continues() && failedCheckTurn.taskStatus != "completed",
         "A different current check erased an actual failed behavior");
     writeln("PASS invalidated proof requires current verification without looping after verified goal completion");
 

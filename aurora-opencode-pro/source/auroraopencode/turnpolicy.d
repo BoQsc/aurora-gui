@@ -1,8 +1,12 @@
 module auroraopencode.turnpolicy;
 
 import auroraopencode.core : ChatSession, activeMessagePath;
+import auroraopencode.planmode : planModeProposalPending;
 
-import std.string : strip;
+import auroraopencode.executioncontrol : executionState, executionShouldContinue;
+import auroraopencode.taskcontinuation : taskAwaitingInput;
+
+import std.string : startsWith, strip;
 
 enum TurnAction { settle, failed, interrupted, applySteering, request, waitInput, waitChildren, reportChild }
 
@@ -29,6 +33,9 @@ struct TurnDecision
     int diagnosticRequests;
     int recoveryDelayMs;
     bool operationRequired;
+    // The reply was a premature final answer: the continuation replaces it
+    // instead of leaving two answers in the transcript.
+    bool supersedeReply;
 
     bool continues() const
     {
@@ -43,6 +50,26 @@ bool hasIncompleteTaskSteps(const ref ChatSession session)
     foreach (plan; session.nestedPlans)
         foreach (step; plan.steps) if (step.status != "completed") return true;
     return false;
+}
+
+/// Remove the trailing assistant answer the outcome ledger rejected as
+/// premature. The continuation's reply then becomes the single response for
+/// the turn; keeping both was the old double-response bug.
+int dropSupersededReply(ref ChatSession session)
+{
+    int removed;
+    while (session.messages.length)
+    {
+        auto message = &session.messages[$ - 1];
+        if (message.role != "assistant" || message.internal ||
+            message.toolCalls.length || !message.content.strip.length ||
+            message.id != session.activeLeafId) break;
+        const parent = message.parentId;
+        session.messages.length = session.messages.length - 1;
+        session.activeLeafId = parent;
+        ++removed;
+    }
+    return removed;
 }
 
 /// A delivered answer is already settled by the natural loop. Kept for callers
@@ -86,10 +113,21 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
         return result;
     }
 
+    // Plan mode is the one user-controlled boundary: a recorded proposal waits
+    // for the user's approval. It is not a harness guess about what to do.
+    if (planModeProposalPending(session))
+    {
+        result.action = TurnAction.waitInput;
+        result.turnStatus = "completed";
+        result.taskStatus = "waiting_input";
+        result.status = "Plan proposed · approve or adjust it to continue.";
+        return result;
+    }
 
     bool sawReply;
     bool hasCalls;
     bool usable;
+    bool emptyReply;
     foreach_reverse (index; activeMessagePath(session))
     {
         const ref message = session.messages[index];
@@ -100,6 +138,11 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
         usable = !message.failed && message.finishReason != "length" &&
             message.finishReason != "max_tokens" && !hasCalls &&
             message.content.strip.length > 0;
+        emptyReply = !message.failed && !hasCalls &&
+            message.content.strip.length == 0 &&
+            message.finishReason != "length" &&
+            message.finishReason != "max_tokens" &&
+            !message.finishReason.startsWith("cancelled");
         break;
     }
 
@@ -114,18 +157,195 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
         return result;
     }
 
+    import auroraopencode.goalmode : goalActive, goalAnswerDelivered, goalIsAnswerTurn,
+        goalNeedsHumanInput, goalOutstandingWork, goalContinuationInstruction,
+        goalContinuationHeader, goalInputContinuesInstruction, goalStallInstruction,
+        maxGoalContinuationRecoveryTurns;
+    import auroraopencode.requestintent : workRestrictionRequest;
+    string humanRequest;
+    foreach (index; activeMessagePath(session))
+    {
+        const ref message = session.messages[index];
+        if (message.role == "user" && !message.internal) humanRequest = message.content;
+    }
+    // An active goal owns the turn until its outcome is delivered. A summary
+    // reply is not the goal's answer, and a required user fact holds it open.
+    const ownsGoal = goalActive(session) && policy.toolsEnabled &&
+        !goalIsAnswerTurn(session) && !workRestrictionRequest(humanRequest);
+
+    // A validated request for a missing user-owned fact is a user boundary: an
+    // answer-only reply keeps that wait instead of starting another work round.
+    // An action goal does not park on the question; it continues independent
+    // work and keeps the recorded request in context.
+    if (usable && taskAwaitingInput(session) && !ownsGoal)
+    {
+        result.action = TurnAction.waitInput;
+        result.turnStatus = "completed";
+        result.taskStatus = "waiting_input";
+        result.status = "Waiting for the required information.";
+        return result;
+    }
+
     if (sawReply && !usable)
     {
-        result.action = TurnAction.failed;
-        result.turnStatus = "failed";
-        result.taskStatus = "active";
-        result.status = "The model returned no usable answer.";
-        return result;
+        // An empty tool-less reply has no result to keep. Spend one recovery
+        // round on a concrete answer instead of settling a silent turn.
+        import auroraopencode.outputrecovery : outputRecoveryCount;
+        if (emptyReply && !taskAwaitingInput(session) && outputRecoveryCount(session) < 2)
+        {
+            import auroraopencode.agentloop : recoverAgent;
+            const recovery = recoverAgent(session, "empty_answer");
+            result.action = TurnAction.request;
+            result.turnStatus = "running";
+            result.taskStatus = "active";
+            result.guidance = recovery.guidance;
+            result.status = "Recovering an empty response…";
+            result.recoveryDelayMs = recovery.delayMs;
+            return result;
+        }
+        // A recorded input wait is not an unusable answer: the goal owns the
+        // next turn, so fall through to the turn decision instead of failing.
+        if (!taskAwaitingInput(session))
+        {
+            result.action = TurnAction.failed;
+            result.turnStatus = "failed";
+            result.taskStatus = "active";
+            result.status = "The model returned no usable answer.";
+            return result;
+        }
+    }
+
+    if (usable || !sawReply || taskAwaitingInput(session))
+    {
+        if (goalActive(session) && goalNeedsHumanInput(session) && !ownsGoal)
+        {
+            result.action = TurnAction.waitInput;
+            result.turnStatus = "completed";
+            result.taskStatus = "waiting_input";
+            result.status = "Independent work complete · awaiting required information.";
+            return result;
+        }
+        if (goalActive(session) && goalIsAnswerTurn(session) && goalAnswerDelivered(session) &&
+            !goalOutstandingWork(session))
+        {
+            result.action = TurnAction.settle;
+            result.turnStatus = "completed";
+            result.taskStatus = "completed";
+            result.settleGoal = "completed";
+            return result;
+        }
+        // An active work goal continues at the safe boundary while evidence
+        // still names open work. Settling here left the goal bar saying
+        // "active" while nothing ran. Codex and Claude Code both bound a
+        // no-progress streak and return control with the goal still set;
+        // neither pauses nor completes it on the app's behalf.
+        if (ownsGoal)
+        {
+            import auroraopencode.outputrecovery : goalContinuationAttempts;
+            const state = executionState(session, policy.strictPlan);
+            bool openWork = state.remaining.length > 0 || state.pendingChecks.length > 0 ||
+                state.verificationRequired || state.actionMissing;
+            if (!openWork)
+                foreach (step; session.taskSteps)
+                    if (step.status != "completed") { openWork = true; break; }
+            if (!openWork)
+                foreach (plan; session.nestedPlans)
+                {
+                    foreach (step; plan.steps)
+                        if (step.status != "completed") { openWork = true; break; }
+                    if (openWork) break;
+                }
+            // A goal refuses completion with deferred work, so the same work
+            // must keep the continuation alive instead of parking the goal.
+            if (!openWork)
+                foreach (item; session.contract.workItems)
+                    if (item.step.status != "completed") { openWork = true; break; }
+            if (openWork && !session.contract.dependency.length && state.attempts < 2)
+            {
+                const attempts = goalContinuationAttempts(session);
+                if (attempts < maxGoalContinuationRecoveryTurns)
+                {
+                    result.action = TurnAction.request;
+                    result.turnStatus = "running";
+                    result.taskStatus = "active";
+                    result.advanceGoal = true;
+                    if (attempts == 0)
+                        result.guidance = goalContinuationInstruction(session);
+                    else
+                    {
+                        import auroraopencode.outputguard : outputRecoveryMarker;
+                        result.guidance = outputRecoveryMarker ~
+                            " cause=goal_without_action\n" ~
+                            goalContinuationHeader(session) ~
+                            goalStallInstruction(session, attempts);
+                    }
+                    // A goal does not park on a missing fact: keep the recorded
+                    // request in context and continue the independent work.
+                    if (goalNeedsHumanInput(session))
+                    {
+                        result.clearBlocker = true;
+                        result.guidance ~= goalInputContinuesInstruction;
+                    }
+                    result.status = attempts == 0
+                        ? "Continuing the goal…" : "Recovering the goal…";
+                    return result;
+                }
+                result.status = "Goal active · no new progress; send a message or press Start to continue.";
+            }
+            else if (session.contract.dependency.length)
+                result.status = "Goal active · blocked on a recorded dependency.";
+            else if (state.attempts >= 2)
+                // The shared execution-recovery budget already exhausted this
+                // route. Hand the goal back instead of restarting the same
+                // failed attempt; the goal itself stays active.
+                result.status = "Goal active · recovery stalled; send a message or press Start to continue.";
+            else if (goalNeedsHumanInput(session))
+            {
+                result.clearBlocker = true;
+                result.guidance = goalContinuationHeader(session) ~ goalInputContinuesInstruction;
+                result.status = "Goal active · awaiting the required information.";
+            }
+            else result.status = "Goal stays active.";
+        }
+        // The same safe-boundary rule applies to a turn that has not produced
+        // its answer yet: settling it would consume a queued follow-up before
+        // the model has replied. A delivered reply is the turn boundary even
+        // when advisory plan rows remain (the task stays active and offers
+        // Continue), and a paused or completed goal is never restarted here.
+        const goalSuspended = session.goal.length && !goalActive(session);
+        if (!ownsGoal && !goalSuspended && policy.toolsEnabled && !sawReply)
+        {
+            const ordinaryState = executionState(session, policy.strictPlan);
+            if (executionShouldContinue(session, policy.toolsEnabled, ordinaryState))
+            {
+                if (ordinaryState.attempts < 2)
+                {
+                    result.action = TurnAction.request;
+                    result.turnStatus = "running";
+                    result.taskStatus = "active";
+                    result.guidance = ordinaryState.guidance();
+                    result.status = "Continuing the unfinished request…";
+                    return result;
+                }
+                result.status = "Unfinished work remains; send a message or press Continue.";
+            }
+        }
     }
 
     result.action = TurnAction.settle;
     result.turnStatus = "completed";
-    result.taskStatus = "completed";
+    // An open plan means the task is not finished, even when the reply stops
+    // here; the transcript keeps the Continue action instead of claiming done.
+    const analysisTurn = session.contract.currentIntent == "analysis" &&
+        session.contract.intent == "analysis";
+    import auroraopencode.goalmode : goalActive;
+    const unresolvedChecks = executionState(session).pendingChecks.length > 0;
+    // A live goal keeps its task open until goal_complete certifies it.
+    result.taskStatus = hasIncompleteTaskSteps(session) || goalActive(session) ? "active" :
+        analysisTurn ? "completed" :
+        (unresolvedChecks || session.verificationStatus == "required" ||
+            session.verificationStatus == "failed")
+            ? "verifying" : "completed";
     result.clearBlocker = session.taskStatus == "waiting_input";
     return result;
 }

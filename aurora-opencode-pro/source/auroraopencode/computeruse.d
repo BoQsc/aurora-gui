@@ -107,20 +107,26 @@ public void setComputerUseSetting(bool value)
     }
 }
 
-/// Experimental "virtual pointer": the agent draws its own ghost cursor and
-/// delivers input with posted window messages instead of moving the single
-/// system pointer / stealing focus, so a person keeps using mouse and keyboard.
-/// Off by default - it is opt-in and experimental.
+/// Experimental ghost mouse mode: the agent draws its own cursor and delivers
+/// input with posted window messages instead of moving the single system
+/// pointer / stealing focus, so a person keeps using mouse and keyboard.
+/// Off by default: native mouse and keyboard control is the primary mode.
 public __gshared bool computerUseVirtualPointerBySetting = false;
 
-public bool computerUseVirtualPointerEnabled()
+public bool computerUseGhostModeEnabled()
 {
     return computerUseVirtualPointerBySetting;
 }
 
-/// Apply the Settings choice and (on Windows) start or stop the ghost-cursor
+/// Backward-compatible name for callers that predate the ghost-mode label.
+public bool computerUseVirtualPointerEnabled()
+{
+    return computerUseGhostModeEnabled();
+}
+
+/// Apply the ghost-mouse choice and (on Windows) start or stop the cursor
 /// overlay. Called on load and whenever the checkbox changes.
-public void setComputerUseVirtualPointer(bool value)
+public void setComputerUseGhostMode(bool value)
 {
     computerUseVirtualPointerBySetting = value;
     version (Windows)
@@ -128,6 +134,12 @@ public void setComputerUseVirtualPointer(bool value)
         if (value && computerUseEnabledBySetting) startVirtualOverlay();
         else if (!value) stopVirtualOverlay();
     }
+}
+
+/// Backward-compatible setter used by existing callers and tests.
+public void setComputerUseVirtualPointer(bool value)
+{
+    setComputerUseGhostMode(value);
 }
 
 /// Set how long (ms) the ghost cursor may sit idle before it hides itself, so
@@ -282,7 +294,8 @@ public OpenCodeToolDef[] screenCaptureTools()
     return [OpenCodeToolDef("screen",
         "Read-only live screen observation when the task requires pixels. Prefer files, APIs, CLI and headless checks. " ~
         "Capture the relevant window/title or app without moving the pointer, typing, activating windows or changing focus. " ~
-        "Default: one current window. full_screen or an unfiltered list_windows requires a whole-desktop request. " ~
+        "A named window that is minimized is restored without activation so it has pixels to show. " ~
+        "Default: one current window. `full_screen:true` captures the whole desktop; `list_windows:true` lists the visible windows - filter list_windows by window/title or app to narrow them, or leave it unfiltered. " ~
         "A disabled setting is not a capture failure. Images are evidence of appearance, not proof that an edit or test passed.",
         `{"type":"object","additionalProperties":false,"properties":{"window":{"type":"string"},"title":{"type":"string"},"app":{"type":"string"},"full_screen":{"type":"boolean"},"list_windows":{"type":"boolean"},"region":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"w":{"type":"integer"},"h":{"type":"integer"}},"required":["x","y","w","h"]}}}`)];
 }
@@ -308,6 +321,33 @@ public __gshared string computerUseProviderApiKey;
 public __gshared string computerUseProviderModel;
 
 // The selected application model is used unless a call explicitly overrides it.
+
+/// Thinking level for computer-use model rounds: "", "off", "low", "medium" or
+/// "high". Empty follows the conversation's own Thinking mode (the historical
+/// behavior); an explicit level is sent for requests that continue a computer
+/// tool batch and for the streaming loop's rounds. The app pushes it from
+/// Settings, like the provider config above.
+public __gshared string computerUseThinkingMode;
+
+public void setComputerUseThinking(string mode)
+{
+    const level = strip(toLower(mode));
+    computerUseThinkingMode =
+        (level == "off" || level == "low" || level == "medium" ||
+         level == "high") ? level : "";
+}
+
+/// The wire fragment for one loop round's Thinking level. Only the standard
+/// low/medium/high efforts are forwarded. The OpenCode DeepSeek route now
+/// accepts `none`/`off` (measured HTTP 200), but a frame round still reasons
+/// under them, so sending those values bought no speed; the loop omits the
+/// field and lets the route use its own default instead.
+public string computerUseReasoningField(string mode)
+{
+    const level = strip(toLower(mode));
+    return (level == "low" || level == "medium" || level == "high")
+        ? `"reasoning_effort":` ~ jsonQuote(level) ~ `,` : ``;
+}
 
 /// Stable routing id sent as `x-opencode-session` on every nested-loop request.
 /// The OpenCode Go gateway keeps prompt caching and scheduling coherent per id,
@@ -384,15 +424,19 @@ public OpenCodeToolDef[] experimentalComputerUseTools()
             "Last resort: use this only when the outcome genuinely requires " ~
             "the desktop (GUI-only application, rendered pixels, no CLI, API " ~
             "or file route); prefer reading/editing code and running a probe " ~
-            "or test to establish the same fact. " ~
+            "or test to establish the same fact. This is the only sanctioned " ~
+            "route for pointer and keyboard input: never hand-roll PowerShell, " ~
+            "Python or AutoHotkey input scripts to click, type, drag or scroll. " ~
             "Drive the local desktop like a person at the keyboard: `screen` " ~
             "suggests one window - the input target, or the one named with " ~
             "`window`/`title` - which keeps unrelated content out of the frame. " ~
-            "Choosing that window, a different one, or `full_screen:true` is " ~
-            "yours to decide from what the task needs; every choice is valid. " ~
-            "`list_windows:true` returns every visible window with its size so " ~
-            "you can pick one; `app` filters that list by process name (for " ~
-            "example `app:\"notepad\"`) and can also select an app's window. " ~
+            "Choosing that window, a different one, or, when the task needs " ~
+            "the whole desktop, `full_screen:true` is yours to decide from " ~
+            "what the task needs. " ~
+            "`list_windows:true` returns matching visible windows with their " ~
+            "size so you can pick one; filter it with `window`/`title` or " ~
+            "`app` (for example `app:\"notepad\"`), or leave it unfiltered, " ~
+            "and `app` can also select an app's window. " ~
             "A default `screen` lists the candidates after the frame. " ~
             "`click`, `double_click`, `right_click`, " ~
             "`mouse_move`, `drag`, `type`, `key`, `key_down`, `key_up`, " ~
@@ -445,10 +489,10 @@ public OpenCodeToolDef[] experimentalComputerUseTools()
             computerUseKillSwitchChord ~ ". Keep reasoning minimal; only stop " ~
             "to plan when genuinely stuck (an unexpected dialog, a choice that " ~
             "needs judgement). A posted virtual action only confirms queue delivery, " ~
-            "not an application response. Background virtual input is the default. Use `input_mode:native` only with a task requirement or current capability failure, for games or " ~
-            "shell controls that ignore virtual input. Verify progress in the latest " ~
+            "not an application response. Native mouse and keyboard control is the default. Ghost mouse mode is available only while its Settings switch is on; it queues window messages for the target window without moving the real pointer. " ~
+            "Verify progress in the latest " ~
             "screenshot; never treat an attempted action as proof of success. Windows only.",
-            `{"type":"object","properties":{"input_mode":{"type":"string","enum":["native","virtual"],"description":"Input mode for this call and its batch/nested actions. Native sends real OS input and is needed by games/shell controls that ignore posted messages. Virtual queues window messages with a ghost cursor; application response must be verified. Omit for virtual background input. Native input is allowed only when the current task or actual capability evidence requires it. Nested calls inherit the mode."},"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"],"description":"Action to perform; omit when using steps"},"x":{"type":"integer","description":"Screenshot x (click/double_click/right_click/mouse_move/drag/scroll)"},"y":{"type":"integer","description":"Screenshot y (click/double_click/right_click/mouse_move/drag/scroll)"},"x2":{"type":"integer","description":"Drag end x (screenshot pixels)"},"y2":{"type":"integer","description":"Drag end y (screenshot pixels)"},"text":{"type":"string","description":"Text to type (type); a newline presses Enter"},"name":{"type":"string","description":"Key for key/key_down/key_up (e.g. \"enter\", \"shift\", \"t\", \"ctrl+s\"; key_down key_up hold it until the matching key_up) OR the macro name for macro"},"amount":{"type":"integer","description":"Scroll wheel delta; negative scrolls down (default -120)"},"duration_ms":{"type":"integer","description":"wait: full dwell 1..10000 ms (default 1000); drag: movement duration (default 400)"},"button":{"type":"string","enum":["left","right","middle"],"description":"click/double_click/drag: mouse button (default left); right_click always uses right"},"title":{"type":"string","description":"focus: window title substring to bring to the front, e.g. \"Notepad\"; screen: same as window"},"window":{"type":"string","description":"Window title substring: input (type/key/click/drag) is focused there; screen captures that window, or filters the list_windows list by title; subagent binds the loop to it"},"app":{"type":"string","description":"screen: case-insensitive process/app name filter, e.g. notepad or chrome. With list_windows it filters the list; without it, the capture targets that app's topmost window"},"full_screen":{"type":"boolean","description":"screen: capture the whole desktop instead of one window. Window capture is only the default suggestion; choose the full screen whenever the task needs multiple windows or the desktop as a whole"},"list_windows":{"type":"boolean","description":"screen: return every visible window (title, app, size, minimized state) so you can choose one with window, without capturing an image; combine with app or window to filter"},"repeat":{"type":"integer","description":"macro: how many times to run the sequence (default 1, max 64)"},"delay_ms":{"type":"integer","description":"macro: pause between repeats, in ms"},"seconds":{"type":"integer","description":"loop/subagent: time budget in seconds (loop default 10; subagent default 60)"},"task":{"type":"string","description":"subagent: the goal for the nested computer-use loop"},"max_steps":{"type":"integer","description":"subagent: how many model steps the nested loop may take (default 4, max 16)"},"frame":{"type":"string","enum":["full","half","quarter","tiny","diff"],"description":"subagent: per-step view - full/half/quarter (downscaled) or diff (only changed tiles at native scale with origins, fastest + most accurate coordinates; default half)"},"model":{"type":"string","description":"subagent: explicit model override; omission uses the selected application model"},"reasoning":{"type":"string","enum":["none","default"],"description":"subagent: hidden thinking - none (fast, default) or default (slower, better spatial judgement)"},"region":{"type":"object","description":"screen: crop {x,y,w,h} in desktop pixels for a zoomed detail view of one area; add the reported frame offset to a point read in the crop","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"w":{"type":"integer"},"h":{"type":"integer"}}},"timeout_ms":{"type":"integer","description":"wait_for_change: how long to wait for the screen to change (default 5000)"},"interval_ms":{"type":"integer","description":"wait_for_change: how often to re-check, in ms (default 250)"},"screenshot":{"type":"boolean","description":"Return a fresh screenshot after the action(s) as an image"},"steps":{"type":"array","maxItems":32,"description":"Actions run in order in this one call, followed by a single screenshot","items":{"type":"object","properties":{"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"]},"x":{"type":"integer"},"y":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"text":{"type":"string"},"name":{"type":"string"},"amount":{"type":"integer"},"duration_ms":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"description":"Mouse button for click/double_click/drag (default left); right_click uses right"},"title":{"type":"string"},"window":{"type":"string"},"repeat":{"type":"integer"},"delay_ms":{"type":"integer"},"seconds":{"type":"integer"},"task":{"type":"string"},"max_steps":{"type":"integer"},"frame":{"type":"string"},"model":{"type":"string"},"region":{"type":"object"},"timeout_ms":{"type":"integer"},"interval_ms":{"type":"integer"}},"required":["action"]}}},"required":[]}`
+            `{"type":"object","properties":{"input_mode":{"type":"string","enum":["native","virtual"],"description":"Input mode for this call and its batch/nested actions. Native is the default and sends real OS mouse and keyboard input. Virtual (ghost mouse mode) queues window messages for the target window, does not move the real pointer, and is available only while ghost mouse mode is enabled in Settings. Application response must be verified. Omit input_mode to use the mode selected by Settings. Nested calls inherit the mode."},"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"],"description":"Action to perform; omit when using steps"},"x":{"type":"integer","description":"Screenshot x (click/double_click/right_click/mouse_move/drag/scroll)"},"y":{"type":"integer","description":"Screenshot y (click/double_click/right_click/mouse_move/drag/scroll)"},"x2":{"type":"integer","description":"Drag end x (screenshot pixels)"},"y2":{"type":"integer","description":"Drag end y (screenshot pixels)"},"text":{"type":"string","description":"Text to type (type); a newline presses Enter"},"name":{"type":"string","description":"Key for key/key_down/key_up (e.g. \"enter\", \"shift\", \"t\", \"ctrl+s\"; key_down key_up hold it until the matching key_up) OR the macro name for macro"},"amount":{"type":"integer","description":"Scroll wheel delta; negative scrolls down (default -120)"},"duration_ms":{"type":"integer","description":"wait: full dwell 1..10000 ms (default 1000); drag: movement duration (default 400)"},"button":{"type":"string","enum":["left","right","middle"],"description":"click/double_click/drag: mouse button (default left); right_click always uses right"},"title":{"type":"string","description":"focus: window title substring to bring to the front, e.g. \"Notepad\"; screen: same as window"},"window":{"type":"string","description":"Window title substring: input (type/key/click/drag) is focused there; screen captures that window, or filters the list_windows list by title; subagent binds the loop to it"},"app":{"type":"string","description":"screen: case-insensitive process/app name filter, e.g. notepad or chrome. With list_windows it filters the list; without it, the capture targets that app's topmost window"},"full_screen":{"type":"boolean","description":"screen: capture the whole desktop instead of one window. Window capture is only the default suggestion; choose the full screen whenever the task needs multiple windows or the desktop as a whole"},"list_windows":{"type":"boolean","description":"screen: return matching visible windows (title, app, size, minimized state) so you can choose one with window, without capturing an image; filter with app or window/title, or leave it unfiltered"},"repeat":{"type":"integer","description":"macro: how many times to run the sequence (default 1, max 64)"},"delay_ms":{"type":"integer","description":"macro: pause between repeats, in ms"},"seconds":{"type":"integer","description":"loop/subagent: time budget in seconds (loop default 10; subagent default 60)"},"task":{"type":"string","description":"subagent: the goal for the nested computer-use loop"},"max_steps":{"type":"integer","description":"subagent: how many model steps the nested loop may take (default 4, max 16)"},"frame":{"type":"string","enum":["full","half","quarter","tiny","diff"],"description":"subagent: per-step view - full/half/quarter (downscaled) or diff (only changed tiles at native scale with origins, fastest + most accurate coordinates; default half)"},"model":{"type":"string","description":"subagent: explicit model override; omission uses the selected application model"},"reasoning":{"type":"string","enum":["none","default"],"description":"subagent: per-call override - none (fast) or default (slower, better spatial judgement); omit to use the operator's Computer use Thinking level"},"region":{"type":"object","description":"screen: crop {x,y,w,h} in desktop pixels for a zoomed detail view of one area; add the reported frame offset to a point read in the crop","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"w":{"type":"integer"},"h":{"type":"integer"}}},"timeout_ms":{"type":"integer","description":"wait_for_change: how long to wait for the screen to change (default 5000)"},"interval_ms":{"type":"integer","description":"wait_for_change: how often to re-check, in ms (default 250)"},"screenshot":{"type":"boolean","description":"Return a fresh screenshot after the action(s) as an image"},"steps":{"type":"array","maxItems":32,"description":"Actions run in order in this one call, followed by a single screenshot","items":{"type":"object","properties":{"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"]},"x":{"type":"integer"},"y":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"text":{"type":"string"},"name":{"type":"string"},"amount":{"type":"integer"},"duration_ms":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"description":"Mouse button for click/double_click/drag (default left); right_click uses right"},"title":{"type":"string"},"window":{"type":"string"},"repeat":{"type":"integer"},"delay_ms":{"type":"integer"},"seconds":{"type":"integer"},"task":{"type":"string"},"max_steps":{"type":"integer"},"frame":{"type":"string"},"model":{"type":"string"},"region":{"type":"object"},"timeout_ms":{"type":"integer"},"interval_ms":{"type":"integer"}},"required":["action"]}}},"required":[]}`
         ),
     ];
 }
@@ -596,7 +640,8 @@ private ComputerUseResult experimentalComputerUseExecuteLocked(string args,
     if (captureOnly ? !experimentalScreenCaptureEnabled() : !experimentalComputerUseEnabled())
         return failedResult("Error: " ~ (captureOnly ? "Screen capture" : "Desktop input") ~
             " is disabled in Settings. No desktop action was performed.");
-    const routeError = desktopCallError(_threadComputerContext.desktop, value, _desktopInputWindow);
+    const routeError = desktopCallError(_threadComputerContext.desktop, value,
+        _desktopInputWindow, computerUseGhostModeEnabled());
     if (routeError.length) return failedResult(routeError);
     const previousTarget = _desktopInputWindow;
     scope (exit) _desktopInputWindow = previousTarget;
@@ -626,7 +671,7 @@ private ComputerUseResult experimentalComputerUseExecuteLocked(string args,
         scope (exit) virtualPointerActive = previousMode;
         virtualPointerActive = inputMode == "native" ? false :
             inputMode == "virtual" ? true : computerUseMutexDepth > 1
-                ? previousMode : true; // background by default, independently of legacy settings
+                ? previousMode : computerUseGhostModeEnabled();
         computerUseInputError = "";
         scope (exit) releaseHeldInputs();
         ComputerUseResult result;
@@ -1528,12 +1573,12 @@ version (Windows)
     }
 
     // -----------------------------------------------------------------------
-    // Experimental virtual pointer ("don't disturb the user"). Off unless the
-    // Settings checkbox is on. Instead of the single system pointer that
-    // SendInput drives, the agent draws its own ghost cursor on a topmost,
-    // click-through overlay and delivers input with posted window messages
-    // (WM_*BUTTON*/WM_MOUSEWHEEL/WM_CHAR/WM_KEY*). The real pointer and the
-    // foreground window are never touched, so a person keeps using the machine.
+    // Background input ("don't disturb the user"). Instead of the single system
+    // pointer that SendInput drives, the agent delivers input with posted window
+    // messages (WM_*BUTTON*/WM_MOUSEWHEEL/WM_CHAR/WM_KEY*). The optional ghost
+    // cursor is drawn on a topmost, click-through overlay only while its
+    // Settings checkbox is on. The real pointer and the foreground window are
+    // never touched, so a person keeps using the machine.
     //
     // Honest limits: user-mode code cannot create a second HID pointer, so the
     // ghost cursor is a drawing, not a second hardware cursor; and apps that
@@ -1824,16 +1869,32 @@ version (Windows)
         return WM_LBUTTONUP;
     }
 
-    private bool virtualClickAt(int x, int y, int count, DWORD down, DWORD up)
+    private bool virtualClickAt(int x, int y, int count, void* namedTarget,
+        DWORD down, DWORD up)
     {
         auto target = noteClickTarget(x, y);
+        if (target is null && namedTarget !is null)
+        {
+            // A named target that another window covers (this app in front, a
+            // popup over the point) still receives posted input: the message
+            // goes to the window the caller named, so occlusion cannot
+            // misroute it. The point must still fall inside that window.
+            const mapped = screenPointFor(x, y);
+            int wx, wy, ww, wh;
+            if (windowRectOf(namedTarget, wx, wy, ww, wh) &&
+                mapped[0] >= wx && mapped[0] <= wx + ww &&
+                mapped[1] >= wy && mapped[1] <= wy + wh)
+                target = namedTarget;
+        }
         if (target is null) return false;
         virtualMoveTo(x, y);
         POINT point;
         point.x = virtualX;
         point.y = virtualY;
         auto receiver = WindowFromPoint(point);
-        if (!targetUsable(receiver)) return false;
+        // Nothing usable under the point means only the named window itself is
+        // left; post there instead of refusing the click the caller scoped.
+        if (!targetUsable(receiver)) receiver = target;
         Thread.sleep(msecs(30));
         foreach (i; 0 .. count)
         {
@@ -2356,8 +2417,7 @@ version (Windows)
             if (filterText.data.length)
                 return "No visible window matches " ~ filterText.data ~
                     " among " ~ to!string(visibleWindows.length) ~
-                    " visible windows; capture everything with " ~
-                    "`full_screen:true`.";
+                    " visible windows; try a broader window/title or app filter.";
             return "No visible titled windows; capture everything with " ~
                 "`full_screen:true`.";
         }
@@ -2404,11 +2464,31 @@ version (Windows)
         string windowLabel;
         int originX;
         int originY;
+        bool restored;
+    }
+
+    /// A minimized window is not composed, so it has no pixels to capture, and a
+    /// window-scoped route cannot click its taskbar button. Restore it here
+    /// without activating it: `screen` promises never to change focus.
+    /// Returns true when the window was minimized and is now shown.
+    private bool showMinimizedForCapture(void* hwnd)
+    {
+        if (hwnd is null || IsIconic(hwnd) == 0) return false;
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        if (IsIconic(hwnd) != 0) ShowWindow(hwnd, SW_RESTORE);
+        if (IsIconic(hwnd) != 0) return false;
+        Thread.sleep(msecs(60)); // let the restored window paint its content
+        return true;
     }
 
     /// Resolve the window a `screen` call shows. Returns false with `problem`
     /// only when the caller explicitly named a window that cannot be captured;
     /// without a name the desktop is a legitimate fallback.
+    private string observationFallbackHint()
+    {
+        return "Pass full_screen:true for the whole desktop, or name another window.";
+    }
+
     private bool resolveFrameWindow(string explicitTitle, string appFilter,
         out FrameView view, out string problem)
     {
@@ -2420,16 +2500,23 @@ version (Windows)
             hwnd = findTopWindow(strip(toLower(explicitTitle)));
             if (hwnd is null)
             {
+                // Never dead-end on a guessed title: the candidates are the
+                // answer the caller needed, so return them with the failure.
                 problem = "Error: no visible window matches \"" ~ explicitTitle ~
-                    "\". Pass full_screen:true to capture the whole desktop.";
+                    "\". " ~ windowListText();
                 return false;
             }
-            if (IsIconic(hwnd))
+            if (IsIconic(hwnd) != 0)
             {
-                problem = "Error: window \"" ~ windowTitleOf(hwnd) ~
-                    "\" is minimized, so it has no picture to capture. " ~
-                    "Restore it, or pass full_screen:true.";
-                return false;
+                view.restored = showMinimizedForCapture(hwnd);
+                if (!view.restored)
+                {
+                    problem = "Error: window \"" ~ windowTitleOf(hwnd) ~
+                        "\" is minimized and Windows refused to restore it, so " ~
+                        "it has no picture to capture. " ~
+                        observationFallbackHint();
+                    return false;
+                }
             }
         }
         else if (appFilter.length)
@@ -2438,16 +2525,20 @@ version (Windows)
             if (hwnd is null)
             {
                 problem = "Error: no visible window belongs to app \"" ~
-                    appFilter ~ "\". Use list_windows:true to see the " ~
-                    "candidates, or full_screen:true for the whole desktop.";
+                    appFilter ~ "\". " ~ windowListText();
                 return false;
             }
-            if (IsIconic(hwnd))
+            if (IsIconic(hwnd) != 0)
             {
-                problem = "Error: the window of app \"" ~ appFilter ~
-                    "\" is minimized, so it has no picture to capture. " ~
-                    "Restore it, or pass full_screen:true.";
-                return false;
+                view.restored = showMinimizedForCapture(hwnd);
+                if (!view.restored)
+                {
+                    problem = "Error: the window of app \"" ~ appFilter ~
+                        "\" is minimized and Windows refused to restore it, so " ~
+                        "it has no picture to capture. " ~
+                        observationFallbackHint();
+                    return false;
+                }
             }
         }
         else hwnd = defaultCaptureWindow();
@@ -2636,7 +2727,7 @@ version (Windows)
         if (!_releasingHeldInputs && (computerUseCancelled() ||
             !desktopNativeInputAllowed(_threadComputerContext.desktop, virtualPointerActive)))
         {
-            computerUseInputError = desktopPolicyRefusalPrefix ~ "Native input is not authorized for this route/mode.";
+            computerUseInputError = desktopPolicyRefusalPrefix ~ "Native input is blocked while ghost mouse mode is on or this route has no input authorization.";
             return 0;
         }
         return SendInput(count, inputs, size);
@@ -2885,12 +2976,12 @@ version (Windows)
     /// the model aimed at instead of in whatever had the foreground. Returns the
     /// clicked window's title ("" when the point is over this app's own window,
     /// which is reported by the caller as a refusal).
-    private string clickAt(int x, int y, int count,
+    private string clickAt(int x, int y, int count, void* namedTarget,
         DWORD down = MOUSEEVENTF_LEFTDOWN, DWORD up = MOUSEEVENTF_LEFTUP)
     {
         if (virtualPointerActive)
         {
-            if (!virtualClickAt(x, y, count, down, up)) return null;
+            if (!virtualClickAt(x, y, count, namedTarget, down, up)) return null;
             return windowLabelOf(virtualTargetHwnd);
         }
         // Coordinates arrive in the (possibly downscaled) screenshot's pixel
@@ -3072,6 +3163,7 @@ version (Windows)
     // -----------------------------------------------------------------------
 
     private enum int SW_RESTORE = 9;
+    private enum int SW_SHOWNOACTIVATE = 4;
     private enum uint INTERNET_OPEN_TYPE_PRECONFIG = 0;
     private enum uint INTERNET_SERVICE_HTTP = 3;
     private enum ushort INTERNET_DEFAULT_HTTPS_PORT = 443;
@@ -3390,7 +3482,8 @@ version (Windows)
         // batch target explicitly so primitives never drift to ambient focus.
         if (!jsonString(value, "window").length && !jsonString(value, "title").length && _desktopInputWindow.length)
             value["window"] = _desktopInputWindow;
-        const routeError = desktopCallError(_threadComputerContext.desktop, value, _desktopInputWindow);
+        const routeError = desktopCallError(_threadComputerContext.desktop, value,
+            _desktopInputWindow, virtualPointerActive);
         if (routeError.length) return failedResult(routeError);
         const action = strip(toLower(jsonString(value, "action")));
         const x = cast(int) jsonInt(value, "x", 0);
@@ -3454,7 +3547,8 @@ version (Windows)
                     ? "Captured screen region"
                     : fullScreen || view.window is null
                         ? "Captured the desktop"
-                        : "Captured window \"" ~ view.windowLabel ~ "\"";
+                        : "Captured window \"" ~ view.windowLabel ~ "\"" ~
+                            (view.restored ? " (restored from minimized)" : "");
                 auto result = screenshotResult(prefix, view, fullScreen, rx,
                     ry, rw, rh);
                 // The default is a suggestion, not a constraint: show every
@@ -3474,24 +3568,33 @@ version (Windows)
                 return runSubAgent(value, computerUseWorkspace);
             case "focus":
             {
-                const title = jsonString(value, "title");
+                // `window` is the field the other actions use; `title` stays
+                // accepted so a value can be carried across actions. Naming
+                // only the window used to be rejected here while every other
+                // action understood it.
+                string title = jsonString(value, "window");
+                if (title.length == 0) title = jsonString(value, "title");
                 if (title.length == 0)
-                    return failedResult("Error: focus requires `title`.");
+                    return failedResult("Error: focus requires `window` or `title`.");
                 auto hwnd = findTopWindow(title);
                 if (hwnd is null)
                     return failedResult("Error: no visible window matches \"" ~
                         title ~ "\".");
+                if (virtualPointerActive && isOwnProcessWindow(hwnd))
+                    return failedResult("Error: refusing to target this " ~
+                        "app's own window.");
+                // A minimized window has no pixels for the screenshot that
+                // follows this action, so show it even in background mode.
+                const restored = showMinimizedForCapture(hwnd);
                 if (virtualPointerActive)
                 {
-                    if (isOwnProcessWindow(hwnd))
-                        return failedResult("Error: refusing to target this " ~
-                            "app's own window.");
                     // Aim posted input at the window; leave the real foreground
                     // (and the person using it) alone.
                     commitInputTarget(hwnd, "explicit focus target");
                     return withOptionalScreenshot("Targeted window \"" ~
                         windowTitleOf(hwnd) ~ "\" for posted input (focus " ~
-                        "unchanged).", screenshot);
+                        "unchanged" ~ (restored ? ", restored from minimized" :
+                            "") ~ ").", screenshot);
                 }
                 forceForeground(hwnd);
                 commitInputTarget(hwnd, "focus \"" ~ title ~ "\"");
@@ -3500,7 +3603,8 @@ version (Windows)
                 if (foreground !is hwnd && GetAncestor(foreground, 2) !is hwnd)
                     return failedResult("Error: the requested window could not be focused. Inspect the current screen before retrying.");
                 return withOptionalScreenshot("Focused window \"" ~
-                    foregroundWindowTitle() ~ "\".", screenshot);
+                    foregroundWindowTitle() ~ "\"" ~
+                    (restored ? " (restored from minimized)" : "") ~ ".", screenshot);
             }
             case "click":
             case "double_click":
@@ -3592,6 +3696,7 @@ version (Windows)
     {
         if (!pointInFrame(x, y))
             return failedResult(frameBoundsRefusal("click", x, y));
+        void* namedTarget;
         if (targetWindow.length > 0)
         {
             // An explicit window overrides "whatever is under the point".
@@ -3605,6 +3710,7 @@ version (Windows)
                 forceForeground(hwnd);
                 Thread.sleep(msecs(60));
             }
+            namedTarget = hwnd;
             auto root = GetAncestor(WindowFromPoint2(x, y), 2);
             if (root !is null && root !is hwnd && !isOwnProcessWindow(root))
                 return failedResult("Error: the point " ~ to!string(x) ~ "," ~
@@ -3624,7 +3730,7 @@ version (Windows)
                 "Changing coordinates slightly is not a new approach.", "nearby clicks",
                 before.ok && desktopClickProgress.offerFocusedRecovery());
         }
-        auto title = clickAt(x, y, count, down, up);
+        auto title = clickAt(x, y, count, namedTarget, down, up);
         if (title is null && computerUseInputError.length)
             return failedResult(computerUseInputError);
         if (title is null)
@@ -4599,10 +4705,10 @@ version (Windows)
         // its Settings switch is on, so an install that merely enables computer
         // use keeps the plain, one-action-per-call tool.
         if (!experimentalSentenceLoopEnabled())
-            return failedResult("Error: the streaming computer loop is an " ~
+            return failedResult("Error: the streaming computer use loop is an " ~
                 "experimental prototype and its switch is off. Enable " ~
-                "Settings > \"Experimental streaming computer loop (drive " ~
-                "this desktop)\" (or set AURORA_STREAMING_LOOP=1), or drive " ~
+                "Settings > \"Streaming computer use loop (experimental)\" (or " ~
+                "set AURORA_STREAMING_LOOP=1), or drive " ~
                 "the desktop one action at a time with the plain actions.");
         if (effectiveComputerApiKey().length == 0 ||
             effectiveComputerBaseUrl().length == 0 ||
@@ -4656,6 +4762,9 @@ version (Windows)
         // Default is "none" for the ~6 s-per-reaction playtest target; pass
         // "reasoning":"default" to trade speed back for spatial care.
         string reasoningArg = strip(toLower(jsonString(value, "reasoning")));
+        // An explicit call value wins; otherwise the operator's computer-use
+        // Thinking level from Settings applies to every round of the run.
+        if (reasoningArg.length == 0) reasoningArg = computerUseThinkingMode;
         if (reasoningArg.length == 0) reasoningArg = "none";
         long seconds = jsonInt(value, "seconds", 60);
         if (seconds < 5) seconds = 5;
@@ -4671,12 +4780,12 @@ version (Windows)
         scope (exit) closeHttp(http);
         auto toolDefs = experimentalComputerUseTools();
         if (toolDefs.length == 0)
-            return failedResult("Error: subagent needs the computer tool.");
+            return failedResult("Error: subagent needs computer use.");
         const toolJson = `{"type":"function","function":{"name":` ~
             jsonQuote(toolDefs[0].name) ~ `,"description":` ~
             jsonQuote(toolDefs[0].description) ~ `,"parameters":` ~
             toolDefs[0].parametersJson ~ `}}`;
-        string system = "You operate the desktop using the computer tool. Each frame shows the " ~
+        string system = "You operate the desktop using computer use (the `computer` tool). Each frame shows the " ~
             "bound window, not the whole desktop. Inspect the current screenshot before each " ~
             "decision. Read coordinates in the main image's pixel space; the tool scales them. " ~
             "Native detail crops report desktop origins: add their origin, " ~
@@ -5035,18 +5144,11 @@ version (Windows)
                 `],"tools":[` ~
                 toolJson ~ `],"tool_choice":"auto",` ~
                 // This loop builds its own payload, so it must not invent
-                // fields the chat path refuses to send. appui.d's
-                // effectiveThinkingForRoute documents that a DeepSeek 4.1
-                // Flash route resolves its own reasoning default instead of
-                // being sent none/off, and that route rejects this value
-                // outright (HTTP 400 before the stream ever opens), which made
-                // the whole prototype unusable. Forward only an explicitly
-                // chosen standard effort; otherwise omit the field and let the
+                // fields the chat path refuses to send. Only a standard effort
+                // chosen for this round (or the operator's computer-use level)
+                // is forwarded; `off`/`none`/unset omit the field and let the
                 // route use its own default.
-                (reasoningArg == "low" || reasoningArg == "medium" ||
-                    reasoningArg == "high"
-                    ? `"reasoning_effort":` ~ jsonQuote(reasoningArg) ~ `,`
-                    : ``) ~
+                computerUseReasoningField(reasoningArg) ~
                 `"stream":true}`;
             pendingEvidence = "";
             const modelStarted = MonoTime.currTime;

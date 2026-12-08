@@ -10,8 +10,9 @@ import auroraopencode.toolsettlement;
 import auroraopencode.opencode_client : OpenCodeEvent;
 import auroraopencode.contextpolicy : durableTaskPrompt;
 import auroraopencode.turnpolicy : TurnPolicy, TurnAction, decideTurn;
+import auroraopencode.executioncontrol : executionState;
 import auroraopencode.verificationrecipe : runVerificationRecipe, VerificationRun;
-import auroraopencode.planmode : setStrictPlanSetting;
+
 import std.algorithm : canFind;
 import std.conv : to;
 import std.file : mkdirRecurse, write, readText;
@@ -85,14 +86,14 @@ void dispute(ref ChatSession s, string text)
         tool(s, name, "Previously saved information", name == "read" ? `{"filePath":"deliverable.txt"}` : "{}");
     reply(s, "I updated the expectations. This is now complete.");
     TurnPolicy tp; tp.toolsEnabled = true;
+    const disputed = decideTurn(s, tp);
     assert(s.verificationStatus == "required" && !taskHasActionEvidence(s) &&
-        decideTurn(s, tp).action == TurnAction.request,
+        !disputed.continues() && disputed.taskStatus != "completed",
         "A revised checklist or repeated final answer completed disputed work");
 }
 
 int main(string[] args)
 {
-    setStrictPlanSetting(false);
     workspace = absolutePath("completion-integrity-workspace"); mkdirRecurse(workspace);
     write(absolutePath("completion-integrity-workspace/deliverable.txt"), "unchanged delivered bytes");
     checkedArguments = `{"inputs":["deliverable.txt"],"steps":[{"kind":"tests","command":{"program":"fixture-checker"}}]}`;
@@ -112,13 +113,21 @@ int main(string[] args)
         assert(s.verificationStatus == "passed" && taskHasActionEvidence(s) &&
             satisfiesEvidence(verificationCoverage(s), requiredEvidence(s)),
             "Fresh behavioral evidence could not resolve a correction without a fake edit");
-        tool(s, "update_plan", "", `{"plan":[]}`);
         import task_delivery_support : deliveryAssessment;
-        tool(s,"task","Assessment",deliveryAssessment(s,s.messages[$-2].toolCallId).toString());
+        import auroraopencode.taskstate : taskControlError;
+        const assessment = deliveryAssessment(s, s.messages[$ - 1].toolCallId).toString();
+        assert(taskControlError(s, assessment).length,
+            "Completion was accepted while a planned outcome was still open");
+        // Reconciling the recorded plan is what makes the verified delivery
+        // completable; an open checklist keeps the work open.
+        tool(s, "update_plan", "", `{"replace_entire_plan":true,"explanation":"The inventory found no further gaps; the verified delivery is complete.","plan":[{"step":"Inventory the reference program and remaining gaps","status":"completed"}]}`);
+        assert(!taskControlError(s, assessment).length, taskControlError(s, assessment));
+        tool(s,"task","Assessment", assessment);
         reply(s, "The reported behavior was checked and the recorded work is complete.");
         TurnPolicy tp; tp.toolsEnabled = true;
         assert(decideTurn(s, tp).action == TurnAction.settle,
-            "Verified work required handholding or an unnecessary extra round");
+            "Verified work required handholding or an unnecessary extra round: " ~
+            executionState(s).remaining ~ " | steps=" ~ to!string(s.taskSteps.length));
     }
     foreach (text; ["Did you resolve all expectations?", "Which requirements are complete?",
         "Explain the missing features; do not edit files.", "Tell me a joke."])

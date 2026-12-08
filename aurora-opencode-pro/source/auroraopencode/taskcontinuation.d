@@ -152,7 +152,7 @@ string taskBlockerError(string arguments, bool planMode = false)
 
 string taskInputError(const ref ChatSession session, string arguments)
 {
-    const error = taskBlockerError(arguments, false);
+    const error = taskBlockerError(arguments, session.planMode);
     if (error.length) return error;
     const value = parseJSON(arguments);
     string[] remaining;

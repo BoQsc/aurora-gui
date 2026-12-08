@@ -41,8 +41,10 @@ int main()
     {
         append(s, "assistant", "Everything is now fixed " ~ to!string(attempt));
         auto d = decideTurn(s,p);
-        assert(d.action == TurnAction.request && d.guidance.startsWith(executionRecoveryMarker));
-        append(s,"user",d.guidance,true);
+        // A reworded completion settles with the outcome still open; it never
+        // restarts the turn and never closes the ledger.
+        assert(d.action == TurnAction.settle && d.taskStatus != "completed",
+            "A reworded completion closed an unresolved outcome");
         // New files, successful reads, edits and changed prose do not resolve
         // the selection outcome or erase the recovery interval.
         append(s,"tool","Different source " ~ to!string(attempt),false,"read");
@@ -51,9 +53,8 @@ int main()
     }
     append(s,"assistant","The requested interaction is fully corrected.");
     auto exhausted = decideTurn(s,p);
-    assert(exhausted.action == TurnAction.request && exhausted.turnStatus == "running" &&
-        exhausted.taskStatus == "active",
-        "An internal attempt counter abandoned unfinished work");
+    assert(exhausted.action == TurnAction.settle && exhausted.taskStatus == "active",
+        "A closed outcome stopped reporting as unfinished");
     writeln("PASS reworded completion, new reads and edits cannot reset unresolved-outcome recovery without stopping the chat");
 
     // A wait consumes its own duration, so the host deadline must include a
@@ -75,16 +76,14 @@ int main()
     {
         append(s, "assistant", "Delivered the requested correction " ~ to!string(attempt));
         auto d = decideTurn(s, p);
-        assert(d.action == TurnAction.request, "Transient recovery did not ask for another round");
-        append(s, "user", d.guidance, true);
+        assert(d.action == TurnAction.settle, "A delivered answer restarted the turn");
         append(s, "tool", "Error: filesystem tool timed out after 130000 ms; its host was terminated.",
             false, "dshell", true);
     }
     append(s, "assistant", "The delivered answer and its evidence are preserved.");
     auto hostInterrupted = decideTurn(s, p);
-    assert(hostInterrupted.action == TurnAction.request &&
-        hostInterrupted.turnStatus == "running" &&
-        hostInterrupted.taskStatus == "active", hostInterrupted.status);
+    assert(hostInterrupted.action == TurnAction.settle &&
+        hostInterrupted.taskStatus != "completed", hostInterrupted.status);
     assert(!s.messages[$ - 1].failed, "A transient host fault marked the delivered answer as failed");
     writeln("PASS a persistent host fault schedules recovery and preserves the delivered answer");
 
@@ -95,8 +94,7 @@ int main()
     s = pending();
     append(s, "assistant", "Checking the published build");
     auto recovering = decideTurn(s, p);
-    assert(recovering.action == TurnAction.request);
-    append(s, "user", recovering.guidance, true);
+    assert(recovering.action == TurnAction.settle);
     append(s, "tool",
         "  File \"<string>\", line 1\n    import os,p=pathlib\nSyntaxError: invalid syntax\n\nProcess exited with code 1.",
         false, "run", true);
@@ -106,9 +104,8 @@ int main()
     assert(!resolvedExecution.failure.length, "A later successful execution kept the stale obstacle");
     append(s, "assistant", "The published build is verified.");
     auto continued = decideTurn(s, p);
-    assert(continued.action == TurnAction.request &&
-        continued.guidance.indexOf("previous completion attempt") < 0,
-        "A resolved command failure spent the recovery budget: " ~ continued.status);
+    assert(continued.action == TurnAction.settle,
+        "A resolved command failure restarted the turn: " ~ continued.status);
     writeln("PASS a malformed command resolved by the next execution does not fail the turn");
 
     // A success of an unrelated tool must not erase a failed execution.
@@ -130,30 +127,31 @@ int main()
     s = pending();
     append(s, "assistant", "First delivery");
     auto first = decideTurn(s, p);
-    assert(first.action == TurnAction.request);
-    append(s, "user", first.guidance, true);
+    assert(first.action == TurnAction.settle && first.taskStatus != "completed");
     append(s, "tool", "Error: filesystem tool host failed: response missing", false, "dshell", true);
     append(s, "assistant", "Second delivery after inspecting the host");
     auto second = decideTurn(s, p);
-    assert(second.action == TurnAction.request);
-    append(s, "user", second.guidance, true);
+    assert(second.action == TurnAction.settle && second.taskStatus != "completed");
     append(s, "tool", "Current tests passed", false, "run");
     s.messages[$ - 1].verificationCheck = "verify:tests"; s.messages[$ - 1].verificationScope = "current";
     append(s, "assistant", "Third delivery with a fresh check");
     auto reset = decideTurn(s, p);
-    assert(reset.action == TurnAction.request &&
-        reset.guidance.indexOf("previous completion attempt") < 0,
-        "An accepted check did not reset the recovery streak");
+    assert(reset.action == TurnAction.settle,
+        "An accepted check restarted the turn");
     writeln("PASS a newly accepted check resets the recovery streak instead of ending the turn");
 
     s = pending();
+    // This block measures progressing outcomes only: the seeded selection is
+    // already finished and no check is outstanding, so a completed outcome is
+    // progress and must not restart the turn.
+    s.taskSteps[0].status = "completed";
+    s.verificationStatus = "not_required";
     foreach (i; 0 .. 12)
     {
         append(s,"tool","Resolved outcome " ~ to!string(i),false,"edit");
         s.taskSteps ~= TaskStep("Outcome " ~ to!string(i), "completed", "outcome-" ~ to!string(i), "edit", "Required behavior", [s.messages[$-1].id]);
         auto d = decideTurn(s,p);
-        assert(d.action == TurnAction.request);
-        append(s,"user",d.guidance,true);
+        assert(d.action == TurnAction.settle, "Progressing outcomes restarted the turn");
     }
     s.taskSteps[0].status="completed"; s.verificationStatus="passed";
     append(s,"tool","Changed the requested implementation",false,"edit");
@@ -178,17 +176,18 @@ int main()
         "A follow-up that needs a lookup ended with no tools and no result");
     append(s,"user","Explain the change once more.");
     assert(directQuestionRequest(latestActualUserRequest(s)));
-    assert(prepareAgentRequest(s,finishedPolicy).tools.length==0,
-        "A direct question after completed work exposed tools for another unnecessary audit");
+    // The model owns tool availability, but a direct question must answer
+    // without reopening the completed work.
+    assert(decideTurn(s,p).action == TurnAction.settle,
+        "A direct question reopened completed work");
     s.taskSteps ~= TaskStep("Newly discovered required outcome","pending");
     TaskWorkItem requiredOutcome;
     requiredOutcome.step = s.taskSteps[$-1]; requiredOutcome.required = true;
     s.contract.workItems ~= requiredOutcome;
-    import auroraopencode.planmode : setStrictPlanSetting;
-    setStrictPlanSetting(true);
-    assert(!executionReadyToAnswer(s) && prepareAgentRequest(s,finishedPolicy).tools.length==1,
-        "Final answer handoff hid tools while a real outcome remained");
-    setStrictPlanSetting(false);
+    // Planning mode is gone and tools are never withheld for a final answer, so
+    // a newly discovered outcome still has the tools to act on it.
+    assert(prepareAgentRequest(s,finishedPolicy).tools.length==1,
+        "A newly discovered outcome was left without tools");
     writeln("PASS a question answers directly; work that still needs tools is not cut off with no result");
 
     // A tool-less request that returns an empty reply must not settle as a

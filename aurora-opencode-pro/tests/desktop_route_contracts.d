@@ -78,27 +78,52 @@ int main()
     }
     auto gui = task("Click Save in the editor window.");
     auto r = desktopRoute(gui);
-    check(r.observe && r.input && !r.nativeInput, "explicit gestures allow background input");
+    check(r.observe && r.input, "explicit gestures allow desktop input");
     check(offered(gui, "computer"), "a requested interaction is offered");
-    check(desktopCallError(r, parseJSON(`{"action":"click","window":"Editor","x":10,"y":20}`)) == "", "named background click allowed");
+    check(desktopCallError(r, parseJSON(`{"action":"click","window":"Editor","x":10,"y":20}`)) == "", "named native click allowed");
     check(desktopCallError(r, parseJSON(`{"action":"click","x":10,"y":20}`)).startsWith(desktopPolicyRefusalPrefix), "ambient target denied");
-    check(desktopCallError(r, parseJSON(`{"action":"type","window":"Editor","input_mode":"native"}`)).length > 0, "native override denied");
-    check(desktopCallError(r, parseJSON(`{"action":"screen","full_screen":true}`)).length > 0, "no whole-desktop fallback");
-    check(desktopCallError(r, parseJSON(`{"action":"screen","list_windows":true}`)).length > 0, "no unrelated title inventory");
+    check(desktopCallError(r, parseJSON(`{"action":"type","window":"Editor","input_mode":"native"}`)) == "", "native is the default mode");
+    check(desktopCallError(r, parseJSON(`{"action":"type","window":"Editor","input_mode":"virtual"}`)).length > 0, "virtual input requires ghost mouse mode");
+    check(desktopCallError(r, parseJSON(`{"action":"screen","full_screen":true}`)) == "",
+        "granted observation may capture the whole desktop");
+    check(desktopCallError(r, parseJSON(`{"action":"screen","list_windows":true}`)) == "",
+        "window discovery needs no guessed filter");
+    DesktopRoute none;
+    check(desktopCallError(none, parseJSON(`{"action":"screen","list_windows":true}`))
+        .startsWith(desktopPolicyRefusalPrefix), "discovery still needs granted observation");
+    check(desktopCallError(none, parseJSON(`{"action":"screen","full_screen":true}`))
+        .startsWith(desktopPolicyRefusalPrefix), "whole-desktop pixels still need granted observation");
     check(desktopCallError(r, parseJSON(`{"action":"screen","list_windows":true,"app":"editor"}`)) == "", "filtered target discovery allowed");
-    check(desktopCallError(r, parseJSON(`{"window":"Editor","steps":[{"action":"type","input_mode":"native"}]}`)).length > 0, "nested mode escalation denied");
-    check(desktopCallError(r, parseJSON(`{"window":"Editor","steps":[{"action":"wait"},{"action":"type","input_mode":"native"}]}`)).length > 0, "later batch steps cannot evade validation after an allowed step");
+    check(desktopCallError(r, parseJSON(`{"action":"screen","list_windows":true,"window":"boqsc"}`)) == "", "title-filtered target discovery allowed");
+    check(desktopCallError(r, parseJSON(`{"window":"Editor","steps":[{"action":"type","input_mode":"native"}]}`)) == "", "nested native mode follows the setting");
+    check(desktopCallError(r, parseJSON(`{"window":"Editor","steps":[{"action":"type","input_mode":"virtual"}]}`)).length > 0, "nested virtual mode needs ghost mouse mode");
+    check(desktopCallError(r, parseJSON(`{"window":"Editor","steps":[{"action":"wait"},{"action":"type","input_mode":"virtual"}]}`)).length > 0, "later batch steps cannot evade validation after an allowed step");
     check(desktopCallError(r, parseJSON(`{"window":"Editor","steps":[{"action":"type","text":"Hello"}]}`)) == "", "batch inherits named target");
-    check(!desktopNativeInputAllowed(r, false), "OS boundary independently rejects unauthorized native input");
+    check(desktopCallError(r, parseJSON(`{"action":"steps","steps":[{"action":"focus","title":"Editor"},{"action":"key","name":"ctrl+a"}]}`)) == "",
+        "a batch target named by an earlier step is inherited");
+    check(desktopCallError(r, parseJSON(`{"action":"steps","steps":[{"action":"key","name":"ctrl+a"}]}`)).startsWith(desktopPolicyRefusalPrefix),
+        "a batch still needs a target before its first input");
+    check(desktopNativeInputAllowed(r, false), "native input is allowed for an authorized route");
+    check(!desktopNativeInputAllowed(r, true), "the OS boundary rejects native input in background mode");
     check(desktopPolicyRefused("computer", "Loop stopped: step 2: Desktop route: native override denied"), "nested policy refusal is not a transient execution failure");
     check(!desktopPolicyRefused("run", "AssertionError: expected Desktop route: error"), "policy text in a failed test never hides failed verification");
     auto native = task("Click Save in the editor window using native input.");
     const nr = desktopRoute(native);
-    check(nr.nativeInput && desktopNativeInputAllowed(nr, false) && !desktopNativeInputAllowed(nr, true), "native authorization never changes background mode");
-    add(native, "tool", "Error: no automation API", "run", true);
-    check(desktopRoute(native).nativeInput, "a capability gap does not revoke an explicit native requirement");
+    check(nr.input && desktopNativeInputAllowed(nr, false) && !desktopNativeInputAllowed(nr, true), "native mode is primary and background mode is separate");
+    check(desktopCallError(nr, parseJSON(`{"action":"click","input_mode":"native","window":"Editor","x":10,"y":20}`)) == "",
+        "an explicit native click is allowed");
+    check(desktopCallError(nr, parseJSON(`{"action":"click","input_mode":"virtual","window":"Editor","x":10,"y":20}`)).length > 0,
+        "an explicit virtual click needs ghost mouse mode");
+    check(desktopCallError(nr, parseJSON(`{"action":"mouse_move","input_mode":"native","window":"Editor","x":10,"y":20}`), "", true).length > 0,
+        "ghost mouse mode refuses native input");
+    check(desktopCallError(nr, parseJSON(`{"action":"mouse_move","input_mode":"virtual","window":"Editor","x":10,"y":20}`), "", true) == "",
+        "ghost mouse mode allows virtual input");
+
     auto whole = task("Take a screenshot of the whole desktop.");
-    check(desktopRoute(whole).fullDesktop, "explicit whole-desktop observation supported");
+    const wholeRoute = desktopRoute(whole);
+    check(wholeRoute.fullDesktop, "explicit whole-desktop observation supported");
+    check(desktopCallError(wholeRoute, parseJSON(`{"action":"screen","list_windows":true}`)) == "",
+        "a whole-desktop request permits an unfiltered inventory");
 
     foreach (failure; ["HTTP 503", "Timed out", "AssertionError: wrong color", "SyntaxError", "compiler failed", "unknown argument",
             "AssertionError: expected no automation API", "SyntaxError near requires native input", "HTTP 503: GUI-only workflow unavailable"])
@@ -115,8 +140,7 @@ int main()
     add(fallback, "tool", "Error: no automation API", "run", true);
     add(fallback, "tool", "Updated configuration", "data", false, `{"action":"set","path":"config.json"}`);
     check(!desktopRoute(fallback).input, "native data edits also invalidate fallback evidence");
-    add(fallback, "tool", "Error: requires native input", "run", true);
-    check(desktopRoute(fallback).nativeInput, "actual native capability requirement permits explicit native mode");
+
     add(fallback, "user", "What API does the application use?");
     check(!desktopRoute(fallback).observe && !desktopRoute(fallback).input, "side question cannot inherit fallback access");
     add(fallback, "user", "Fix the application window rendering.");
@@ -137,12 +161,58 @@ int main()
     auto captureOnly = task("Take a screenshot of the editor window. No desktop control.");
     check(desktopRoute(captureOnly).observe && !desktopRoute(captureOnly).input, "input restriction preserves requested capture");
 
+    // A follow-up continues the authorization its own task instruction gave,
+    // so the tool a task is reworking stays available to verify it.
+    auto desktopTask = task("Use the computer tool to look at the Edge window showing boqsc.eu.");
+    check(desktopRoute(desktopTask).observe && desktopRoute(desktopTask).input, "the task instruction authorizes desktop work");
+    add(desktopTask, "user", "Rework so a minimized window can be captured.");
+    const followUp = desktopRoute(desktopTask);
+    check(followUp.observe && followUp.input, "a follow-up keeps the task's desktop authorization");
+    check(followUp.reason.canFind("continues that task"), "the inherited route names its source");
+    check(offered(desktopTask, "computer") && offered(desktopTask, "screen"), "the follow-up exposes the tool its task is about");
+    // A cause-seeking question stays a direct question: it never resumes
+    // desktop input, and the inherited route is discarded below.
+    add(desktopTask, "user", "Why did the minimized capture fail?");
+    check(!desktopRoute(desktopTask).observe && !desktopRoute(desktopTask).input, "a diagnostic question still gets no desktop access");
+    auto wholePath = task("Use the computer tool to click More in the BOQSC tab.");
+    add(wholePath, "user", "Why no flow through the entire path to test?");
+    const wholePathRoute = desktopRoute(wholePath);
+    check(wholePathRoute.observe && wholePathRoute.input,
+        "a diagnostic follow-up that asks to test the whole path keeps desktop input");
+    check(offered(wholePath, "computer"), "the end-to-end test exposes the computer tool");
+    add(desktopTask, "user", "What is the capital of France?");
+    check(!desktopRoute(desktopTask).observe && !desktopRoute(desktopTask).input, "a direct side question still loses desktop access");
+    add(desktopTask, "user", "Rework the capture again.");
+    check(desktopRoute(desktopTask).observe && desktopRoute(desktopTask).input, "work resumes the task's authorization");
+    auto withdrawal = task("Use the computer tool to look at the editor window.");
+    add(withdrawal, "user", "Rework the capture.");
+    add(withdrawal, "user", "Programmatic only; no screenshots.");
+    check(!desktopRoute(withdrawal).observe && !desktopRoute(withdrawal).input, "a restriction overrides the task instruction");
+
+    // A task opened to diagnose the desktop work the previous instruction asked
+    // for keeps observation (never input), so the reported failure can be seen
+    // while the tool is repaired.
+    auto diagnosing = task("Use the computer tool to look at the Edge window.");
+    add(diagnosing, "user", "Why did the minimized capture fail?");
+    diagnosing.contract.startMessageId = diagnosing.messages[$ - 1].id;
+    add(diagnosing, "user", "Rework so a minimized window can be captured.");
+    const repaired = desktopRoute(diagnosing);
+    check(repaired.observe && !repaired.input, "a desktop diagnosis keeps observation, not input");
+    check(repaired.reason.canFind("diagnoses desktop work"), "the diagnosis route names its source");
+    check(offered(diagnosing, "screen") && !offered(diagnosing, "computer"), "the repair can see the window but cannot act on it");
+    auto unrelated = task("Take a screenshot of the editor window.");
+    add(unrelated, "user", "Now write a summary of the changes.");
+    unrelated.contract.startMessageId = unrelated.messages[$ - 1].id;
+    check(!desktopRoute(unrelated).observe && !desktopRoute(unrelated).input, "an unrelated task does not inherit a previous grant");
+
     check(screenCaptureTools().length == 0 && experimentalComputerUseTools().length == 0, "old off settings stay off");
     setScreenCaptureSetting(true);
     check(screenCaptureTools().length == 1 && experimentalComputerUseTools().length == 0, "capture opt-in never grants input");
+    check(screenCaptureTools()[0].description.canFind("filter list_windows"),
+        "capture guidance explains how to scope window discovery");
     check(nativeOperationReadOnly("screen", "{}") && diagnosticToolAllowed("screen"), "capture stays read-only for diagnostics and snapshots");
     const capturePrompt = renderSystemPrompt(SystemPromptContext.init);
-    check(capturePrompt.canFind("Desktop input is disabled") && capturePrompt.canFind("read-only screen"), "capture availability is described independently");
+    check(capturePrompt.canFind("Mouse and keyboard input is disabled") && capturePrompt.canFind("read-only screen"), "capture availability is described independently");
     foreach (args; [`{"action":"click"}`, `{"steps":[{"action":"type"}]}`, `{"input_mode":"native"}`, `{"focus":true}`])
         check(screenCaptureExecute(args, "").output.startsWith(desktopPolicyRefusalPrefix), "capture rejects control arguments before any OS call: " ~ args);
     // Allowed arguments with no owner authorization must also stop before OS.

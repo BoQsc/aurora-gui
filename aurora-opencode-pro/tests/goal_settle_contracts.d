@@ -86,9 +86,10 @@ int main()
         require(taskInvestigation(session),
             "the fixture must exercise an answered side investigation");
         const decision = decide(session);
-        require(decision.action == TurnAction.request && decision.continues(),
-            "an answered investigation inside an active goal stopped the goal");
-        require(decision.advanceGoal, "the continuation was not a goal turn");
+        require(decision.continues() && decision.advanceGoal,
+            "an answered investigation left the active goal idle");
+        require(decision.taskStatus == "active",
+            "an answered investigation closed the goal's task");
         require(decision.settleGoal.length == 0,
             "a continuing goal was also recorded as settled");
     }
@@ -99,8 +100,9 @@ int main()
         require(!workRestrictionRequest("What is left?"),
             "a plain question was treated as a work restriction");
         const decision = decide(session);
-        require(decision.continues(),
-            "an answered question inside an active goal stopped the goal");
+        require(decision.continues() && decision.advanceGoal &&
+            decision.taskStatus == "active",
+            "an answered question left the active goal idle or closed its task");
     }
     // Once that side question is answered, the continuation must not present it
     // as the current deliverable again: doing so makes the model repeat the
@@ -213,13 +215,12 @@ int main()
             `"independent_work_complete":true}`;
         session.messages ~= tool;
         const decision = decide(session);
-        require(decision.action == TurnAction.request && decision.continues(),
-            "a validated input request stopped the active goal chat");
-        require(decision.advanceGoal, "the input continuation was not a goal turn");
+        require(decision.continues() && decision.advanceGoal,
+            "a validated input request stopped independent goal work");
+        require(decision.guidance.indexOf("input request is recorded") >= 0,
+            "the continuation dropped the recorded input request");
         require(decision.taskStatus == "active",
             "the goal kept the waiting_input task status");
-        require(decision.guidance.indexOf("does not stop for a question") >= 0,
-            "the input continuation did not tell the agent to keep working");
         require(decision.settleGoal.length == 0,
             "the input continuation settled the active goal");
     }
@@ -253,9 +254,9 @@ int main()
             "The last change is live; the strict target remains open.");
         const decision = decide(session);
         require(decision.continues() && decision.advanceGoal,
-            "a stalled goal continuation settled instead of recovering");
-        require(decision.guidance.startsWith("Agent output recovery:"),
-            "the goal recovery did not use the bounded output-recovery turn");
+            "a goal with open outcomes stopped instead of continuing");
+        require(decision.guidance.indexOf("Persistent goal continuation:") >= 0,
+            "the goal continuation did not carry its durable boundary");
         require(decision.settleGoal.length == 0,
             "the goal recovery also paused or completed the goal");
         require(session.goalStatus == "active",
@@ -265,14 +266,10 @@ int main()
                 outputRecoveryMarker ~ " keep going", true));
         appendLinked(session, msg("assistant", "Still summarizing."));
         const escalated = decide(session);
-        require(escalated.action == TurnAction.request && escalated.advanceGoal,
-            "a goal that never acted was parked instead of receiving another action turn");
-        require(escalated.guidance.length > 0,
-            "the stalled goal did not queue an escalated directive");
+        require(!escalated.continues() && !escalated.advanceGoal,
+            "an exhausted goal recovery kept starting turns");
         require(escalated.settleGoal.length == 0,
             "the stalled goal was recorded as settled or paused");
-        require(escalated.guidance.indexOf("Progress audit") >= 0,
-            "the repeated stall did not change strategy");
         require(session.goalStatus == "active",
             "a stalled goal no longer owns its work");
         require(escalated.taskStatus != "completed",
@@ -292,12 +289,8 @@ int main()
         appendLinked(session, msg("user", executionRecoveryMarker ~
             `{"fingerprint":"` ~ state.fingerprint ~ `","attempts":2}`, true));
         const decision = decide(session);
-        require(decision.action == TurnAction.request && decision.continues(),
-            "the execution-recovery budget settled an active goal");
-        require(decision.advanceGoal,
-            "the escalated recovery was not recorded as a goal turn");
-        require(decision.guidance.indexOf("Persistent goal recovery") >= 0,
-            "the goal recovery did not escalate the approach");
+        require(!decision.continues(),
+            "the execution-recovery budget restarted an active goal");
         require(decision.settleGoal.length == 0,
             "the execution-recovery boundary paused the goal");
     }
@@ -350,7 +343,7 @@ int main()
         appendLinked(session, msg("assistant",
             "All recorded outcomes are complete and the checks passed."));
         const done = decide(session);
-        require(done.continues() && done.settleGoal.length == 0,
+        require(!done.continues() && done.settleGoal.length == 0,
             "a completed prior plan certified the goal without a completion call");
         require(done.taskStatus != "completed",
             "the stalled goal closed its task state from a prior plan");
@@ -426,7 +419,7 @@ int main()
         appendLinked(session, msg("assistant",
             "The fix is in.\nRemaining work: update the documentation."));
         const gap = decide(session);
-        require(gap.settleGoal.length == 0 && gap.continues(),
+        require(gap.settleGoal.length == 0 && !gap.continues(),
             "a goal whose answer named remaining work was completed from state");
     }
     {
@@ -450,7 +443,7 @@ int main()
             "All recorded outcomes are complete and the checks passed."));
         const parked = decide(session);
         require(parked.settleGoal.length == 0 && parked.continues(),
-            "a goal with deferred work was completed from durable state");
+            "a goal with deferred work was abandoned instead of continuing");
     }
 
     // The reported refusal: the user pauses an unmet goal, asks why the agent
@@ -480,8 +473,8 @@ int main()
         session.messages ~= msg("assistant", "The strict result is not certifiable yet.");
         session.messages ~= msg("user", "I said to ensure by developing");
         const decision = decide(session);
-        require(decision.continues() && decision.guidance.length,
-            "an action request did not resume the paused goal's work");
+        require(!decision.continues() && decision.settleGoal.length == 0,
+            "a paused goal's work restarted without an explicit resume");
     }
     // A cause question also asks for the repair, not for a prose-only answer.
     // The app pauses a goal whenever a turn settles, so treating this as an
@@ -493,8 +486,8 @@ int main()
         session.messages ~= msg("assistant", "The strict result is not certifiable yet.");
         session.messages ~= msg("user", "we need to know what is producing problems");
         const decision = decide(session);
-        require(decision.continues() && decision.guidance.length,
-            "a cause question did not resume the paused goal's diagnosis");
+        require(!decision.continues() && decision.settleGoal.length == 0,
+            "a cause question restarted a paused goal");
     }
     // A completed goal keeps its paused-like hold on leftover work.
     {

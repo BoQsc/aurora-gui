@@ -3,6 +3,7 @@ module auroraopencode.goalmode;
 import auroraopencode.core : ChatSession, GoalHistoryEntry, activeMessagePath;
 import auroraopencode.requestintent : answerOnlyRequest, requestIntent,
     RequestIntent, controlInstructionText;
+import std.algorithm : canFind;
 import std.array : appender, join, split;
 import std.conv : to;
 import std.json : JSONType, JSONValue, parseJSON;
@@ -32,12 +33,15 @@ public bool automaticGoalRequest(string text)
     return text.strip().length > 0;
 }
 
-/// A goal is proved by its reply only when it asks a question or records a
-/// note. A goal phrased as an outcome ("Let's ensure 60 fps", "Perfectly
-/// placed elements") is conversation-shaped prose, not an answer: treating it
-/// as answer-only let goal_complete accept a bare summary with no evidence and
-/// close the goal before any work, while the turn policy still treated the
-/// same goal as action work.
+/// A goal is proved by its reply only when it asks for an answer or records a
+/// note. A goal is a completion condition, so a why-question goal ("Why did it
+/// stop?") completes with the explanation; an ordinary why-question request
+/// inside a task still authorizes diagnosis and repair. A goal phrased as an
+/// outcome ("Let's ensure 60 fps", "Perfectly placed elements") is
+/// conversation-shaped prose, not an answer: treating it as answer-only let
+/// goal_complete accept a bare summary with no evidence and close the goal
+/// before any work, while the turn policy still treated the same goal as action
+/// work.
 public bool goalIsAnswerOnly(string goal)
 {
     const intent = requestIntent(goal);
@@ -285,9 +289,10 @@ public bool goalActive(const ref ChatSession session)
 /// the user explicitly enabled strict planning.
 public bool goalOutstandingWork(const ref ChatSession session)
 {
-
+    import auroraopencode.executioncontrol : executionState;
     return session.verificationStatus == "required" ||
-        session.verificationStatus == "failed" || session.contract.dependency.length > 0;
+        session.verificationStatus == "failed" || session.contract.dependency.length > 0 ||
+        executionState(session).pendingChecks.length > 0;
 }
 
 /// The goal block is dynamic request context, deliberately outside the cached
@@ -305,16 +310,45 @@ public string goalContinuationInstruction(const ref ChatSession session)
     return goalContinuationHeader(session) ~ "The user outcome remains open. Continue from the recorded scope, evidence and dependencies; assess delivery when it is achieved.";
 }
 
+/// A resumed or started goal must take the next concrete action, not replay
+/// the last answer. Repeating the summary was the reported "pressed Start and
+/// it just repeated itself" behaviour.
+public string goalResumeInstruction(const ref ChatSession session)
+{
+    string next;
+    foreach (step; session.taskSteps)
+        if (step.status != "completed") { next = step.text; break; }
+    if (!next.length)
+        foreach (plan; session.nestedPlans)
+            foreach (step; plan.steps)
+                if (step.status != "completed") { next = step.text; break; }
+    auto text = goalContinuationHeader(session);
+    text ~= next.length
+        ? "Take the next concrete action on this open outcome: " ~ next ~ ". "
+        : "Assess what actually remains and take the next concrete action. ";
+    text ~= "Do not restate, summarize or repeat any earlier answer; work from new evidence or make the smallest verifiable step. " ~
+        "If the goal is genuinely finished, call goal_complete with the current evidence instead of answering again.";
+    return text;
+}
+
+/// How many prose-only turns the goal may spend without a useful tool action.
+/// Codex suppresses the next automatic continuation when a continuation turn
+/// makes no tool call; Claude Code stops the loop after several no-progress
+/// turns and returns control with the goal still set. The same bound applies
+/// here: the goal is never paused or completed by the app, and it stays active.
+public enum maxGoalContinuationRecoveryTurns = 6;
+
 /// Text appended after a goal continuation that replied with prose only. The
 /// app never pauses the goal on the agent's behalf; it spends the next turn on a
-/// concrete action or an explicit completion instead. There is no stop after a
-/// fixed number of attempts: the work is never parked while the goal is active.
+/// concrete action or an explicit completion instead. After the bounded
+/// recovery budget, automatic continuation stops and the user decides.
 public enum goalAuditRecoveryInstruction = " The prior goal reply supplied no new outcome evidence. Reassess the open outcome and recorded dependency.";
 
 /// Directive for a goal that keeps replying without a useful action. The app
 /// never pauses or completes the user's goal on the model's behalf, so the
-/// strategy changes and the goal keeps running. `round` is the number of
-/// recovery turns already spent on this stall.
+/// strategy changes while the bounded recovery budget lasts. `round` is the
+/// number of recovery turns already spent on this stall; the caller settles the
+/// turn but leaves the goal active once the budget is exhausted.
 public string goalStallInstruction(const ref ChatSession session, int round)
 {
     if (round < 2) return goalAuditRecoveryInstruction;
@@ -332,19 +366,6 @@ public string goalStallInstruction(const ref ChatSession session, int round)
         "the exact remaining item when it is not. If a tool is failing, read its error and " ~
         "use a different one. Nothing may be deferred or left for a later turn, and the " ~
         "goal stays active until it validates complete or the user pauses it.";
-}
-
-/// Added to ordinary execution recovery while an active goal still owns
-/// unresolved outcomes. The shared attempt budget bounds provider retries, not
-/// the user's goal: the decision keeps requesting work instead of settling.
-public string goalExecutionEscalation(const ref ChatSession session, int attempts)
-{
-    if (attempts < 2) return "";
-    return " Persistent goal recovery: the same unresolved outcome has now failed " ~
-        "repeated completion attempts. Do not end this turn with a summary and do not " ~
-        "defer any part of the work. Change the approach, take the smallest concrete " ~
-        "action that advances the open outcome, and verify it on the actual execution " ~
-        "path. The goal stays active until every outcome is finished and validated.";
 }
 
 /// Added when the agent asked for input inside an active goal. The request
@@ -374,9 +395,17 @@ private enum unfinishedWorkLabels = [
 private bool statesNoOutstandingWork(string body)
 {
     auto text = body.strip.toLower;
-    while (text.length && ",.;:!-".indexOf(text[$ - 1]) >= 0)
-        text = text[0 .. $ - 1].strip;
     if (!text.length) return true;
+    // Only the first clause answers "what remains?". A later note must not turn
+    // "Remaining: none." into remaining work.
+    size_t firstEnd = size_t.max;
+    foreach (i, ch; text)
+        if (",.;:!-\n".indexOf(ch) >= 0) { firstEnd = i; break; }
+    auto first = (firstEnd == size_t.max ? text : text[0 .. firstEnd]).strip;
+    while (first.length && ",.;:!-".indexOf(first[$ - 1]) >= 0)
+        first = first[0 .. $ - 1].strip;
+    if (!first.length) return true;
+    bool none;
     foreach (negative; ["none", "nothing", "n/a", "na", "not applicable",
             "no further work", "no remaining work", "no known issues",
             "no known limitations", "no outstanding work", "no limitations",
@@ -386,10 +415,44 @@ private bool statesNoOutstandingWork(string body)
             "all done", "all complete", "all addressed",
             "complete", "completed", "done", "resolved", "none recorded",
             "none remaining"])
-        if (text == negative) return true;
-    foreach (negative; ["none ", "none;", "none,", "nothing ",
-            "no further ", "no remaining ", "no known ", "not applicable"])
-        if (text.startsWith(negative)) return true;
+        if (first == negative) { none = true; break; }
+    if (!none)
+        foreach (positive; ["all tests pass", "tests pass", "checks pass",
+                "all checks pass", "verified", "all verified"])
+            if (first == positive || first.startsWith(positive ~ " "))
+            { none = true; break; }
+    if (!none)
+        foreach (negative; ["none ", "none;", "none,", "nothing ",
+                "no further ", "no remaining ", "no known ", "not applicable"])
+            if (first.startsWith(negative)) { none = true; break; }
+    if (!none) return false;
+    // "None." is not a waiver of a later explicit unresolved item in the same
+    // body ("none; the GUI is still unverified").
+    foreach (marker; [" still ", " not yet", " unverified", " untested",
+            " missing", " pending", " deferred", " incomplete", " blocked",
+            " needs ", " requires ", " todo", " to-do", " open item"])
+        if (text.indexOf(marker) >= 0) return false;
+    return true;
+}
+
+private bool limitationLabel(string label)
+{
+    return ["limitations", "limitation", "known limitations", "known issues",
+        "remaining limitations", "remaining issues", "known gaps"].canFind(label);
+}
+
+/// A limitation is a constraint unless its own body says something is still
+/// missing, unverified or pending. Treating every "Limitations:" section as
+/// unfinished work blocked legitimate completions (for example "Windows-only")
+/// and made the goal unreachable.
+private bool limitationStillOpen(string body)
+{
+    const text = body.strip.toLower;
+    if (!text.length || statesNoOutstandingWork(text)) return false;
+    foreach (marker; ["still ", "not yet", "unverified", "untested", "missing",
+            "pending", "deferred", "incomplete", "blocked", "needs ", "requires ",
+            "todo", "to-do", "not done", "open item", "open issue"])
+        if (text.indexOf(marker) >= 0) return true;
     return false;
 }
 
@@ -429,7 +492,9 @@ private string declaredUnfinishedWork(string text)
             }
         if (matched.length)
         {
-            if (label.length && !statesNoOutstandingWork(body))
+            const open = limitationLabel(label)
+                ? limitationStillOpen(body) : !statesNoOutstandingWork(body);
+            if (label.length && open)
             {
                 declared = label ~ ": " ~ body.strip;
                 found = true;
@@ -442,7 +507,9 @@ private string declaredUnfinishedWork(string text)
         if (label.length && line.length)
             body ~= (body.length ? " " : "") ~ line;
     }
-    if (!found && label.length && !statesNoOutstandingWork(body))
+    const open = limitationLabel(label)
+        ? limitationStillOpen(body) : !statesNoOutstandingWork(body);
+    if (!found && label.length && open)
         declared = label ~ ": " ~ body.strip;
     if (!declared.length) return "";
     import auroraopencode.taskcontext : taskExcerpt;
@@ -530,7 +597,23 @@ private bool declaresUnmetGoal(string summary)
         `\b(?:fails?|failed) (?:the )?acceptance\b|\bacceptance (?:still )?(?:fails?|failed)\b|` ~
         `\b(?:recorded as|closed as|remains|remained|result is|result remains) (?:a |the )?(?:total |critical )?failure\b|` ~
         `\bnot an? (?:[\w.-]+ ){0,3}success\b`;
-    return matchFirst(text, regex(pattern)).length > 0;
+    foreach (found; matchAll(text, regex(pattern)))
+    {
+        const start = found.pre.length;
+        const before = start > 40 ? text[start - 40 .. start] : text[0 .. start];
+        // A past failure that was repaired, or a clause that continues with
+        // the successful current result, is not a claim that the goal is still
+        // unmet. Without this, "the goal was not achieved before this fix; it
+        // now passes" could never close the goal.
+        if (matchFirst(before, regex(`\b(?:before|previously|earlier|initially|originally|first attempt)\b`)).length)
+            continue;
+        const end = start + found.hit.length;
+        const after = end + 120 < text.length ? text[end .. end + 120] : text[end .. $];
+        if (matchFirst(after, regex(`\b(?:but|now|after|since|fixed|passes|passed|resolved|corrected|achieved|met)\b`)).length)
+            continue;
+        return true;
+    }
+    return false;
 }
 
 /// The final prose answer at the end of the current no-action interval. Once a
@@ -569,7 +652,8 @@ private bool goalWorkProven(const ref ChatSession session, const string[] ids)
         if (proof is null) continue;
         const kind = *proof;
         if (kind == "edit" || kind == "action" ||
-            kind.startsWith("verify|") || kind.startsWith("verify-current|"))
+            kind.startsWith("verify|") || kind.startsWith("verify-current|") ||
+            kind.startsWith("verify-settled|"))
             return true;
     }
     return false;

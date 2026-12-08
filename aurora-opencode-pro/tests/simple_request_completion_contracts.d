@@ -145,8 +145,13 @@ int main()
         ChatSession action; add(action, "user", mixed);
         add(action, "tool", "Inspected source", "read");
         add(action, "assistant", "Only the requested response is ready.");
-        assert(artifactChangeRequested(mixed) && !goalIsAnswerTurn(mixed) &&
-            decideTurn(action, policy()).action == TurnAction.request, mixed);
+        assert(artifactChangeRequested(mixed) && !goalIsAnswerTurn(mixed), mixed);
+        // An ordinary prose-only turn settles with its unfinished work kept for
+        // Continue. An active goal is the case that continues automatically;
+        // either way the action half of the mixed request must survive.
+        action.goal = mixed; action.goalStatus = "active";
+        assert(decideTurn(action, policy()).action == TurnAction.request,
+            "a mixed reply/action goal settled instead of continuing: " ~ mixed);
         if (lookup)
         {
             // A lookup after a completed edit must keep its tools. A response
@@ -167,7 +172,11 @@ int main()
         ChatSession s; add(s, "user", text);
         add(s, "tool", "Only source was inspected", "read");
         add(s, "assistant", "The work is complete.");
-        if (decideTurn(s, policy()).action != TurnAction.request || goalIsAnswerTurn(text))
+        const decision = decideTurn(s, policy());
+        // The current policy delivers the reply and keeps the action open for
+        // Continue; it must not treat the action as answered prose.
+        if (decision.action != TurnAction.settle || goalIsAnswerTurn(text) ||
+            (!executionState(s).actionMissing && !requiredEvidence(s).length))
         {
             ++failed;
             writeln("FAIL action: ", text, " | intent=", requestIntent(text));
@@ -181,8 +190,10 @@ int main()
     foreach (status; ["not_required", "required", "failed"])
     {
         changed.verificationStatus = status;
+        const decision = decideTurn(changed, policy());
         assert(requiredEvidence(changed) == ["tests"] &&
-            decideTurn(changed, policy()).action == TurnAction.request,
+            decision.action == TurnAction.settle &&
+            (status == "not_required" || decision.taskStatus == "verifying"),
             "A reply classification waived verification of an actual edit");
         assert(changed.verificationStatus == status);
     }

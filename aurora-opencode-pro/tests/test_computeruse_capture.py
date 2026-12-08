@@ -16,6 +16,18 @@ from PIL import Image
 package = Path(__file__).resolve().parents[1]
 repo = package.parent
 
+# The driver captures physical pixels, and the fixture declares per-monitor
+# awareness, so window rectangles read here must be physical too: a
+# DPI-unaware GetWindowRect reports virtualized 125%/150% sizes that never
+# equal the frame, and button offsets would be scaled into the wrong place.
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+except Exception:
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
 
 class RECT(ctypes.Structure):
     _fields_ = [('left', ctypes.c_long), ('top', ctypes.c_long),
@@ -29,6 +41,9 @@ user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(RECT)]
 user32.GetForegroundWindow.restype = ctypes.c_void_p
 user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
 user32.GetSystemMetrics.restype = ctypes.c_int
+user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+user32.IsIconic.argtypes = [ctypes.c_void_p]
+user32.IsIconic.restype = ctypes.c_int
 
 
 def window_size(title):
@@ -136,6 +151,47 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
         assert a_title in rows[9]['output'], rows[9]
         assert frame(rows[9]) == (aw, ah), (frame(rows[9]), (aw, ah))
 
+        # A minimized window has no picture and the agent cannot click its
+        # taskbar button from a window-scoped route, so a named capture must
+        # restore it (without stealing the foreground) and then show it.
+        b_hwnd = user32.FindWindowW(None, b_title)
+        assert b_hwnd
+        user32.ShowWindow(b_hwnd, 6)  # SW_MINIMIZE
+        time.sleep(0.4)
+        assert user32.IsIconic(b_hwnd), 'fixture B did not minimize'
+        minimized_cases = [
+            {'action': 'screen', 'window': b_title},
+            {'action': 'focus', 'window': a_title, 'screenshot': False},
+            {'action': 'focus'},
+            {'action': 'screen', 'window': b_title},
+        ]
+        (directory / 'minimized_cases.json').write_text(
+            json.dumps(minimized_cases), encoding='utf-8')
+        run = subprocess.run([str(driver), str(directory / 'minimized_cases.json'),
+            str(directory)], capture_output=True, text=True, encoding='utf-8',
+            timeout=60)
+        assert run.returncode == 0, (run.returncode, run.stdout, run.stderr)
+        minimized_rows = [json.loads(line) for line in run.stdout.splitlines()]
+        assert len(minimized_rows) == len(minimized_cases), minimized_rows
+        assert not minimized_rows[0]['failed'], minimized_rows[0]
+        assert frame(minimized_rows[0]) == (bw, bh), (frame(minimized_rows[0]), (bw, bh))
+        assert 'restored from minimized' in minimized_rows[0]['output'], minimized_rows[0]
+        assert b_title in minimized_rows[0]['output'], minimized_rows[0]
+        assert minimized_rows[0]['foreground_unchanged'], \
+            'restoring a minimized window for capture stole focus'
+        assert not user32.IsIconic(b_hwnd), 'the capture did not restore fixture B'
+        # focus must accept the same `window` field every other action uses.
+        assert not minimized_rows[1]['failed'], minimized_rows[1]
+        assert a_title in minimized_rows[1]['output'], minimized_rows[1]
+        assert minimized_rows[1]['foreground_unchanged'], minimized_rows[1]
+        assert minimized_rows[2]['failed'], minimized_rows[2]
+        assert 'Name the target window/title' in minimized_rows[2]['output'], \
+            minimized_rows[2]
+        # A second capture of the now-restored window is a plain capture.
+        assert not minimized_rows[3]['failed'], minimized_rows[3]
+        assert frame(minimized_rows[3]) == (bw, bh), (frame(minimized_rows[3]), (bw, bh))
+        assert 'restored from minimized' not in minimized_rows[3]['output'], minimized_rows[3]
+
         state = json.loads((directory / 'state.json').read_text(encoding='utf-8'))
         deadline = time.monotonic() + 3
         while state['A']['clicks'] != 1 and time.monotonic() < deadline:
@@ -144,7 +200,9 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
         assert state['A']['clicks'] == 1, state
         print('PASS: default screen is the target window, full_screen is opt-in, '
               'named window capture works, the window list lets the agent choose, '
-              'app names filter the list, and a frame-relative click lands')
+              'app names filter the list, a frame-relative click lands, a '
+              'minimized window is restored for capture without stealing focus, '
+              'and focus accepts `window`')
     finally:
         (directory / 'stop').touch()
         try:

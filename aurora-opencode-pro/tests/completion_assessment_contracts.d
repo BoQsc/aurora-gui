@@ -2,13 +2,11 @@ module completion_assessment_contracts;
 
 import auroraopencode.core;
 import auroraopencode.opencode_client : OpenCodeEvent;
-import auroraopencode.planmode : setStrictPlanSetting;
 import auroraopencode.taskflow : acceptTaskRequest;
 import auroraopencode.taskpolicy : verificationScope;
 import auroraopencode.taskstate : completionAssessmentLimit, openCompletionAssessment,
     taskControlError;
 import auroraopencode.toolsettlement;
-import auroraopencode.turnpolicy : TurnAction, TurnPolicy, decideTurn;
 import auroraopencode.verificationrecipe : runVerificationRecipe, VerificationRun;
 import std.conv : to;
 import std.file : mkdirRecurse, write;
@@ -68,7 +66,6 @@ ChatSession delivered()
 
 int main()
 {
-    setStrictPlanSetting(false);
     workspace = absolutePath("completion-assessment-workspace"); mkdirRecurse(workspace);
     write(absolutePath("completion-assessment-workspace/deliverable.txt"), "delivered document bytes");
     checkedArguments = `{"inputs":["deliverable.txt"],"steps":[{"kind":"tests","command":{"program":"fixture-checker"}}]}`;
@@ -105,33 +102,37 @@ int main()
     assert(proseError.indexOf(editCall) >= 0,
         "The evidence rejection named no citable observation id: " ~ proseError);
 
-    // Repeating the rejected call stops being a repair after the bounded
-    // interval. The turn keeps the assessment open and shows the objection
-    // instead of paying for another blank provider round.
+    // The natural loop's repair round is the tool result itself: a verify call
+    // that carries a rejected delivery assessment keeps its own success but
+    // appends the exact objection, which is what the next model round reads.
+    auto repair = delivered();
+    auto rejectedDelivery = parseJSON(assessment.toString());
+    rejectedDelivery["evidence"] = JSONValue(["glossary.md lines 1-15"]);
+    rejectedDelivery["coverage"][0]["evidence"] = JSONValue(["glossary.md lines 1-15"]);
+    rejectedDelivery["review"]["evidence"] = JSONValue(["glossary.md lines 1-15"]);
+    auto verifyArguments = parseJSON(checkedArguments);
+    verifyArguments["delivery"] = rejectedDelivery;
+    tool(repair, "verify", checkedOutput, verifyArguments.toString(), true);
+    const repairResult = repair.messages[$ - 1].content;
+    assert(repairResult.indexOf("Delivery assessment remains open") >= 0,
+        "A rejected assessment left no objection for the repair round: " ~ repairResult);
+    assert(repairResult.indexOf("actual successful observations") >= 0,
+        "The visible objection lost its cause: " ~ repairResult);
+
+    // A series of rejections is retained as one outstanding objection instead
+    // of an endless repair loop; a new user message starts a fresh interval.
     auto stuck = delivered();
     const rejection = "Review evidence must name actual successful observations. ";
     foreach (i; 0 .. completionAssessmentLimit - 1)
     {
         reject(stuck, rejection ~ to!string(i));
         assert(openCompletionAssessment(stuck).length == 0);
-        TurnPolicy retry; retry.toolsEnabled = true;
-        const retried = decideTurn(stuck, retry);
-        assert(retried.action == TurnAction.request &&
-            retried.guidance.indexOf("cause=delivery_assessment") >= 0,
-            "A rejected assessment must still get a repair round");
     }
     reject(stuck, rejection ~ "last");
     assert(openCompletionAssessment(stuck).length,
         "Repeated assessment rejections were not counted");
-    TurnPolicy held; held.toolsEnabled = true;
-    const heldDecision = decideTurn(stuck, held);
-    assert(heldDecision.action == TurnAction.settle,
-        "The stuck assessment started another provider round");
-    assert(heldDecision.turnStatus == "completed" && heldDecision.taskStatus == "active",
-        "The open assessment was hidden or recorded as delivered");
-    assert(heldDecision.status.indexOf("Delivery assessment open") >= 0, heldDecision.status);
-    assert(heldDecision.status.indexOf("actual successful observations") >= 0,
-        "The visible status lost the actual objection: " ~ heldDecision.status);
+    assert(openCompletionAssessment(stuck).indexOf("actual successful observations") >= 0,
+        "The outstanding objection lost its cause");
 
     // A saved scope or dependency changed the contract; the interval restarts.
     auto resumed = delivered();

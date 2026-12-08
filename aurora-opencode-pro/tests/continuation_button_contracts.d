@@ -10,8 +10,9 @@ import std.path : buildPath;
 import std.string : indexOf;
 import std.stdio : writeln;
 
-/// The idle Send button is the explicit Continue action while durable plan work
-/// remains. This must not depend on a provider or on the turn being interrupted.
+/// The idle Send button is the explicit Continue action while recorded plan work
+/// remains, and a finished answer needs no Continue action. This must not depend
+/// on a provider or on the turn being interrupted.
 int main()
 {
     const state = buildPath(tempDir(),
@@ -50,16 +51,10 @@ int main()
     root.completeTurnInSessionForTesting(sessionIndex);
     window.onNativeTick(0.02);
     assert(root.turnStatusForTesting() == "completed");
-    assert(root.taskStatusForTesting() == "completed" && root.sendButtonTextForTesting() != "Continue",
-        "An advisory stale plan required Continue after the answer finished");
-    import auroraopencode.planmode : setStrictPlanSetting;
-    setStrictPlanSetting(true);
-    root.setTaskStateForTesting("Implement the fixture plan", "active", "not_required");
-    root.applyPlanForTesting(`{"plan":[{"step":"First outcome","status":"in_progress"}]}`);
-    root.completeTurnInSessionForTesting(sessionIndex);
-    window.onNativeTick(0.02);
-    assert(root.taskStatusForTesting() == "active");
-
+    // A recorded outcome left open is unfinished work of this task, so the idle
+    // Send button offers Continue instead of parking silently.
+    assert(root.taskStatusForTesting() == "active",
+        "Open recorded plan work was recorded as finished");
     assert(root.sendButtonTextForTesting() == "Continue",
         "The idle Send button did not offer Continue for unfinished plan work");
     assert(root.sendEnabledForTesting(),
@@ -73,6 +68,21 @@ int main()
     const continuation = root.messageContentForTesting(before);
     assert(continuation.indexOf("Continuation request: resume the current task") >= 0,
         continuation);
-    writeln("PASS default advisory plans need no Continue; explicit strict-plan work can be resumed");
+
+    // A completed plan has nothing left to resume, so the finished answer needs
+    // no Continue action.
+    root.newChatForTesting();
+    root.addConversationForTesting(["user", "assistant"],
+        ["What does the finished plan mean?", "The outcome is delivered."]);
+    root.setTaskStateForTesting("Implement the fixture plan", "active", "not_required");
+    root.applyPlanForTesting(`{"plan":[{"step":"First outcome","status":"completed"}]}`);
+    const finishedIndex = root.currentSessionForTesting();
+    root.completeTurnInSessionForTesting(finishedIndex);
+    window.onNativeTick(0.02);
+    assert(root.turnStatusForTesting() == "completed");
+    assert(root.taskStatusForTesting() == "completed" &&
+        root.sendButtonTextForTesting() != "Continue",
+        "A finished plan required Continue after the answer finished");
+    writeln("PASS recorded plan work offers Continue; a finished answer needs none");
     return 0;
 }

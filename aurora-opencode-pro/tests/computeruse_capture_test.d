@@ -5,8 +5,9 @@ module computeruse_capture_test;
 // owns the windows and checks what the frames actually depict.
 
 import auroraopencode.computeruse : experimentalComputerUseExecute,
-    experimentalComputerUseTools, setComputerUseVirtualPointer,
-    setComputerUseSetting;
+    experimentalComputerUseTools, setComputerUseGhostMode,
+    setComputerUseSetting, ComputerUseContext, installComputerUseContext;
+import auroraopencode.desktopaccess : DesktopRoute;
 import std.file : readText, write;
 import std.base64 : Base64;
 import std.path : buildPath;
@@ -19,9 +20,28 @@ import core.sys.windows.windows : GetForegroundWindow;
 
 int main(string[] args)
 {
+    // This driver is run by test_computeruse_capture.py, which owns the fixture
+    // windows and the scenario/output arguments. The generic architecture
+    // runner has no windows to give it, so it must not index missing arguments.
+    if (args.length < 3)
+    {
+        writeln("SKIP: computeruse_capture_test needs its Python harness " ~
+            "(scenario file and output directory).");
+        return 0;
+    }
     setComputerUseSetting(true);
-    setComputerUseVirtualPointer(true);
-    scope (exit) setComputerUseVirtualPointer(false);
+    // The production tool reads its desktop route from the conversation; this
+    // driver has no conversation, so install the owner route the harness
+    // represents (capture and control authorized, whole desktop included).
+    ComputerUseContext context;
+    context.present = true;
+    context.desktop = DesktopRoute(true, true, true,
+        "computer-use capture harness");
+    installComputerUseContext(context);
+    // Native input is the primary mode; capture itself does not need ghost
+    // mode, and the harness uses explicit native input to change the fixture.
+    setComputerUseGhostMode(false);
+    scope (exit) setComputerUseGhostMode(false);
     // The advertised schema is what the model sees; a malformed parameter
     // block would make the tool unusable even though the D code compiles.
     auto tools = experimentalComputerUseTools();

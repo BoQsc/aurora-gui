@@ -1,25 +1,50 @@
-# Desktop access
+# Computer use
 
 Files, APIs, CLI tools and headless checks are the default route for coding,
 research and verification. Enabling desktop access does not make it a routine
 prerequisite. The conversation owner computes access from the current request
 and actual execution receipts, and the worker enforces that snapshot.
 
-- **Allow screen capture without desktop input** is an independent opt-in,
+- **See the screen (screenshots, no input)** is an independent opt-in,
   initially off. `screen` reads one relevant window without input or focus
-  changes. An existing computer-use opt-in continues to include capture.
-- **Desktop input - programmatic fallback only** permits requested GUI
+  changes. Enabling mouse and keyboard input also includes capture.
+- **Control the mouse and keyboard (real input)** permits requested GUI
   interaction or a fallback after a current execution receipt establishes a
   missing programmatic UI capability. Syntax errors, failed assertions,
   timeouts and provider outages do not establish that need.
+- Computer use (the `computer` tool) is the only route for pointer and keyboard input.
+  Hand-rolled PowerShell, Python or AutoHotkey input scripts are not a
+  substitute, whether input is on or off: with input on they duplicate a
+  sanctioned tool, and with it off they are a workaround for a disabled
+  setting. When the task needs input that is off, the reply says so and names
+  the setting.
 - Input requires a named window/title, including in batches and loaded macros.
-  Virtual background input is the default. The pointer overlay is optional.
-  Background keyboard helpers post messages and never silently activate native
-  input or raise a window. Queued input is not proof of an application response.
-- Explicit native-input requirements or current capability failures allow
-  `input_mode: native`. Both the argument guard and the native OS boundary
-  enforce the route. Whole-desktop capture or unfiltered window inventories
-  require a whole-desktop request.
+  Native mouse and keyboard control is the default. **Ghost mouse mode** is the
+  optional background-input mode: it posts messages to the target window, draws
+  its own cursor, and never moves the real pointer, steals focus or raises a
+  window. Queued input is not proof of an application response.
+- The user's own task instruction is the lasting authorization for that task.
+  A follow-up that continues the task ("rework the minimized-window capture"
+  after "look at the Edge window") keeps the route, so the tool a task is about
+  stays offered and verifiable. A direct side question, a diagnostic follow-up
+  (observation only) or an explicit programmatic-only restriction still ends or
+  narrows it; capability evidence is never inherited this way. A task opened to
+  diagnose previous desktop work ("why did that capture fail?") also keeps
+  observation, never input, so the reported window can be seen while the tool
+  is repaired. If that follow-up explicitly asks to test the whole working path,
+  the task's own input authorization continues so the path can actually be
+  exercised; the diagnostic words alone never grant it.
+- `input_mode` must match the ghost-mouse setting: native is the default and
+  moves the real pointer and keyboard, while virtual is available only while
+  ghost mouse mode is on. Both the argument guard and the native OS boundary
+  enforce the selected mode. Observation a task grants also covers the whole
+  desktop and the unfiltered window list, so
+  the agent can see the window it was asked to look at instead of guessing a
+  title; naming the relevant window is still the preferred, smaller capture.
+- A `steps` batch may establish its input target in an earlier step: `focus`
+  names a window and later steps inherit it. The batch does not also need the
+  same `window`/`title` repeated at the top level, but input before any target
+  is still refused.
 
 Capture and input retain the stop switch and the scheduling worker's cancellation
 token. Cleanup can still release already held input after cancellation; it cannot

@@ -254,6 +254,9 @@ private final class ToolJob : WorkItem
     override bool abandonQueued()
     {
         if (batch.cancellation.cancelled()) return true;
+        // Work admitted just before the pool closed can never run; settle it
+        // now instead of stranding the round until the queue deadline.
+        if (lane !is null && lane.closed()) return true;
         if (batch.queueDeadlineWhileActive)
             return MonoTime.currTime >= queueDeadline;
         // A tool queued behind a running command is waiting on that command's

@@ -1,9 +1,11 @@
 module auroraopencode_pro_computer_policy_probe;
 
 // Delivery check for the computer-use policy: when enabled, the prompt and the
-// `computer` schema must both say the desktop is a last resort. When disabled,
-// the prompt must forbid custom Python scripts and other programs that control
-// the computer, so the hidden tool cannot be replaced by a home-made workaround.
+// `computer` schema must both say the desktop is a last resort AND that the tool
+// is the only route for pointer and keyboard input, so a hand-rolled script is
+// never a substitute. When disabled, the prompt must forbid custom Python
+// scripts and other programs that control the computer, and must name the
+// setting to turn on.
 
 import auroraopencode.computeruse : setComputerUseSetting;
 import auroraopencode.tools : builtinToolDefinitions, toolSteeringPrompt;
@@ -37,8 +39,10 @@ int main()
     require(disabled.indexOf(
         "other programs that control the computer") >= 0,
         "the prohibition must cover non-Python desktop-control programs");
-    require(disabled.indexOf("enables desktop input in Settings") >= 0,
-        "the prohibition must be conditional on the desktop-input option");
+    require(disabled.indexOf("Control the mouse and keyboard") >= 0,
+        "the prohibition must name the desktop-input option");
+    require(disabled.indexOf("name that setting in your reply") >= 0,
+        "disabled input must be reported in the reply, not worked around");
     require(disabled.indexOf("finish the answer with that limitation") >= 0,
         "disabled capture must not produce a permission or continuation loop");
 
@@ -51,8 +55,17 @@ int main()
     require(prompt.indexOf(
         "Do not create or run custom Python scripts") < 0,
         "the script prohibition must not apply while computer use is enabled");
-    require(prompt.indexOf("Use computer tools when pixels") >= 0,
+    require(prompt.indexOf("Turn to computer use when pixels") >= 0,
         "enabled computer use must advertise the computer tools");
+    require(prompt.indexOf("Native mouse and keyboard control is the default") >= 0,
+        "enabled computer use must state that native input is primary");
+    require(prompt.indexOf("ghost mouse mode") >= 0,
+        "enabled computer use must describe the optional ghost mode");
+    require(prompt.indexOf(
+        "only route for pointer and keyboard input") >= 0,
+        "enabled computer use must make the tool the only input route");
+    require(prompt.indexOf("PowerShell") >= 0,
+        "the input-script prohibition must cover PowerShell as well as Python");
 
     string description;
     foreach (tool; builtinToolDefinitions())

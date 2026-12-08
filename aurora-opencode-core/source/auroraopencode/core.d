@@ -1871,9 +1871,15 @@ public struct Settings
     bool experimentalComputerUse;
     // Independent read-only observation opt-in; never enables desktop input.
     bool experimentalScreenCapture;
-    // Show the optional ghost-pointer overlay. Background input is enforced by
-    // the task route independently of this legacy persisted checkbox.
+    // Ghost mouse mode: draw the optional cursor and deliver input with posted
+    // window messages instead of moving the real pointer. Off by default:
+    // native mouse and keyboard control is the primary mode.
     bool experimentalComputerUseVirtualPointer;
+    // Thinking level used by computer-use model rounds: "", "off", "low",
+    // "medium" or "high". Empty follows the conversation's own Thinking mode
+    // (the historical behavior); an explicit level overrides it for requests
+    // that continue a computer tool batch and for the streaming desktop loop.
+    string computerThinking;
     // Experimental: render a tool round as a continuation of the paragraph above
     // it (no fresh bubble inset) and report the loop's pace in the status row.
     // Presentation only; the durable message model is unchanged. Off by default;
@@ -2412,6 +2418,15 @@ public Settings loadSettings()
                     if (found.type == JSONType.true_ || found.type == JSONType.false_)
                         settings.experimentalComputerUseVirtualPointer =
                             found.type == JSONType.true_;
+                if (auto found = "computerThinking" in value.object)
+                    if (found.type == JSONType.string)
+                    {
+                        const level = strip(toLower(found.str));
+                        settings.computerThinking =
+                            (level == "off" || level == "low" ||
+                             level == "medium" || level == "high")
+                            ? level : "";
+                    }
                 if (auto found = "experimentalReactiveParagraph" in value.object)
                     if (found.type == JSONType.true_ || found.type == JSONType.false_)
                         settings.experimentalReactiveParagraph =
@@ -2771,6 +2786,7 @@ public void saveSettings(const ref Settings settings, bool strictIO = false)
     root["experimentalScreenCapture"] = settings.experimentalScreenCapture;
     root["experimentalComputerUseVirtualPointer"] =
         settings.experimentalComputerUseVirtualPointer;
+    root["computerThinking"] = settings.computerThinking;
     root["experimentalReactiveParagraph"] = settings.experimentalReactiveParagraph;
     root["experimentalOrchestrator"] = settings.experimentalOrchestrator;
     root["floatingMiniChat"] = settings.floatingMiniChat;

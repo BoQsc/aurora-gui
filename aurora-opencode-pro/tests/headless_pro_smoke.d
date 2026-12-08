@@ -677,19 +677,25 @@ private void verifyRetryPill(OpenCodeRoot root, UiTestDriver driver)
         !root.autoResendPendingForTesting(),
         "the stopped retry was left scheduled");
 
-    // A failure the automatic policy declines (a bad key) starts nothing, so
-    // the same pill offers the start instead of the stop.
+    // Persistent recovery retries even a request the provider rejected on its
+    // own terms (persistent default: 60 s), so the pill offers the stop; the
+    // reader can stop it and start it again from the same place.
     root.newChatForTesting();
     root.addConversationForTesting(["user", "assistant"],
         ["Again.", "Not now."]);
     root.failRequestThroughServiceForTesting("HTTP 401: invalid API key");
-    assert(root.lastBubbleSecondaryActionForTesting() == "Start retrying" &&
-        !root.autoResendPendingForTesting(),
-        "a declined failure should leave retrying off, got " ~
+    assert(root.lastBubbleSecondaryActionForTesting() == "Stop retrying" &&
+        root.autoResendPendingForTesting(),
+        "persistent recovery should schedule the retry, got " ~
         root.lastBubbleSecondaryActionForTesting());
     assert(root.invokeLastBubbleSecondaryActionForTesting() &&
-        root.lastBubbleSecondaryActionForTesting() == "Stop retrying",
-        "an explicit start must re-arm retrying after a declined failure");
+        root.lastBubbleSecondaryActionForTesting() == "Start retrying" &&
+        !root.autoResendPendingForTesting(),
+        "stopping the scheduled retry did not flip the pill");
+    assert(root.invokeLastBubbleSecondaryActionForTesting() &&
+        root.lastBubbleSecondaryActionForTesting() == "Stop retrying" &&
+        root.autoResendPendingForTesting(),
+        "an explicit start must re-arm retrying");
     assert(root.invokeLastBubbleSecondaryActionForTesting() &&
         !root.autoResendPendingForTesting(),
         "the stopped retry was left scheduled");
@@ -697,10 +703,14 @@ private void verifyRetryPill(OpenCodeRoot root, UiTestDriver driver)
     root.addConversationForTesting(["user", "assistant"], ["Finish the repair", ""]);
     root.setGoalForTesting("Finish the repair", "active");
     root.failRequestThroughServiceForTesting("Upstream returned HTTP 429: temporarily unavailable", true);
-    assert(!root.autoResendPendingForTesting(), "An exhausted provider budget restarted through UI resend");
+    assert(root.autoResendPendingForTesting(),
+        "Exhausting one transport request abandoned persistent conversation recovery");
     assert(root.goalStatusForTesting() == "active", "A provider outage silently paused the user's goal");
     assert(root.lastBubbleActionForTesting() == "Retry");
-    writeln("PASS unified retry exhaustion, retained goal, explicit retry and stop controls");
+    assert(root.invokeLastBubbleSecondaryActionForTesting() &&
+        !root.autoResendPendingForTesting(),
+        "the exhausted-budget retry was left scheduled");
+    writeln("PASS persistent retry recovery, retained goal, explicit retry and stop controls");
 
     // A no-action continuation settles without another recovery request.
     // Keep unfinished work and the goal available without a failure bubble.
@@ -3227,9 +3237,15 @@ int main(string[] args)
     root.appendToolReplyForTesting("single_oversized_tool", bigOutput);
     auto oversizedResult = root.rollingRequestMessagesForTesting(8_000,
         checkpointCreated);
-    assert(checkpointCreated && oversizedResult.length == 1 &&
+    // Compaction retires the whole exchange here, but the user's actual
+    // request is preserved as a user turn (d7ca1c5): several chat templates
+    // cannot start from a system-only request. The checkpoint still carries
+    // the opening and the outcome of the oversized tool result.
+    assert(checkpointCreated && oversizedResult.length == 2 &&
         oversizedResult[0].role == "system" &&
-        oversizedResult[0].content.indexOf("END: test passed") >= 0,
+        oversizedResult[0].content.indexOf("END: test passed") >= 0 &&
+        oversizedResult[1].role == "user" &&
+        oversizedResult[1].content == "Inspect the large tool result",
         "a single oversized final tool result was not checkpointed");
     writeln("Rolling checkpoint survives tool rounds and restart");
 
@@ -4388,8 +4404,11 @@ int main(string[] args)
     // DeepSeek 4.1 Flash reasons by default, so a route that never recorded a
     // Thinking choice shows High rather than Off. The menu still offers Off, and
     // choosing it records an explicit Off for this endpoint and model.
-    assert(reasoningMenu !is null && reasoningMenu.items().length == 7 &&
-        reasoningMenu.items()[4].checked,
+    // Rows: 0 header, 1 Off, 2 Low, 3 Medium, 4 High, 5 separator,
+    // 6 Computer use cascade, 7 separator, 8 token-budget row.
+    assert(reasoningMenu !is null && reasoningMenu.items().length == 9 &&
+        reasoningMenu.items()[4].checked &&
+        reasoningMenu.items()[6].hasSubmenu(),
         "Thinking menu must offer Off, Low, Medium and High (DeepSeek defaults to High)");
     // Row 2 is Low: selecting it enables thinking at low effort.
     reasoningMenu.items()[2].action();
@@ -4409,11 +4428,14 @@ int main(string[] args)
     driver.click(globalCenter(thinkingToggle), MouseButton.right);
     root.tickTree(0.02);
     reasoningMenu = cast(ContextMenu) currentTransientPopup(root);
-    assert(reasoningMenu !is null && reasoningMenu.items().length == 12 &&
-        reasoningMenu.items()[7].checked,
+    // The Computer use cascade adds two rows (separator + cascade, plus a
+    // separator) before the llama.cpp budget block: 0 header, 1-4 modes,
+    // 5 separator, 6 Computer use, 7 separator, 8 budget header, 9-13 budgets.
+    assert(reasoningMenu !is null && reasoningMenu.items().length == 14 &&
+        reasoningMenu.items()[9].checked,
         "Detected llama.cpp should expose token budget presets");
-    // Row 9 is the 2,048-token preset.
-    reasoningMenu.items()[9].action();
+    // Row 11 is the 2,048-token preset.
+    reasoningMenu.items()[11].action();
     dismissContextMenus(root);
     root.flushSettingsForTesting();
     reloadedReasoningSettings = loadSettings();
@@ -4451,7 +4473,8 @@ int main(string[] args)
     driver.click(globalCenter(thinkingToggle), MouseButton.right);
     root.tickTree(0.02);
     reasoningMenu = cast(ContextMenu) currentTransientPopup(root);
-    reasoningMenu.items()[7].action();
+    // Row 9 is the 0-token llama.cpp budget (after the Computer use cascade).
+    reasoningMenu.items()[9].action();
     dismissContextMenus(root);
     driver.click(globalCenter(thinkingToggle), MouseButton.right);
     root.tickTree(0.02);
@@ -4796,12 +4819,12 @@ int main(string[] args)
     assert(systemPrompt.indexOf("Aurora OpenCode") >= 0,
         "system prompt is missing the identity line");
     // The prompt modules are named for what they cover: planning, then the
-    // scope and safety rules around editing.
-    assert(systemPrompt.indexOf("# Work and planning") >= 0 &&
-        systemPrompt.indexOf("# Scope and safety") >= 0,
+    // scope, safety and evidence rules around editing.
+    assert(systemPrompt.indexOf("# Approach") >= 0 &&
+        systemPrompt.indexOf("# Boundaries and evidence") >= 0,
         "system prompt is missing the execution contract: " ~ systemPrompt);
-    assert(systemPrompt.indexOf("identify the missing fact") >= 0 &&
-        systemPrompt.indexOf("Do not invent extra deliverables") >= 0,
+    assert(systemPrompt.indexOf("request_input") >= 0 &&
+        systemPrompt.indexOf("rather than inventing work") >= 0,
         "system prompt does not guide progress from evidence");
     assert(systemPrompt.indexOf("within six") < 0 &&
         systemPrompt.indexOf("at most three") < 0,
@@ -4824,7 +4847,7 @@ int main(string[] args)
     assert(concisePrompt.indexOf("# Response style") >= 0,
         "The Concise verbosity must reach the system prompt");
     assert(concisePrompt.indexOf("# Conversation") >= 0 &&
-        concisePrompt.indexOf("# Work and planning") >= 0,
+        concisePrompt.indexOf("# Approach") >= 0,
         "Concise must leave the rest of the prompt intact");
     root.dismissPopupForTesting();
     root.flushSettingsForTesting();
@@ -5909,7 +5932,10 @@ int main(string[] args)
         named.arguments = `{"filePath":"z.txt","content":"x\n"}`;
         root.injectToolProgressForTesting([blank, named]);
         auto rows2 = root.liveToolRowTextsForTesting();
-        assert(rows2.length == 1 && rows2[0].indexOf("Writing") >= 0,
+        // A new target file reads "Creating"; the unnamed call must still fold
+        // into that one named row instead of rendering a blank one.
+        assert(rows2.length == 1 && rows2[0].indexOf("Creating") >= 0 &&
+            rows2[0].indexOf("z.txt") >= 0,
             "Unnamed tool did not collapse to the named one: " ~
             (rows2.length ? rows2[0] : "(none)"));
         writeln("Unnamed tool does not mask the named one: ", rows2[0]);
@@ -6246,7 +6272,10 @@ int main(string[] args)
     if (root.messageCountForTesting() == 3 && root.bubbleHiddenForTesting(1))
     {
         const first = root.bubbleBoundsForTesting(0);
-        const next = requireWidget!TurnWorkSummary(root, "oc-activity-batch").bounds();
+        // Classic transcripts put the tool group in this slot; the chat
+        // redesign would put an activity batch there. Either way it is the
+        // next visual row after the hidden wrapper.
+        const next = root.bubbleBoundsForTesting(2);
         assert(next.y - (first.y + first.height) == 6,
             "hidden wrapper added phantom spacing");
     }
@@ -6275,7 +6304,13 @@ int main(string[] args)
         assert(compactHeight == plainHeight - 6,
             "prose before an action group kept excess bottom inset");
         const prose = root.bubbleBoundsForTesting(1);
-        const action = requireWidget!TurnWorkSummary(root, "oc-activity-batch").bounds();
+        // Classic transcripts wrap the action group in the turn-work summary;
+        // the redesign uses the activity batch. Measure whichever row exists.
+        auto actionSummary = cast(TurnWorkSummary) findById(root, "oc-turn-work");
+        if (actionSummary is null)
+            actionSummary = cast(TurnWorkSummary) findById(root, "oc-activity-batch");
+        const action = actionSummary !is null ? actionSummary.bounds()
+            : root.bubbleBoundsForTesting(2);
         assert(action.y - prose.bottom() == 6,
             "tightening prose changed the real column gap");
         window.saveScreenshot("build\\compact-prose-action-gap.ppm");

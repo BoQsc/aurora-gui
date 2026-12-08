@@ -6,6 +6,7 @@ import auroraopencode.toolstate : terminalToolState;
 import auroraopencode.orchestrator : OrchestratorDirective, parseOrchestratorDirective,
     orchestratorDirectiveError, experimentalOrchestratorIsRoutingTool;
 import auroraopencode.taskflow : planUpdateText;
+import auroraopencode.taskflow : turnHasArtifactEdit;
 import auroraopencode.taskmutation : nestedPlanError, planReplacementError, subplanUpdateText;
 import auroraopencode.imagecontext : retireImagesSessionError;
 import auroraopencode.worktracking : readPlanText;
@@ -299,9 +300,16 @@ bool advanceToolTaskState(ref ChatSession session, const ref ToolSettlement sett
     }
     const prose = !settled.message.failed && isPlainDocumentMutation(event.toolName, arguments);
     import std.algorithm : canFind;
+    // A read-only request is observation work: a probe that fails is evidence
+    // to report, not a verification obligation the turn cannot satisfy. The
+    // research intent kept the read-only exemption off, so an informational
+    // request that ran one failing check became "verification required" with
+    // no pending check to repair and no accepted check to earn.
     const observation = (!session.contract.id.length && !session.goal.length) ||
         (["analysis", "clarification", "conversation"].canFind(session.contract.intent) &&
-         ["analysis", "clarification", "conversation"].canFind(session.contract.currentIntent));
+         ["analysis", "clarification", "conversation"].canFind(session.contract.currentIntent)) ||
+        (["analysis", "clarification", "conversation"].canFind(session.contract.currentIntent) &&
+         !turnHasArtifactEdit(session));
     if (!prose && ((event.workspaceChanged && (!observation || event.workspaceEffect != "unknown" ||
             observedWorkspaceMutation(settled.message))) ||
         isSubstantiveMutation(event.toolName, settled.message.failed,
@@ -310,7 +318,7 @@ bool advanceToolTaskState(ref ChatSession session, const ref ToolSettlement sett
     {
         // A read-only investigation can intentionally reproduce a failure.
         // Keep its failed receipt, without turning observation into repair.
-        if (session.contract.intent != "analysis" || session.contract.currentIntent != "analysis") requireCheck();
+        if (!observation) requireCheck();
     }
     else if (settled.acceptedVerification) passCheck();
     else if (settled.checkerAttempt && !settled.scopedVerification && !observation &&

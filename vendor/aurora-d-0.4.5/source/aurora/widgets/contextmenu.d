@@ -26,6 +26,9 @@ struct ContextMenuItem
     /// Non-empty marks a cascading (sub-menu) item; its items render in a
     /// child menu that slides out to the right of the parent on hover.
     ContextMenuItem[] submenu;
+    /// Force this sub-menu to slide out to the LEFT of its parent item instead
+    /// of the default right (and instead of the right-edge overflow flip).
+    bool submenuLeft;
 
     static ContextMenuItem command(string label, IconKind icon,
         void delegate() action, string shortcut = "", bool enabled = true)
@@ -140,6 +143,14 @@ class ContextMenu : TransientPopup
     Rect menuRect() const @safe pure nothrow @nogc
     {
         return _menuRect;
+    }
+
+    /// The rectangle of one item in menu-local coordinates. Exposed so a host
+    /// (and its tests) can aim at a cascade row without re-deriving separator
+    /// heights; rendering keeps using the private layout helper.
+    Rect itemRectForTesting(int index) const
+    {
+        return itemRect(index);
     }
 
     /// The currently open cascade sub-menu, or null when none is open.
@@ -302,10 +313,15 @@ class ContextMenu : TransientPopup
         // would overflow the root's right edge, flip it to the left of the item
         // so every child item stays on screen and under the cursor.
         const parentRect = itemRect(index);
-        const childOrigin = parentRect.right() + child.preferredMenuWidth() >
-            bounds().width - 4 ?
-            Point(parentRect.x - 2, parentRect.y - 2) :
-            Point(parentRect.right(), parentRect.y - 2);
+        const childWidth = child.preferredMenuWidth();
+        const openLeft = _items[cast(size_t) index].submenuLeft ||
+            parentRect.right() + childWidth > bounds().width - 4;
+        // openAt() adds a 2px gap, so a left-opening child is requested far
+        // enough left that its right edge meets the parent item's left edge
+        // instead of covering the parent menu.
+        const childOrigin = openLeft
+            ? Point(parentRect.x - childWidth - 4, parentRect.y - 2)
+            : Point(parentRect.right(), parentRect.y - 2);
         child.openAt(childOrigin);
         child.onDismissed = delegate()
         {
@@ -590,7 +606,7 @@ class ContextMenu : TransientPopup
                     palette.fontScale, HorizontalAlign.right, VerticalAlign.middle, true);
             if (item.hasSubmenu())
                 content.drawTextInRect(Rect(rect.right() - 20, rect.y, 16, rect.height),
-                    "►", foreground, palette.fontScale,
+                    item.submenuLeft ? "◄" : "►", foreground, palette.fontScale,
                     HorizontalAlign.center, VerticalAlign.middle, true);
         }
 

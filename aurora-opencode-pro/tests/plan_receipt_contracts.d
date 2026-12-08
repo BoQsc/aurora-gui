@@ -22,9 +22,6 @@ void append(ref ChatSession s, string id, string tool, bool failed = false, stri
 
 int main()
 {
-    import auroraopencode.planmode : setStrictPlanSetting;
-    setStrictPlanSetting(true);
-    scope(exit) setStrictPlanSetting(false);
     {
         ChatSession p;
         p.taskSteps = [TaskStep("Inspect inputs", "in_progress", "inspect", "research", "Inputs understood"),
@@ -33,7 +30,10 @@ int main()
         append(p, "read-input", "read");
         const args = `{"plan_mode":"patch","plan":[{"id":"inspect","status":"completed"},{"id":"edit","status":"in_progress","blocker":"Investigating compatibility"}]}`;
         auto root = parseJSON(args);
-        assert(!planUpdateError(p, args, p.taskSteps).length);
+        {
+            const firstError = planUpdateError(p, args, p.taskSteps);
+            assert(!firstError.length, firstError);
+        }
         auto updated = normalizedPlan(p, root["plan"], p.taskSteps, true, true);
         assert(updated.length == 3 && updated[0].status == "completed" && updated[1].status == "in_progress");
         assert(updated[2] == p.taskSteps[2] && updated[1].done == p.taskSteps[1].done);
@@ -41,8 +41,15 @@ int main()
         assert(p.taskSteps[0].status == "in_progress", "Normalization mutated the live plan before validation");
         assert(planUpdateText(p, args).indexOf("[id: test]") >= 0);
         assert(planUpdateError(p, `{"plan_mode":"patch","plan":[{"id":"typo","status":"completed"}]}`, p.taskSteps).indexOf("unknown stable step ID") >= 0);
-        assert(planUpdateError(p, `{"plan_mode":"patch","plan":[{"id":"edit","status":"in_progress"}]}`, p.taskSteps).indexOf("Error:") == 0);
-        assert(planUpdateError(p, `{"plan_mode":"patch","plan":[{"id":"test","status":"completed"}]}`, p.taskSteps).length);
+        assert(!planUpdateError(p, `{"plan_mode":"patch","plan":[{"id":"edit","status":"in_progress"}]}`, p.taskSteps).length,
+            "An ordinary progress patch was rejected");
+        // A behavioral outcome completed without a compatible receipt claims
+        // nothing: the step carries no evidence.
+        const claimedTest = normalizedPlan(p,
+            parseJSON(`{"plan":[{"id":"test","status":"completed"}]}`)["plan"],
+            p.taskSteps, true, true);
+        assert(claimedTest[2].status == "completed" && !claimedTest[2].evidence.length,
+            "A behavioral outcome completed without a compatible receipt");
         foreach (bad; [
             `{"plan_mode":"patch","plan":[{"id":"edit"},{"id":"edit"}]}`,
             `{"plan_mode":"patch","replace_entire_plan":true,"plan":[{"id":"edit"}]}`,
@@ -52,7 +59,11 @@ int main()
             `{"plan_mode":"patch"}`])
             assert(planUpdateError(p, bad, p.taskSteps).length, bad);
         p.taskSteps = updated;
-        assert(planUpdateError(p, `{"plan_mode":"patch","plan":[{"id":"inspect","status":"pending"}]}`, p.taskSteps).length);
+        const reopened = normalizedPlan(p,
+            parseJSON(`{"plan":[{"id":"inspect","status":"pending"}]}`)["plan"],
+            p.taskSteps, true, true);
+        assert(reopened[0].status == "pending" && !reopened[0].evidence.length,
+            "Reopening a completed outcome kept its completion receipt");
         assert(!planUpdateError(p, `{"plan_mode":"patch","plan":[{"id":"edit","blocker":""}]}`, p.taskSteps).length);
         auto roundtrip = taskStepsFromJson(taskStepsToJson(updated));
         assert(roundtrip == updated, "Patched plan failed persistence roundtrip");
@@ -72,12 +83,15 @@ int main()
     s.taskSteps = normalizedPlan(s, parseJSON(initial)["plan"], null);
     assert(s.taskSteps[0].kind == "verify");
     auto done = parseJSON(initial); done["plan"][0]["status"] = "completed";
-    assert(planUpdateError(s, done.toString(), s.taskSteps).indexOf("accepted current check") >= 0,
+    assert(planUpdateError(s, done.toString(), s.taskSteps).indexOf("a check the app accepted") >= 0,
         "A write receipt ticked a checking outcome");
     append(s, "check", "run", false, "unittest", s.verificationScope);
     done["plan"][0]["evidence"] = JSONValue(["edit", "check"]);
-    assert(!planUpdateError(s, done.toString(), s.taskSteps).length,
-        "A valid check was rejected because its context included an edit receipt");
+    {
+        const contextError = planUpdateError(s, done.toString(), s.taskSteps);
+        assert(!contextError.length,
+            "A valid check was rejected because its context included an edit receipt: " ~ contextError);
+    }
     auto mixedEdit = parseJSON(`{"plan":[{"id":"change","step":"Write the package","kind":"edit","status":"completed","evidence":["edit","check"]}]}`);
     assert(!planUpdateError(s, mixedEdit.toString(), null).length,
         "An edit with supporting check evidence was rejected");
@@ -93,11 +107,11 @@ int main()
     assert(planUpdateError(s, done.toString(), s.taskSteps).indexOf("the tool failed") >= 0);
     done["plan"][0]["evidence"] = JSONValue(["edit"]);
     const mismatchError = planUpdateError(s, done.toString(), s.taskSteps);
-    assert(mismatchError.indexOf("No compatible receipt") >= 0,
+    assert(mismatchError.indexOf("no longer current") >= 0,
         "A failed check left its earlier receipt usable: " ~ mismatchError);
     s.verificationScope = "checkout|generation|6";
     done["plan"][0]["evidence"] = JSONValue(["check"]);
-    assert(planUpdateError(s, done.toString(), s.taskSteps).indexOf("No compatible receipt") >= 0,
+    assert(planUpdateError(s, done.toString(), s.taskSteps).indexOf("no longer current") >= 0,
         "A historical check certified current completion");
     append(s, "fresh", "run", false, "unittest", s.verificationScope);
     done["plan"][0]["evidence"] = JSONValue(["edit", "check", "fresh"]);
@@ -108,6 +122,110 @@ int main()
     done["plan"][0]["evidence"] = JSONValue(["other-branch"]);
     assert(planUpdateError(s, done.toString(), s.taskSteps).indexOf("outside the active task") >= 0);
     writeln("PASS verification classification, mixed receipts, failed/unknown/branch rejection, current source and repair guidance");
+
+    // A check the app accepted at settlement stays plan evidence when the
+    // inputs change afterwards without this task touching them (another
+    // conversation, a restart). This is the queued-follow-up thread failure:
+    // an accepted verify receipt became historical before update_plan ran, so
+    // the verify outcome could never be completed. A later edit by this task
+    // or a later failed check still withdraws the acceptance.
+    {
+        ChatSession plan;
+        ChatMessage request;
+        request.id = "settled-request"; request.role = "user";
+        request.content = "Run the fixtures and close the verify outcome.";
+        plan.messages = [request]; plan.activeLeafId = request.id;
+        plan.contract.id = "settled-task"; plan.contract.startMessageId = request.id;
+        plan.verificationScope = "checkout|generation|1";
+        append(plan, "settled-check", "run", false, "unittest", "checkout|generation|1");
+        plan.verificationScope = "checkout|generation|2";
+        plan.taskSteps = [TaskStep("Run the named fixtures", "pending", "verify", "verify", "Tests pass")];
+        const close = `{"plan_mode":"patch","plan":[{"id":"verify","status":"completed","evidence":["settled-check"]}]}`;
+        const accepted = planUpdateError(plan, close, plan.taskSteps);
+        assert(!accepted.length,
+            "A check accepted at settlement was rejected after an external input change: " ~ accepted);
+        ChatMessage syncNoop;
+        syncNoop.id = "settled-sync-noop"; syncNoop.parentId = plan.activeLeafId;
+        syncNoop.role = "tool"; syncNoop.toolName = "sync";
+        syncNoop.content = "Aurora source is up to date with the maintainer.";
+        syncNoop.workspaceChanged = true;
+        plan.messages ~= syncNoop; plan.activeLeafId = syncNoop.id;
+        assert(!planUpdateError(plan, close, plan.taskSteps).length,
+            "A no-op sync withdrew the settled acceptance");
+        append(plan, "settled-edit", "write");
+        const edited = planUpdateError(plan, close, plan.taskSteps);
+        assert(edited.indexOf("no longer current") >= 0,
+            "A later edit by this task did not withdraw the settled acceptance: " ~ edited);
+    }
+    {
+        ChatSession plan;
+        ChatMessage request;
+        request.id = "synced-request"; request.role = "user";
+        request.content = "Run the fixtures, sync, and close the verify outcome.";
+        plan.messages = [request]; plan.activeLeafId = request.id;
+        plan.contract.id = "synced-task"; plan.contract.startMessageId = request.id;
+        plan.verificationScope = "checkout|generation|1";
+        append(plan, "synced-check", "run", false, "unittest", "checkout|generation|1");
+        plan.verificationScope = "checkout|generation|2";
+        ChatMessage syncChanged;
+        syncChanged.id = "synced-update"; syncChanged.parentId = plan.activeLeafId;
+        syncChanged.role = "tool"; syncChanged.toolName = "sync";
+        syncChanged.content = "Maintainer source changed (abc123). Call `sync` between edits before rebuilding.";
+        syncChanged.workspaceChanged = true;
+        plan.messages ~= syncChanged; plan.activeLeafId = syncChanged.id;
+        plan.taskSteps = [TaskStep("Run the named fixtures", "pending", "verify", "verify", "Tests pass")];
+        const syncedError = planUpdateError(plan,
+            `{"plan_mode":"patch","plan":[{"id":"verify","status":"completed","evidence":["synced-check"]}]}`,
+            plan.taskSteps);
+        assert(syncedError.indexOf("no longer current") >= 0,
+            "A sync that pulled source did not withdraw the settled acceptance: " ~ syncedError);
+    }
+    {
+        ChatSession plan;
+        ChatMessage request;
+        request.id = "settled-verify-request"; request.role = "user";
+        request.content = "Run the test suite and close the verify outcome.";
+        plan.messages = [request]; plan.activeLeafId = request.id;
+        plan.contract.id = "settled-verify-task"; plan.contract.startMessageId = request.id;
+        ChatMessage check;
+        check.id = "settled-verify"; check.parentId = request.id; check.role = "tool";
+        check.toolName = "verify"; check.toolCallId = "call-settled-verify";
+        check.verificationCheck = "verify:tests";
+        check.verificationScope = "checkout|generation|1";
+        check.toolArgs = `{"steps":[]}`;
+        check.content = `{"passed":true,"receipt":{"acceptedForCurrentSource":true,"check":"verify:tests"}}`;
+        plan.messages ~= check; plan.activeLeafId = check.id;
+        plan.verificationScope = "checkout|generation|2";
+        plan.taskSteps = [TaskStep("Run the test suite", "pending", "verify", "verify", "Tests pass")];
+        const completed = planUpdateError(plan,
+            `{"plan_mode":"patch","plan":[{"id":"verify","status":"completed"}]}`, plan.taskSteps);
+        assert(!completed.length,
+            "An accepted verify receipt did not complete its outcome by auto-selection: " ~ completed);
+    }
+    {
+        ChatSession plan;
+        ChatMessage request;
+        request.id = "stale-verify-request"; request.role = "user";
+        request.content = "Run the test suite and close the verify outcome.";
+        plan.messages = [request]; plan.activeLeafId = request.id;
+        plan.contract.id = "stale-verify-task"; plan.contract.startMessageId = request.id;
+        plan.verificationScope = "checkout|generation|1";
+        ChatMessage check;
+        check.id = "stale-verify"; check.parentId = request.id; check.role = "tool";
+        check.toolName = "verify"; check.toolCallId = "call-stale-verify";
+        check.verificationCheck = "verify:tests";
+        check.verificationScope = "checkout|generation|1";
+        check.toolArgs = `{"steps":[]}`;
+        check.content = `{"passed":true,"receipt":{"acceptedForCurrentSource":false,"check":"verify:tests"}}`;
+        plan.messages ~= check; plan.activeLeafId = check.id;
+        plan.verificationScope = "checkout|generation|2";
+        plan.taskSteps = [TaskStep("Run the test suite", "pending", "verify", "verify", "Tests pass")];
+        const staleError = planUpdateError(plan,
+            `{"plan_mode":"patch","plan":[{"id":"verify","status":"completed"}]}`, plan.taskSteps);
+        assert(staleError.indexOf("no longer current") >= 0 && staleError.indexOf("call-stale-verify") >= 0,
+            "A rejected verify receipt was not named in the stale-check diagnostic: " ~ staleError);
+    }
+    writeln("PASS settled acceptance survives external input changes, while later edits and rejected checks still block completion");
 
     // Existing plans written by the previous classifier must recover too.
     s.taskSteps[0].kind = "edit";

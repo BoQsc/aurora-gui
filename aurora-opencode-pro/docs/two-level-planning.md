@@ -6,9 +6,11 @@ straightforward edits need no plan.
 
 `update_plan` updates the main plan by default. Pass `parent_id` to update only
 that outcome's subplan. Tool feedback and `read_plan` expose the IDs. Ordinary
-updates merge: omitted rows, completed work and evidence survive. Rename a row
-using its existing ID. Use `plan_mode: "full"` for a deliberate reordering;
-`replace_entire_plan: true` explicitly replaces the selected plan. The older
+updates merge: omitted rows, completed work and evidence survive, and the rows
+keep the order the submission lists them in, with retained completions above
+the current work. Rename a row using its existing ID. Use `plan_mode: "full"`
+when the checklist should be replaced outright; `replace_entire_plan: true`
+explicitly replaces the selected plan. The older
 `update_subplan` tool and numeric `parent_step` remain compatible, but saved
 ownership follows `parentId`, never a changing row number.
 

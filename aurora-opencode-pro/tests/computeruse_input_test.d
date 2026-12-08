@@ -1,8 +1,10 @@
 module computeruse_input_test;
 
-import auroraopencode.computeruse : experimentalComputerUseExecute,
-    setComputerUseVirtualPointer, setComputerUseProvider, setComputerUseSetting,
-    requestComputerUseAbort, clearComputerUseAbort;
+import auroraopencode.computeruse : ComputerUseContext,
+    experimentalComputerUseExecute, installComputerUseContext,
+    setComputerUseGhostMode, setComputerUseProvider, setComputerUseSetting,
+    setComputerUseThinking, requestComputerUseAbort, clearComputerUseAbort;
+import auroraopencode.desktopaccess : DesktopRoute;
 import auroraopencode.sentenceloop : setSentenceLoopSetting;
 import std.file : readText, write;
 import std.base64 : Base64;
@@ -27,17 +29,38 @@ int main(string[] args)
     // developer's saved Settings.
     setComputerUseSetting(true);
     scope (exit) setComputerUseSetting(false);
-    setComputerUseVirtualPointer(true);
-    scope (exit) setComputerUseVirtualPointer(false);
+    // Native is primary. A case that asks for virtual input turns ghost mode
+    // on; a native case turns it back off, exactly as the Settings switch does.
+    setComputerUseGhostMode(false);
+    scope (exit) setComputerUseGhostMode(false);
     if (args.length > 3)
     {
         setComputerUseSetting(true);
         setSentenceLoopSetting(true);
         setComputerUseProvider(args[3], "local-fixture-key", "deepseek-v4.1-flash");
     }
+    // This driver stands in for the conversation owner. The app grants the
+    // desktop route per conversation (desktoproute.d); without a context the
+    // tool correctly refuses input because the route has no authorization.
+    ComputerUseContext context;
+    context.present = true;
+    context.route = "computeruse-input-test";
+    context.baseUrl = args.length > 3 ? args[3] : "";
+    context.apiKey = "local-fixture-key";
+    context.model = "deepseek-v4.1-flash";
+    context.desktop = DesktopRoute(true, true, true, "test fixture");
+    auto previousContext = installComputerUseContext(context);
+    scope (exit) installComputerUseContext(previousContext);
+    // The harness can pin the operator's computer-use Thinking level, so the
+    // loop's wire payload is verified end to end (not just the menu).
+    if (args.length > 4) setComputerUseThinking(args[4]);
     auto cases = parseJSON(readText(args[1])).array;
     foreach (index, item; cases)
     {
+        const requestedMode = "input_mode" in item.object
+            ? item["input_mode"].str : "";
+        if (requestedMode == "virtual") setComputerUseGhostMode(true);
+        else if (requestedMode == "native") setComputerUseGhostMode(false);
         auto before = GetForegroundWindow();
         Thread interrupter;
         if (auto delay = "test_abort_after_ms" in item.object)

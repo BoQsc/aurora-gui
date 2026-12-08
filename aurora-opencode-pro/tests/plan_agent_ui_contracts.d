@@ -51,6 +51,27 @@ int main()
     auto driver = new UiTestDriver(window);
     foreach (_; 0 .. 20) { root.tickTree(0.02); driver.paint(); Thread.sleep(10.msecs); }
 
+    // Plan mode lives beside Tools, to its right, and offers approval once a
+    // proposal records an open plan.
+    root.addConversationForTesting(["user", "assistant"],
+        ["Implement the requested change", "I will inspect the current source first."]);
+    root.pauseToolContinuationForTesting();
+    assert(driver.paint(), "composer did not paint");
+    auto tools = find(root, "oc-tools");
+    auto plan = find(root, "oc-planmode");
+    assert(tools !is null && plan !is null, "Tools/Plan composer controls are missing");
+    assert(tools.visible() && plan.visible(), "Tools/Plan controls are hidden");
+    assert(plan.bounds().x >= tools.bounds().x + tools.bounds().width,
+        "Plan control is not to the right of Tools");
+    root.setPlanModeForTesting(true);
+    assert(root.planModeForTesting(), "Plan control did not arm Plan mode");
+    root.injectToolResultForTesting("update_plan", "", false,
+        `{"plan":[{"id":"inspect","step":"Inspect the current source","status":"pending"}]}`);
+    root.rebuildForTesting();
+    assert(driver.paint(), "plan proposal did not paint");
+    assert(root.planApprovalControlsForTesting() == "AdR",
+        "Approval controls are not offered for the recorded plan");
+
     const prompt = root.systemPromptViewerTextForTesting();
     root.dismissPopupForTesting();
     assert(prompt.indexOf("Planning is advisory") >= 0 && prompt.indexOf("Small requests need no plan") >= 0,
@@ -67,6 +88,8 @@ int main()
 
     assert(root.providerSelectorPresentForTesting(), "Settings did not open");
     assert(find(root, "oc-provider") !is null, "Settings probe control is not visible");
+    assert(find(root, "oc-planmode-setting") !is null,
+        "The Plan mode setting is missing from Settings");
     assert(find(root, "oc-followupdivider") is null,
         "The removed follow-up option is still in Settings");
     root.dismissPopupForTesting();

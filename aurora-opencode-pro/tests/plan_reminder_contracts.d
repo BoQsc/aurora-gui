@@ -66,8 +66,27 @@ int main()
         addTool(session, "read", `{"filePath":"h` ~ to!string(i) ~ `.d"}`);
     assert(!planReminderDue(session), "reminders stay bounded within one user turn");
 
-    session.taskSteps = [TaskStep("Inspect", "completed"), TaskStep("Implement", "completed")];
-    assert(!planReminderDue(session), "a completed plan needs no upkeep reminder");
+    // A fully completed plan belongs to the previous request. It cannot silence
+    // the reminder for new work, or the next plan is only recorded once that
+    // work is already finished.
+    ChatSession completedPlan;
+    add(completedPlan, "user", "Explain where the next improvements belong.");
+    completedPlan.taskSteps = [TaskStep("Inspect", "completed"), TaskStep("Report", "completed")];
+    addTool(completedPlan, "read", `{"filePath":"a.d"}`);
+    addTool(completedPlan, "grep", `{"pattern":"x"}`);
+    assert(planReminderDue(completedPlan), "a completed plan from an earlier request is not a current plan");
+    assert(planReminderText(completedPlan).indexOf("existing plan is complete") >= 0);
+
+    ChatSession completedCurrent;
+    add(completedCurrent, "user", "Implement and verify.");
+    completedCurrent.taskSteps = [TaskStep("Implement", "in_progress")];
+    addTool(completedCurrent, "update_plan", `{"plan":[{"id":"step-1","status":"completed"}]}`);
+    completedCurrent.taskSteps = [TaskStep("Implement", "completed")];
+    assert(!planReminderDue(completedCurrent), "a freshly completed plan stays silent until work continues");
+    foreach (i; 0 .. 8)
+        addTool(completedCurrent, "read", `{"filePath":"v` ~ to!string(i) ~ `.d"}`);
+    assert(planReminderDue(completedCurrent), "work continuing after a completed plan needs a new plan");
+    assert(planReminderText(completedCurrent).indexOf("existing plan is complete") >= 0);
 
     ChatSession shell;
     add(shell, "user", "Investigate the build.");

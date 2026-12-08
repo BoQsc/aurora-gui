@@ -7,7 +7,8 @@ import toolProgressPolicy = auroraopencode.toolprogresspolicy;
 import conversationEncoding = auroraopencode.conversationencode;
 import goalMutation = auroraopencode.goalmutation;
 
-import auroraopencode.turnpolicy : TurnPolicy, TurnAction, decideTurn, hasIncompleteTaskSteps;
+import auroraopencode.turnpolicy : TurnPolicy, TurnAction, decideTurn, hasIncompleteTaskSteps,
+    dropSupersededReply;
 import auroraopencode.requestpolicy : RequestPolicy, prepareAgentRequest;
 import contextPolicy = auroraopencode.contextpolicy;
 import auroraopencode.contextpolicy : latestActualUserRequest, durableTaskPrompt,
@@ -83,9 +84,10 @@ import auroraopencode.projectinstructions : projectInstructionsSignature;
 import auroraopencode.computeruse :
     experimentalComputerUseEnabled, experimentalScreenCaptureEnabled, setScreenCaptureSetting, experimentalImageHistoryLimit,
     setComputerUseProvider, setComputerUseSetting, setComputerUseSession,
+    setComputerUseThinking,
     startComputerUseKillSwitch,
     stopComputerUseKillSwitch, computerUseAbortActive,
-    setComputerUseVirtualPointer, beginComputerUseUserRequest,
+    setComputerUseGhostMode, beginComputerUseUserRequest,
     setComputerUseExplanationOnly;
 // experimental: streaming sentence loop - the shared switch and the paragraph
 // continuation live with the loop's sentence discipline in sentenceloop.d.
@@ -116,7 +118,7 @@ import auroraopencode.taskcontinuation : taskContinuation, TaskContinuationActio
     taskBlockerError, taskInputError, taskAwaitingInput, unfinishedTask;
 import auroraopencode.goalmode : GoalCommand, GoalCommandKind, goalActive,
     clampGoalText, goalCompletionError,
-    goalContinuationInstruction, goalStallInstruction,
+    goalContinuationInstruction, goalResumeInstruction, goalStallInstruction,
     goalNeedsHumanInput, automaticGoalRequest, goalPromptBlock, maxGoalLength,
     goalIsAnswerTurn,
     parseGoalCommand,
@@ -135,7 +137,11 @@ import auroraopencode.restorestore : RestoreBundle, readRestoreBundle, readThrea
 import auroraopencode.outputguard : agentOutputIssue, outputFailurePrefix,
     outputRecoveryMarker, outputIssueDescription;
 import auroraopencode.agentloop : recoverAgent;
-import auroraopencode.planreminder : planReminderDue, planReminderText;
+// experimental: planmode - delete with source/auroraopencode/planmode.d
+import auroraopencode.planmode : experimentalPlanModeEnabled,
+    planModeProposalReady, setPlanModeSetting;
+import auroraopencode.planreminder : planReminderDue, planReminderText,
+    planTurnState;
 import auroraopencode.outputrecovery : answerReplayed, outputRecoveryCount,
     maxOutputRecoveries, auditStallIssue, goalAuditRecoveryCount,
     outputRecoveryAllowed, unfinishedTaskRecoveryInstruction;
@@ -149,6 +155,8 @@ import auroraopencode.buttonsuggest : ButtonSuggestion,
 import auroraopencode.composersuggestion : cleanComposerSuggestion,
     composerSuggestionCanRequest, composerSuggestionInstruction,
     composerSuggestionTriggerReady;
+import auroraopencode.slashtemplate : TemplateEntry, filterTemplates,
+    slashTokenAt, slashTokenEnd;
 import auroraopencode.followups : cleanFollowUps, followUpInstruction,
     withImperativeDefaults;
 import auroraopencode.toolscheduler : scheduleToolBatch, toolWorkspaceRevision, invalidateToolWorkspace;
@@ -4999,7 +5007,7 @@ private string humanToolTitle(string toolName)
         // experimental: computer use - delete with
         // source/auroraopencode/computeruse.d
         case "computer":
-            return "Computer";
+            return "Computer use";
         case "process":
             return "Process";
         case "tool_status":
@@ -9940,6 +9948,11 @@ private final class ChatInput : TextArea
     // (and the box was already reverted by the handler).
     bool delegate(string before, string after) onLargePaste;
     bool delegate() onImagePaste;
+    // "/" template selector: the owner supplies the templates the empty state
+    // already offers, and is told which subset to display as the user types.
+    TemplateEntry[] delegate() onSlashTemplates;
+    void delegate(const(string)[] labels, const(string)[] prompts, int selected,
+        string query) onSlashMenuChanged;
 
     // Dimmed guess at the user's next message. It is painted only while the box
     // is empty, Tab accepts it, and typing or sending discards it.
@@ -9952,6 +9965,18 @@ private final class ChatInput : TextArea
     private int _busyFrame;
     private static immutable string[] busyFrames = [".  ", ".. ", "...", ".. "];
     private static immutable int suggestionInset = 6;
+
+    // Slash template selector state. The token range is remembered so a choice
+    // replaces exactly what the user typed after the slash.
+    private bool _slashActive;
+    private TemplateEntry[] _slashMatches;
+    private int _slashSelected;
+    private string _slashQuery;
+    private size_t _slashTokenStart;
+    private size_t _slashTokenEnd;
+    // Escape hides the selector for the current token. The key includes the
+    // token start and query, so typing again (or editing the token) reopens it.
+    private string _slashDismissed;
 
     this()
     {
@@ -9982,6 +10007,143 @@ private final class ChatInput : TextArea
         _busyElapsed = 0;
         _busyFrame = 0;
         invalidate();
+    }
+
+    /// Whether the "/" template selector is showing.
+    bool slashMenuVisible() const
+    {
+        return _slashActive && _slashMatches.length > 0;
+    }
+
+    /// Recompute the "/" selector from the current text and caret. A leading
+    /// slash opens the list; every further character filters it.
+    void refreshSlashMenu()
+    {
+        size_t start;
+        string query;
+        if (onSlashTemplates is null ||
+            !slashTokenAt(textView(), cursorIndex(), start, query))
+        {
+            // Leaving the token re-arms the selector, so deleting the slash
+            // and typing a fresh one opens the list again.
+            _slashDismissed = "";
+            closeSlashMenu();
+            return;
+        }
+        const tokenKey = to!string(start) ~ ":" ~ query;
+        if (_slashDismissed == tokenKey)
+        {
+            closeSlashMenu();
+            return;
+        }
+        auto matches = filterTemplates(onSlashTemplates(), query);
+        if (matches.length == 0)
+        {
+            closeSlashMenu();
+            return;
+        }
+        const queryChanged = !_slashActive || query != _slashQuery;
+        _slashTokenStart = start;
+        _slashTokenEnd = slashTokenEnd(textView(), start, cursorIndex());
+        _slashQuery = query;
+        _slashMatches = matches;
+        _slashActive = true;
+        int selected = queryChanged ? 0 : _slashSelected;
+        if (selected >= cast(int) matches.length)
+            selected = cast(int) matches.length - 1;
+        if (selected < 0) selected = 0;
+        _slashSelected = selected;
+        notifySlashMenu();
+    }
+
+    /// Move the highlight through the visible templates, wrapping at the ends.
+    void stepSlashTemplate(int delta)
+    {
+        if (!slashMenuVisible()) return;
+        const count = cast(int) _slashMatches.length;
+        _slashSelected = (_slashSelected + delta) % count;
+        if (_slashSelected < 0) _slashSelected += count;
+        notifySlashMenu();
+    }
+
+    /// Insert the template at `index`, replacing the slash token and anything
+    /// typed after it. Returns true when a template was chosen.
+    bool chooseSlashTemplate(int index)
+    {
+        if (!_slashActive || index < 0 ||
+            index >= cast(int) _slashMatches.length)
+            return false;
+        auto prompt = _slashMatches[index].prompt;
+        if (prompt.length == 0) prompt = _slashMatches[index].label;
+        const start = _slashTokenStart;
+        const finish = _slashTokenEnd;
+        dismissSlashMenu();
+        setSelection(start, finish > start ? finish : start);
+        if (prompt.length > 0) insertTextAtCursor(toUTF32(prompt));
+        requestFocus();
+        return true;
+    }
+
+    /// Hide the selector without touching the typed text. Used by programmatic
+    /// prefill and by the owner when a starter pill supplies the prompt.
+    void dismissSlashMenu()
+    {
+        const wasVisible = _slashActive || _slashMatches.length > 0;
+        _slashActive = false;
+        _slashMatches = null;
+        _slashSelected = 0;
+        _slashQuery = "";
+        if (wasVisible) notifySlashMenu();
+    }
+
+    /// A pointer press outside the selector removes exactly the slash token
+    /// that opened it and hides the list. The rest of the prompt is untouched.
+    void dismissSlashFromPointer()
+    {
+        if (!slashMenuVisible()) return;
+        const start = _slashTokenStart;
+        const finish = _slashTokenEnd;
+        dismissSlashMenu();
+        if (finish > start && finish <= textView().length)
+        {
+            setSelection(start, finish);
+            insertTextAtCursor(null);
+        }
+    }
+
+    private void closeSlashMenu()
+    {
+        if (!_slashActive && _slashMatches.length == 0) return;
+        dismissSlashMenu();
+    }
+
+    private void notifySlashMenu()
+    {
+        if (onSlashMenuChanged is null) return;
+        string[] labels;
+        string[] prompts;
+        if (slashMenuVisible())
+            foreach (entry; _slashMatches)
+            {
+                labels ~= entry.label;
+                prompts ~= entry.prompt;
+            }
+        onSlashMenuChanged(labels, prompts,
+            slashMenuVisible() ? _slashSelected : -1, _slashQuery);
+    }
+
+    /// Test-only: index the selector currently highlights, or -1 when hidden.
+    int slashSelectedForTesting() const
+    {
+        return slashMenuVisible() ? _slashSelected : -1;
+    }
+
+    /// Test-only: labels the selector currently offers.
+    string[] slashLabelsForTesting() const
+    {
+        string[] labels;
+        foreach (entry; _slashMatches) labels ~= entry.label;
+        return labels;
     }
 
     /// Tab inserts the suggestion only while the box is still empty.
@@ -10035,6 +10197,42 @@ private final class ChatInput : TextArea
 
     override bool onKeyDown(ref Event event)
     {
+        // The slash selector owns navigation keys while it is open, so Enter
+        // inserts the highlighted template instead of sending the slash text.
+        if (slashMenuVisible())
+        {
+            if (event.key == Key.escape)
+            {
+                _slashDismissed = to!string(_slashTokenStart) ~ ":" ~
+                    _slashQuery;
+                dismissSlashMenu();
+                return true;
+            }
+            if (!event.control() && !event.meta())
+            {
+                if (event.key == Key.up)
+                {
+                    stepSlashTemplate(-1);
+                    return true;
+                }
+                if (event.key == Key.down)
+                {
+                    stepSlashTemplate(1);
+                    return true;
+                }
+                if (event.key == Key.enter && !event.shift() &&
+                    !event.alt())
+                {
+                    chooseSlashTemplate(_slashSelected);
+                    return true;
+                }
+                if (event.key == Key.tab && !event.shift())
+                {
+                    chooseSlashTemplate(_slashSelected);
+                    return true;
+                }
+            }
+        }
         if (event.key == Key.tab && !event.shift() && !event.control() &&
             !event.meta())
         {
@@ -10053,8 +10251,16 @@ private final class ChatInput : TextArea
         // experimental: attachments - intercept Ctrl+V so a large paste is
         // pulled out into a text attachment instead of flooding the text box.
         if ((event.control() || event.meta()) && event.key == Key.v)
-            return handlePaste();
-        return super.onKeyDown(event);
+        {
+            const handled = handlePaste();
+            refreshSlashMenu();
+            return handled;
+        }
+        const handled = super.onKeyDown(event);
+        // Moving the caret, deleting or undoing can enter or leave a slash
+        // token, so re-evaluate the selector after every ordinary key.
+        refreshSlashMenu();
+        return handled;
     }
 
     // experimental: attachments - paste through handlePaste so a large
@@ -10120,7 +10326,12 @@ private final class ChatInput : TextArea
     {
         // Typing supersedes a guess made for the previous reply.
         if (_suggestion.length > 0) setSuggestion("");
-        return super.onTextInput(event);
+        // A new character is a fresh request: it reopens a selector that
+        // Escape had hidden for the previous query.
+        _slashDismissed = "";
+        const handled = super.onTextInput(event);
+        refreshSlashMenu();
+        return handled;
     }
 
     protected override void onTick(double deltaSeconds)
@@ -11322,6 +11533,328 @@ private final class ComposerSuggestionButton : Button
         canvas.drawLine(Point(cx - 6, cy), Point(cx + 6, cy), mark, 1);
         canvas.drawLine(Point(cx - 3, cy - 3), Point(cx + 3, cy + 3), mark, 1);
         canvas.drawLine(Point(cx + 3, cy - 3), Point(cx - 3, cy + 3), mark, 1);
+    }
+}
+
+/// Floating selector for the composer's "/" templates. It lists the same
+/// starter prompts the empty ("What can I help you with?") state offers,
+/// filtered by what the user typed after the slash. The composer keeps
+/// keyboard focus; Up/Down/Enter/Escape are handled there, while this overlay
+/// paints the list and accepts pointer choices. It is an overlay child of the
+/// transcript viewport and pointer-transparent outside its panel.
+private final class SlashTemplateMenu : Widget, PopupSurface
+{
+    private static immutable int panelMaxWidth = 520;
+    private static immutable int panelMargin = 16;
+    private static immutable int panelPad = 6;
+    private static immutable int rowHeight = 34;
+    private static immutable int headerHeight = 34;
+    private static immutable int maxVisibleRows = 7;
+    private static immutable int bottomGap = 10;
+
+    void delegate(int index) onChoose;
+    void delegate(int delta) onStep;
+    // A pointer press outside the panel removes the typed slash token; a
+    // non-pointer dismissal (Escape or focus loss) only hides the selector.
+    void delegate(bool pointer) onDismissed;
+
+    private string[] _labels;
+    private string[] _prompts;
+    private string[] _details;
+    private int _selected;
+    private int _firstVisible;
+    private int _hover = -1;
+    private string _query;
+    private Rect _panelRect;
+    private Rect[] _rowRects;
+    private int[] _rowEntries;
+
+    this()
+    {
+        setId("oc-slash-menu");
+        layoutHints().excludeFromLayout = true;
+        layoutHints().overlayFillParent = true;
+        layoutHints().allowOverflow = true;
+    }
+
+    bool shown() const @safe pure nothrow @nogc
+    {
+        return _labels.length > 0;
+    }
+
+    void clear()
+    {
+        if (_labels.length == 0) return;
+        _labels = null;
+        _prompts = null;
+        _details = null;
+        _selected = -1;
+        _firstVisible = 0;
+        _hover = -1;
+        _query = "";
+        _panelRect = Rect.init;
+        _rowRects = null;
+        _rowEntries = null;
+        invalidate();
+    }
+
+    void setEntries(const(string)[] labels, const(string)[] prompts,
+        int selected, string query)
+    {
+        if (sameStrings(_labels, labels) && sameStrings(_prompts, prompts) &&
+            _selected == selected && _query == query)
+            return;
+        _labels = labels.dup;
+        _prompts = prompts.length == labels.length ? prompts.dup : null;
+        _details.length = 0;
+        foreach (index; 0 .. _labels.length)
+            _details ~= detailFor(cast(int) index);
+        _selected = selected;
+        _query = query;
+        _hover = -1;
+        _firstVisible = 0;
+        invalidate();
+    }
+
+    Rect panelBoundsForTesting() const { return _panelRect; }
+    int selectedForTesting() const { return _selected; }
+    int countForTesting() const { return cast(int) _labels.length; }
+
+    Rect rowBoundsForTesting(int row) const
+    {
+        return row >= 0 && row < cast(int) _rowRects.length
+            ? _rowRects[row] : Rect.init;
+    }
+
+    int rowEntryForTesting(int row) const
+    {
+        return row >= 0 && row < cast(int) _rowEntries.length
+            ? _rowEntries[row] : -1;
+    }
+
+    /// Whether a global pointer press belongs to the selector's panel. The
+    /// window asks this before dispatching an outside press.
+    override bool popupContains(Point globalPoint) const
+        @safe pure nothrow @nogc
+    {
+        if (!shown()) return false;
+        const origin = globalOrigin();
+        return _panelRect.contains(Point(globalPoint.x - origin.x,
+            globalPoint.y - origin.y));
+    }
+
+    /// An outside press closes the selector and clears the slash token, then
+    /// falls through so the same click still reaches the widget underneath.
+    override bool dismissPopupForPointer(Point globalPoint, MouseButton button)
+    {
+        if (onDismissed !is null) onDismissed(true);
+        return false;
+    }
+
+    /// The selector has no anchor toggle that should swallow its own press.
+    override bool togglePressMatches(Point globalPoint, MouseButton button)
+    {
+        return false;
+    }
+
+    /// Dismiss without a pointer press, e.g. Escape or when the window loses
+    /// focus. The typed slash stays in the composer.
+    override void dismissPopup()
+    {
+        if (onDismissed !is null) onDismissed(false);
+    }
+
+    private static bool sameStrings(const(string)[] a, const(string)[] b)
+    {
+        if (a.length != b.length) return false;
+        foreach (index; 0 .. a.length)
+            if (a[index] != b[index]) return false;
+        return true;
+    }
+
+    /// The muted preview beside a label: the inserted prompt's first line,
+    /// omitted when it would only repeat the label.
+    private string detailFor(int index) const
+    {
+        auto prompt = _prompts.length == _labels.length ? _prompts[index] : "";
+        foreach (offset, ch; prompt)
+            if (ch == '\n' || ch == '\r')
+            {
+                prompt = prompt[0 .. offset];
+                break;
+            }
+        prompt = prompt.strip;
+        if (prompt.length == 0 || prompt == _labels[index].strip) return "";
+        enum int maxDetail = 96;
+        return prompt.length > maxDetail ? prompt[0 .. maxDetail] ~ "…" : prompt;
+    }
+
+    private int rowAt(Point position) const
+    {
+        foreach (index, rect; _rowRects)
+            if (rect.contains(position)) return cast(int) index;
+        return -1;
+    }
+
+    protected override Size onMeasure(Size available)
+    {
+        // The overlay fills its parent and takes its bounds from the layout
+        // pass; it never contributes an intrinsic size.
+        return available;
+    }
+
+    protected override void onPaint(ref Canvas canvas)
+    {
+        if (_labels.length == 0)
+        {
+            _panelRect = Rect.init;
+            _rowRects = null;
+            _rowEntries = null;
+            return;
+        }
+        const viewWidth = bounds().width;
+        const viewHeight = bounds().height;
+        if (viewWidth <= 0 || viewHeight <= 0) return;
+        const count = cast(int) _labels.length;
+        const rows = minInt(count, maxVisibleRows);
+        const width = minInt(panelMaxWidth, viewWidth - panelMargin * 2);
+        if (width < 160) return;
+        const height = headerHeight + panelPad * 2 + rows * rowHeight;
+        const x = maxInt(0, (viewWidth - width) / 2);
+        const y = maxInt(8, viewHeight - height - bottomGap);
+        _panelRect = Rect(x, y, width, height);
+
+        const palette = theme();
+        canvas.drawRoundedRect(_panelRect, maxInt(6, palette.cornerRadius),
+            opencodeElevated, opencodeBorder, 1);
+
+        // Keep the highlighted row in the visible window as the keyboard moves.
+        if (_selected < _firstVisible) _firstVisible = _selected;
+        if (_selected >= _firstVisible + rows)
+            _firstVisible = _selected - rows + 1;
+        _firstVisible = maxInt(0, minInt(_firstVisible, count - rows));
+
+        const headerY = y + panelPad;
+        const headerRect = Rect(x + panelPad + 8, headerY,
+            maxInt(1, width - 2 * (panelPad + 8)), headerHeight);
+        const headerText = _query.length > 0 ? "Templates  /" ~ _query
+            : "Templates";
+        canvas.drawTextInRect(headerRect, toUTF32(headerText), opencodeText,
+            1, HorizontalAlign.left, VerticalAlign.middle, true,
+            FontRole.ui, cast(FontFace) theme().uiFont);
+        const hintRect = Rect(x + width / 2, headerY,
+            maxInt(1, width / 2 - panelPad - 8), headerHeight);
+        canvas.drawTextInRect(hintRect,
+            toUTF32("↑↓ select  ·  Enter insert  ·  Esc close"),
+            opencodeMuted, 1, HorizontalAlign.right, VerticalAlign.middle,
+            true, FontRole.ui, cast(FontFace) theme().uiFont);
+
+        _rowRects.length = 0;
+        _rowEntries.length = 0;
+        foreach (row; 0 .. rows)
+        {
+            const entry = _firstVisible + row;
+            const rowRect = Rect(x + panelPad,
+                headerY + headerHeight + row * rowHeight,
+                maxInt(1, width - 2 * panelPad), rowHeight);
+            const chosen = entry == _selected;
+            const active = chosen || entry == _hover;
+            if (active)
+            {
+                canvas.fillRoundedRect(
+                    Rect(rowRect.x + 2, rowRect.y + 2, rowRect.width - 4,
+                        rowRect.height - 4),
+                    maxInt(3, palette.cornerRadius - 3),
+                    chosen ? opencodeSelection : palette.buttonHover);
+            }
+            if (chosen)
+                canvas.fillRect(Rect(rowRect.x + 2, rowRect.y + 7, 2,
+                    maxInt(2, rowRect.height - 14)), opencodeAccent);
+            const labelWidth = maxInt(1, rowRect.width * 55 / 100);
+            const labelRect = Rect(rowRect.x + 12, rowRect.y, labelWidth,
+                rowRect.height);
+            canvas.drawTextInRect(labelRect, toUTF32(_labels[entry]),
+                active ? opencodeText : opencodeMuted, 1,
+                HorizontalAlign.left, VerticalAlign.middle, true,
+                FontRole.ui, cast(FontFace) theme().uiFont);
+            const detail = _details.length == _labels.length
+                ? _details[entry] : "";
+            if (detail.length > 0)
+            {
+                const detailX = rowRect.x + 12 + labelWidth + 10;
+                const detailWidth = maxInt(0,
+                    rowRect.x + rowRect.width - 12 - detailX);
+                if (detailWidth > 0)
+                    canvas.drawTextInRect(
+                        Rect(detailX, rowRect.y, detailWidth, rowRect.height),
+                        toUTF32(detail),
+                        active ? opencodeText : opencodeMuted, 1,
+                        HorizontalAlign.right, VerticalAlign.middle, true,
+                        FontRole.ui, cast(FontFace) theme().uiFont);
+            }
+            _rowRects ~= rowRect;
+            _rowEntries ~= entry;
+        }
+    }
+
+    override bool onMouseMove(ref Event event)
+    {
+        const row = shown() && _panelRect.contains(event.position)
+            ? rowAt(event.position) : -1;
+        if (row >= 0)
+        {
+            const entry = _rowEntries[row];
+            if (_hover != entry)
+            {
+                _hover = entry;
+                invalidate();
+            }
+            setCursor(CursorKind.hand);
+            return false;
+        }
+        if (_hover != -1)
+        {
+            _hover = -1;
+            invalidate();
+        }
+        if (shown() && _panelRect.contains(event.position))
+            setCursor(CursorKind.arrow);
+        return false;
+    }
+
+    protected override void onMouseLeave()
+    {
+        if (_hover == -1) return;
+        _hover = -1;
+        invalidate();
+    }
+
+    override bool onMouseDown(ref Event event)
+    {
+        if (!shown() || event.button != MouseButton.left ||
+            !_panelRect.contains(event.position)) return false;
+        const row = rowAt(event.position);
+        if (row >= 0 && onChoose !is null)
+            onChoose(_rowEntries[row]);
+        // A press on the panel's header or padding belongs to the selector and
+        // must not fall through to the transcript underneath.
+        return true;
+    }
+
+    override bool onMouseWheel(ref Event event)
+    {
+        if (!shown() || !_panelRect.contains(event.position)) return false;
+        if (event.wheelY == 0) return false;
+        if (onStep !is null) onStep(event.wheelY > 0 ? -1 : 1);
+        return true;
+    }
+
+    /// Pointer-transparent outside the panel so the transcript underneath keeps
+    /// receiving clicks, hovers and wheel scrolling.
+    override bool hoverTransparentAt(Point localPoint) const
+        @safe pure nothrow @nogc
+    {
+        return !_panelRect.contains(localPoint);
     }
 }
 
@@ -14507,6 +15040,11 @@ public final class OpenCodeRoot : VBox
     private Button _modelButton;
     private ThinkingControl _thinkingBox;
     private CheckBox _toolsBox;
+    // experimental: planmode - user-triggered propose-before-editing.
+    private CheckBox _planModeBox;
+    private Button _approvePlanButton;
+    private Button _adjustPlanButton;
+    private Button _rejectPlanButton;
 
     private KeyStatusBadge _keyBadge;
     private Label _status;
@@ -14572,6 +15110,11 @@ private string _suggestExcludeId;
     // Starter buttons the user added from generated suggestions this run; kept
     // alongside the built-in pills by `configureIntroSuggestions`.
     private ButtonSuggestion[] _introCustomButtons;
+    // Templates offered by the composer's "/" selector. Built from the same
+    // starters as the empty state so both surfaces list identical prompts.
+    private TemplateEntry[] _slashTemplates;
+    // The floating list the composer updates while a slash token is active.
+    private SlashTemplateMenu _slashMenu;
     // The Changes dialog remembers its timeline scale when a diff is opened
     // and the user returns. Ten-minute buckets keep one focused burst of agent
     // work together while still making pauses between bursts visible.
@@ -14753,6 +15296,10 @@ private string _suggestExcludeId;
     // waits for the full exploration checkpoint; strict plan mode gates at the
     // earlier threshold.
     private static immutable int planGateExplorationCalls = explorationCheckpointCalls;
+    // Test-only compatibility for the tracked-plan smoke fixture. Product plans
+    // are advisory ("a tool, not a gate"), so this flag is set only by the test
+    // hook below and never changes ordinary user behavior.
+    private bool _strictPlanTestMode;
     // A recorded plan only helps while it stays current. A plan with unfinished
     // steps that runs this many tool results without an update_plan call has
     // drifted from the actual work: the reminder repeats once per window while
@@ -15411,15 +15958,21 @@ private string _suggestExcludeId;
         setScreenCaptureSetting(_settings.experimentalScreenCapture);
         // experimental: streaming sentence loop
         setSentenceLoopSetting(_settings.experimentalReactiveParagraph);
-        setComputerUseVirtualPointer(
+        setComputerUseGhostMode(
             _settings.experimentalComputerUseVirtualPointer);
         // experimental: orchestrator - apply the persisted switch before any
         // toolset/prompt build.
         setOrchestratorSetting(_settings.experimentalOrchestrator);
+        // experimental: planmode - apply the persisted switch before any
+        // prompt build.
+        setPlanModeSetting(_settings.experimentalPlanMode);
 
         // The subagent action needs the provider; hand it over with the switch.
         setComputerUseProvider(_settings.baseUrl, _settings.apiKey,
             _settings.model);
+        // Computer-use model rounds use their own Thinking level when one is
+        // chosen; empty follows each conversation's own mode.
+        setComputerUseThinking(_settings.computerThinking);
         if (experimentalScreenCaptureEnabled()) startComputerUseKillSwitch();
         else stopComputerUseKillSwitch();
         _projectState = loadProjects();
@@ -18296,6 +18849,23 @@ private string _suggestExcludeId;
                 : "Tools disabled.");
         };
 
+        // experimental: planmode - the user arms Plan mode for this
+        // conversation. While armed, mutating tools are refused and the agent
+        // stops after proposing. Delete with planmode.d.
+        _planModeBox = composerControls.add(new CheckBox("Plan"));
+        _planModeBox.setId("oc-planmode");
+        hugCheckBoxLabel(_planModeBox, "Plan");
+        _planModeBox.onChanged = delegate(bool value) { togglePlanMode(value); };
+        _approvePlanButton = composerControls.add(new Button("Approve"));
+        _approvePlanButton.setId("oc-plan-approve");
+        _approvePlanButton.onClick = delegate() { approvePlanMode(); };
+        _adjustPlanButton = composerControls.add(new Button("Adjust"));
+        _adjustPlanButton.setId("oc-plan-adjust");
+        _adjustPlanButton.onClick = delegate() { adjustPlanMode(); };
+        _rejectPlanButton = composerControls.add(new Button("Reject"));
+        _rejectPlanButton.setId("oc-plan-reject");
+        _rejectPlanButton.onClick = delegate() { rejectPlanMode(); };
+
 
         // Push the conversation timer to the right edge of the footer so it is
         // always visible, even when a long model name and the toggles fill the
@@ -18647,6 +19217,25 @@ private string _suggestExcludeId;
             closeChatSearch();
         };
 
+        // "/" template selector: floats above the composer, over the bottom of
+        // the transcript, and lists the same starters the empty state offers.
+        _slashMenu = _messagesScroll.add(new SlashTemplateMenu());
+        _slashMenu.setVisible(false);
+        _slashMenu.onChoose = delegate(int index)
+        {
+            if (_input !is null) _input.chooseSlashTemplate(index);
+        };
+        _slashMenu.onStep = delegate(int delta)
+        {
+            if (_input !is null) _input.stepSlashTemplate(delta);
+        };
+        _slashMenu.onDismissed = delegate(bool pointer)
+        {
+            if (_input is null) return;
+            if (pointer) _input.dismissSlashFromPointer();
+            else _input.dismissSlashMenu();
+        };
+
         _input = new ChatInput();
         _input.setId("oc-input");
         _input.setShowBorder(false);
@@ -18654,7 +19243,7 @@ private string _suggestExcludeId;
         _input.setFocusDecoration(false);
         _input.setPadding(6);
         _input.setWordWrap(true);
-        _input.setPlaceholder("Ask anything…  @file · /goal · /btw · /review");
+        _input.setPlaceholder("Ask anything…  / for templates · @file · /goal · /btw · /review");
         _input.onSendRequested = delegate()
         {
             if (_input.textUtf8().strip().length == 0 &&
@@ -18676,6 +19265,25 @@ private string _suggestExcludeId;
         _input.onSuggestionChanged = delegate(string value)
         {
             if (_execution !is null) _execution.suggestionText = value;
+        };
+        // "/" templates come from the same starter set as the empty state, so
+        // the two discovery surfaces can never drift apart.
+        _input.onSlashTemplates = delegate()
+        {
+            return _slashTemplates;
+        };
+        _input.onSlashMenuChanged = delegate(const(string)[] labels,
+            const(string)[] prompts, int selected, string query)
+        {
+            if (_slashMenu is null) return;
+            if (labels.length == 0)
+            {
+                _slashMenu.clear();
+                _slashMenu.setVisible(false);
+                return;
+            }
+            _slashMenu.setEntries(labels, prompts, selected, query);
+            _slashMenu.setVisible(true);
         };
         // experimental: attachments - turn a large paste into a text chip.
         _input.onLargePaste = delegate(string before, string after)
@@ -18766,6 +19374,7 @@ private string _suggestExcludeId;
         _goalCenter.layoutHints().preferredHeight = GoalBar.layoutHeight;
         _goalCenter.layoutHints().minHeight = GoalBar.layoutHeight;
         updateGoalBar();
+        updatePlanControls();
 
         chatPanel.add(_messagesScroll);
         chatPanel.add(_goalCenter);
@@ -21215,6 +21824,7 @@ private string _suggestExcludeId;
     /// actually has checklist steps.
     private void updatePlanPanel()
     {
+        updatePlanControls();
         if (_planPanel is null) return;
         if (!_settings.detachedPlan || _current < 0)
         {
@@ -21227,6 +21837,102 @@ private string _suggestExcludeId;
             true, false,
             subagentEntriesFor(*session), conversationPlans(*session),
             _settings.planHistoryStrip,session.id);
+    }
+
+    // experimental: planmode - the gate's composer UI. Delete with planmode.d.
+    private ChatSession* planModeSession()
+    {
+        if (_current < 0 || _current >= cast(int) _sessions.length) return null;
+        return &_sessions[_current];
+    }
+
+    /// Reflect the armed conversation in the composer: the Plan switch, the
+    /// approval controls once a plan exists, and the placeholder hint.
+    private void updatePlanControls()
+    {
+        if (_planModeBox is null) return;
+        const available = experimentalPlanModeEnabled();
+        _planModeBox.setVisible(available);
+        const session = planModeSession();
+        const armed = available && session !is null && session.planMode;
+        _planModeBox.setChecked(armed, false);
+        const proposing = armed && planModeProposalReady(*session);
+        _approvePlanButton.setVisible(proposing);
+        _adjustPlanButton.setVisible(proposing);
+        _rejectPlanButton.setVisible(proposing);
+        if (_input !is null && !turnIsBusy())
+            _input.setPlaceholder(armed
+                ? "Plan mode: investigate and propose — no edits yet…"
+                : "Ask anything…  @file · /goal · /btw · /review");
+    }
+
+    private void togglePlanMode(bool value)
+    {
+        if (!experimentalPlanModeEnabled())
+        {
+            _planModeBox.setChecked(false, false);
+            return;
+        }
+        auto session = planModeSession();
+        if (session is null) return;
+        if (turnIsBusy())
+        {
+            _planModeBox.setChecked(session.planMode, false);
+            updateStatus("Finish or stop the current turn before changing Plan mode.");
+            return;
+        }
+        session.planMode = value;
+        publishThreadUpdated(*session);
+        markDirty();
+        updatePlanControls();
+        updateStatus(value
+            ? "Plan mode on: the agent investigates and proposes; edits wait for approval."
+            : "Plan mode off.");
+    }
+
+    /// Approval lifts the gate and resumes the agent on the same branch, so the
+    /// approved plan actually runs instead of leaving the conversation idle.
+    private void approvePlanMode()
+    {
+        auto session = planModeSession();
+        if (session is null || !session.planMode) return;
+        session.planMode = false;
+        publishThreadUpdated(*session);
+        markDirty();
+        updatePlanControls();
+        int reply = -1;
+        foreach_reverse (index; activeMessagePath(*session))
+            if (session.messages[index].role == "assistant" &&
+                !session.messages[index].failed)
+            {
+                reply = cast(int) index;
+                break;
+            }
+        if (reply >= 0 && prepareContinue(_current, reply))
+        {
+            startChatRequest(_current);
+            return;
+        }
+        updateStatus("Plan approved. Send a message to start the approved work.");
+    }
+
+    private void adjustPlanMode()
+    {
+        if (_input is null) return;
+        _input.setText("Change the plan: ");
+        _input.requestFocus();
+        updateStatus("Describe the change; the revised plan still needs approval.");
+    }
+
+    private void rejectPlanMode()
+    {
+        auto session = planModeSession();
+        if (session is null) return;
+        session.planMode = false;
+        publishThreadUpdated(*session);
+        markDirty();
+        updatePlanControls();
+        updateStatus("Plan rejected. Nothing was changed.");
     }
 
 
@@ -21341,6 +22047,16 @@ private string _suggestExcludeId;
             extraPrompts.put(suggestion);
         }
         _introOverlay.setExtras(extraLabels.data, extraPrompts.data);
+
+        // The "/" selector offers every starter, including the historical ones
+        // folded behind "More" and the session's user-added buttons.
+        TemplateEntry[] templates;
+        foreach (index; 0 .. labels.data.length)
+            templates ~= TemplateEntry(labels.data[index], prompts.data[index]);
+        foreach (index; 0 .. extraLabels.data.length)
+            templates ~= TemplateEntry(extraLabels.data[index],
+                extraPrompts.data[index]);
+        _slashTemplates = templates;
     }
 
     /// Apply a pill toggle to the composer: a newly selected pill prepends its
@@ -21350,6 +22066,7 @@ private string _suggestExcludeId;
     private void applyIntroSuggestion(string prompt, bool selected)
     {
         if (_input is null) return;
+        _input.dismissSlashMenu();
         string current = _input.textUtf8();
         if (_introInserted.length > 0 && hasPrefix(current, _introInserted))
             current = current[_introInserted.length .. $];
@@ -21546,6 +22263,8 @@ const excludeId = _current >= 0 && _current < cast(int) _sessions.length
             }
         _introCustomButtons ~= option;
         configureIntroSuggestions();
+        // Keep an already-open "/" list in step with the new starter.
+        if (_input !is null) _input.refreshSlashMenu();
         setSuggestionStatus("Added \"" ~ option.label ~ "\" as a button.");
     }
 
@@ -23027,8 +23746,12 @@ private void pollButtonSuggestionRequest()
             // turn is the exception: however it died, the user must always be
             // able to send it again, so it keeps its Retry pill even when it had
             // requested tools.
-            if (!turnBusy && message.role == "assistant" &&
-                (message.toolCalls.length == 0 || message.failed))
+            // A failed reply keeps its Retry pill even while an automatic
+            // re-send is armed: arming it marks the turn busy, but the reader
+            // must still be able to stop that retry from the same pill.
+            if (message.role == "assistant" &&
+                (message.failed ||
+                 (!turnBusy && message.toolCalls.length == 0)))
             {
                 applyReplyActions(bubble, _current, messageIndex);
                 pillApplied = true;
@@ -23302,7 +24025,7 @@ private void pollButtonSuggestionRequest()
         // without the "Writing…" wording, which read like a file write and
         // vanished at completion (the Thinking header's token count now carries
         // that progress signal).
-        setActivity(sessionThinkingMode(*session) != "off"
+        setActivity(requestThinkingMode(*session) != "off"
             ? "Thinking…" : "Waiting for the model…");
         // Rebuild rather than appending the bubble directly: a row already
         // pinned for a previous phase (e.g. "Waiting for the model…") would
@@ -23513,6 +24236,22 @@ private void pollButtonSuggestionRequest()
         {
             auto message = &_sessions[sessionIndex].messages[$ - 1];
 
+            // An explicit request for one JSON value is delivered exactly: a
+            // surrounding preface is presentation only. The provider text is
+            // retained so history and diagnostics never lose it.
+            if (!cancelled && !message.toolCalls.length)
+            {
+                import auroraopencode.answercontract : normalizedJsonAnswer;
+                import auroraopencode.contextpolicy : currentResponseRequest;
+                const normalized = normalizedJsonAnswer(
+                    currentResponseRequest(_sessions[sessionIndex]),
+                    message.content);
+                if (normalized != message.content)
+                {
+                    message.providerContent = message.content;
+                    message.content = normalized;
+                }
+            }
             if (message.time.length == 0) message.time = currentTimestamp();
             message.finishReason = cancelled ? "cancelled" : finishReason;
             if (completionTokens > 0 || totalTokens > 0)
@@ -23603,6 +24342,11 @@ private void pollButtonSuggestionRequest()
             publishThreadUpdated(*session); markDirty();
             return;
         }
+        // A premature answer the outcome ledger rejected is replaced by the
+        // continuation's answer; keeping both produced two responses per turn.
+        if (decision.continues() && decision.supersedeReply &&
+            dropSupersededReply(*session) > 0)
+            rebuildMessageColumn();
         if (decision.recordedSummary.length)
         {
             ChatMessage summary;
@@ -24110,6 +24854,34 @@ private void pollButtonSuggestionRequest()
         if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length) return;
         recordRequestTokenUsage(event.requestId, event.totalTokens,
             event.promptTokens, event.completionTokens);
+        // A progress audit is not a malformed provider reply. Spend one
+        // bounded recovery turn on a concrete action and keep the delivered
+        // reply, the task and the user's goal intact. The goal is never paused
+        // or completed here.
+        if (auditStallIssue(event.outputIssue))
+        {
+            auto session = &_sessions[sessionIndex];
+            if (goalActive(*session))
+            {
+                const round = goalAuditRecoveryCount(*session);
+                const recovery = recoverAgent(*session, "goal_without_action", round);
+                ChatMessage guidance;
+                guidance.role = "user"; guidance.internal = true;
+                guidance.time = currentTimestamp();
+                guidance.content = recovery.guidance ~ goalStallInstruction(*session, round);
+                appendMessage(*session, guidance);
+                ++session.goalTurns;
+                session.turnStatus = "running"; session.taskStatus = "active";
+                setTurnActiveMarker(true, session.id);
+                publishThreadUpdated(*session);
+                rebuildMessageColumn();
+                markDirty();
+                setTurnInFlight(true);
+                scheduleAgentContinuation(sessionIndex, recovery.delayMs);
+                updateStatus("Recovering the goal…");
+                return;
+            }
+        }
         failAssistantMessage(outputFailurePrefix ~ outputIssueDescription(event.outputIssue), false);
         rebuildMessageColumn();
     }
@@ -24295,6 +25067,8 @@ private void pollButtonSuggestionRequest()
         changeContext.diagnosticReadOnly = _execution.diagnosticActive;
         import auroraopencode.executioncontrol : desktopRestricted;
         changeContext.desktopRestricted = desktopRestricted(_sessions[sessionIndex]);
+        changeContext.planMode = _sessions[sessionIndex].planMode &&
+            experimentalPlanModeEnabled();
 
         changeContext.developerCaptured = true;
         // Resolve through the tool-source handler: production returns the same
@@ -24328,7 +25102,18 @@ private void pollButtonSuggestionRequest()
             _observedWorkspaceRevisions[revisionKey] = toolWorkspaceRevision(workspace);
         auto receiver = _client;
         auto cancellation = _toolCancellation;
-        if (!_execution.dispatchAfterCommit(cast(RepositoryRuntime) _runtime, requestId,
+        // Without a journal owner there is nothing to commit before the batch:
+        // run it now. Waiting for an acknowledgement that cannot arrive left a
+        // headless fixture (and any pre-repository start) with pending results
+        // forever.
+        auto repository = cast(RepositoryRuntime) _runtime;
+        // A batch that did not come from a journaled provider request (an
+        // injected or synthetic round) has no commit to wait for; dispatching
+        // it through the journal left its results pending forever.
+        if (repository is null || requestId == 0)
+            scheduleToolBatch(receiver, requestId, workerCalls, workspace,
+                cancellation, changeContext);
+        else if (!_execution.dispatchAfterCommit(repository, requestId,
             delegate() { scheduleToolBatch(receiver, requestId, workerCalls, workspace,
                 cancellation, changeContext); }))
             recoverUnstartedTools("Tool intent could not be queued; no tools were started.");
@@ -25390,7 +26175,7 @@ private void pollButtonSuggestionRequest()
                 return;
             }
             session.queuedGuidance ~= (lead.length ? lead ~ "\n" : "") ~
-                goalContinuationInstruction(*session);
+                goalResumeInstruction(*session);
             session.taskStatus = "active";
             publishThreadUpdated(*session);
             markDirty();
@@ -25403,7 +26188,7 @@ private void pollButtonSuggestionRequest()
         guidance.internal = true;
         guidance.time = currentTimestamp();
         guidance.content = (lead.length ? lead ~ "\n" : "") ~
-            goalContinuationInstruction(*session);
+            goalResumeInstruction(*session);
         appendMessage(*session, guidance);
         session.turnStatus = "running";
         session.taskStatus = "active";
@@ -25462,7 +26247,7 @@ private void pollButtonSuggestionRequest()
         if (turnIsBusy() && turnOwnerSessionIndex() == _current)
         {
             session.queuedGuidance ~= "The user resumed the persistent goal. Continue toward it now.\n" ~
-                goalContinuationInstruction(*session);
+                goalResumeInstruction(*session);
             publishThreadUpdated(*session);
             markDirty();
             updateStatus("Goal resumed — continuing this turn.");
@@ -27468,7 +28253,7 @@ private void pollButtonSuggestionRequest()
         // Keep the chat's reasoning preference. A recovery dispatch selects a
         // tool operation without hosted thinking (required by some providers);
         // the next ordinary tool-result round resumes the stored mode.
-        const requestMode = sessionThinkingMode(*session);
+        const requestMode = requestThinkingMode(*session);
         const requestThinking = requestMode != "off";
         const requestEffort = requestThinking ? requestMode : "";
         const requestBudget = llamaCpp && requestThinking ? reasoningControl.budgetTokens : 0;
@@ -28245,7 +29030,7 @@ private void pollButtonSuggestionRequest()
         updateStatus("Provider switched to " ~ preset.name ~ ".");
     }
 
-    private void showReasoningControlMenu()
+    private ContextMenu showReasoningControlMenu()
     {
         if (_activePopup !is null) _activePopup.dismiss();
         if (_thinkingTooltipOpen)
@@ -28261,6 +29046,8 @@ private void pollButtonSuggestionRequest()
         foreach (mode; ["off", "low", "medium", "high"])
             items ~= thinkingModeMenuItem(mode, mode == selectedMode);
         items ~= ContextMenuItem.separatorItem();
+        items ~= computerUseThinkingMenuItem(model);
+        items ~= ContextMenuItem.separatorItem();
         if (_reasoningCapsBaseUrl == _settings.baseUrl && _llamaCppEndpoint)
         {
             items ~= ContextMenuItem.command("llama.cpp thinking budget",
@@ -28273,7 +29060,54 @@ private void pollButtonSuggestionRequest()
             items ~= ContextMenuItem.command(
                 "Token budget requires detected llama.cpp",
                 delegate() {}, "", false);
-        showContextMenuBelow(_thinkingBox, items, true);
+        return showContextMenuBelow(_thinkingBox, items, true);
+    }
+
+    /// The composer Thinking dropdown's "Computer use" cascade. The first row
+    /// names the model computer-use rounds will call; the rest pick their own
+    /// Thinking level. "Same as chat" is the historical behavior (the level is
+    /// inherited from this conversation), so an install that never opens this
+    /// menu keeps sending exactly what it sent before.
+    private ContextMenuItem computerUseThinkingMenuItem(string model)
+    {
+        ContextMenuItem[] rows;
+        rows ~= ContextMenuItem.command("Model: " ~ model,
+            delegate() {}, "", false);
+        rows ~= ContextMenuItem.separatorItem();
+        rows ~= computerThinkingMenuItem("", "Same as chat");
+        foreach (mode; ["off", "low", "medium", "high"])
+            rows ~= computerThinkingMenuItem(mode,
+                mode == "off" ? "Off" : thinkingEffortLabel(mode));
+        auto item = ContextMenuItem.submenuItem("Computer use",
+            IconKind.computer, rows);
+        // The user asked for the cascade to open toward the conversation, away
+        // from the window edge: request the left side explicitly instead of
+        // relying on the overflow flip.
+        item.submenuLeft = true;
+        return item;
+    }
+
+    private ContextMenuItem computerThinkingMenuItem(string mode, string label)
+    {
+        return ContextMenuItem.check(label,
+            _settings.computerThinking == mode,
+            delegate() { setComputerThinkingMode(mode); });
+    }
+
+    /// Persist the computer-use Thinking level and push it into the computer
+    /// tool's model rounds. Empty means "follow this conversation's mode".
+    private void setComputerThinkingMode(string mode)
+    {
+        const level = (mode == "off" || mode == "low" || mode == "medium" ||
+            mode == "high") ? mode : "";
+        _settings.computerThinking = level;
+        setComputerUseThinking(level);
+        saveSettingsNow();
+        markDirty();
+        updateStatus(level.length == 0
+            ? "Computer use follows the chat's Thinking level."
+            : "Computer use Thinking: " ~
+                (level == "off" ? "Off" : thinkingEffortLabel(level)) ~ ".");
     }
 
     /// One row of the Thinking dropdown. `off` records Off for this chat; an
@@ -28364,6 +29198,40 @@ private void pollButtonSuggestionRequest()
         return session.thinkingMode.length > 0
             ? session.thinkingMode
             : fallbackThinkingMode(session.thinking, session.model);
+    }
+
+    /// The Thinking mode the next request actually sends. A request that
+    /// continues a `computer`/`screen` tool batch uses the operator's
+    /// computer-use level when one is chosen, so desktop work can stay at a
+    /// faster level than the chat without changing the conversation's own
+    /// Thinking selection. Empty means "same as chat".
+    private string requestThinkingMode(const ref ChatSession session)
+    {
+        if (_settings.computerThinking.length > 0 &&
+            continuesComputerBatch(session))
+            return _settings.computerThinking;
+        return sessionThinkingMode(session);
+    }
+
+    /// True when the newest messages are the tool results of a computer-use
+    /// call, i.e. the next model turn decides the next desktop action. A live
+    /// reply placeholder (assistant, still empty) may already be appended when
+    /// the phase label asks, so it is skipped rather than treated as a result.
+    private static bool continuesComputerBatch(const ref ChatSession session)
+    {
+        auto end = session.messages.length;
+        while (end > 0 && session.messages[end - 1].role == "assistant" &&
+            session.messages[end - 1].content.length == 0 &&
+            session.messages[end - 1].toolCalls.length == 0)
+            --end;
+        bool computer;
+        while (end > 0 && session.messages[end - 1].role == "tool")
+        {
+            const name = session.messages[end - 1].toolName;
+            if (name == "computer" || name == "screen") computer = true;
+            --end;
+        }
+        return computer;
     }
 
     /// Pin a legacy conversation's resolved mode onto the chat, so a later
@@ -29967,6 +30835,25 @@ private void pollButtonSuggestionRequest()
         planHistoryRow.add(planHistoryCheck);
         optionsBody.add(planHistoryRow);
 
+        // experimental: planmode - user-triggered propose-before-editing. On by
+        // default; this switch controls whether the composer Plan control
+        // exists. Delete with planmode.d.
+        auto planModeRow = new HBox(8);
+        planModeRow.layoutHints().preferredHeight = 32;
+        auto planModeCheck = new CheckBox("Plan mode (propose before edits)");
+        planModeCheck.setId("oc-planmode-setting");
+        planModeCheck.setChecked(_settings.experimentalPlanMode, false);
+        planModeCheck.onChanged = delegate(bool value)
+        {
+            _settings.experimentalPlanMode = value;
+            setPlanModeSetting(value);
+            saveSettingsNow();
+            updatePlanControls();
+            if (_current >= 0) rebuildMessageColumn();
+        };
+        planModeRow.add(planModeCheck);
+        optionsBody.add(planModeRow);
+
         auto chatRedesignRow = new HBox(8);
         chatRedesignRow.layoutHints().preferredHeight = 32;
         auto chatRedesignCheck = new CheckBox("Highly experimental chat redesign");
@@ -29982,9 +30869,42 @@ private void pollButtonSuggestionRequest()
         optionsBody.add(chatRedesignRow);
 
 
+        // experimental: orchestrator - delete with
+        // source/auroraopencode/orchestrator.d. Off by default: adds the
+        // `assign`/`ask_user`/`finish` routing tools for a multi-agent
+        // dispatch. Kept above the desktop group: it routes agents, it does not
+        // touch the screen or pointer.
+        auto orchestratorRow = new HBox(8);
+        orchestratorRow.layoutHints().preferredHeight = 32;
+        auto orchestratorCheck = new CheckBox(
+            "Experimental orchestrator (multi-agent routing)");
+        orchestratorCheck.setId("oc-orchestrator");
+        orchestratorCheck.setChecked(_settings.experimentalOrchestrator, false);
+        orchestratorCheck.onChanged = delegate(bool value)
+        {
+            _settings.experimentalOrchestrator = value;
+            setOrchestratorSetting(value);
+            saveSettingsNow();
+        };
+        orchestratorRow.add(orchestratorCheck);
+        optionsBody.add(orchestratorRow);
+
+        // The computer-use switches get their own caption and rule: the rows
+        // above are chat/display extras, while these grant a model the screen
+        // and the pointer. Options starts collapsed, so the caption makes the
+        // group findable without reading every checkbox.
+        optionsBody.add(new Separator(Orientation.horizontal));
+        auto computerUseCaption = optionsBody.add(new Label("Computer use"));
+        computerUseCaption.setScale(1);
+        computerUseCaption.setColor(opencodeText);
+        auto computerUseHint = optionsBody.add(new Label(
+            "Native mouse and keyboard control is the default."));
+        computerUseHint.setScale(1);
+        computerUseHint.setColor(opencodeMuted);
+
         auto captureRow = new HBox(8);
         captureRow.layoutHints().preferredHeight = 32;
-        auto captureCheck = new CheckBox("Allow screen capture without desktop input");
+        auto captureCheck = new CheckBox("See the screen (screenshots, no input)");
         captureCheck.setId("oc-screencapture");
         captureCheck.setChecked(_settings.experimentalScreenCapture, false);
         captureCheck.onChanged = delegate(bool value)
@@ -30002,7 +30922,7 @@ private void pollButtonSuggestionRequest()
         // current task and actual capability evidence gate desktop control.
         auto computerRow = new HBox(8);
         computerRow.layoutHints().preferredHeight = 32;
-        auto computerCheck = new CheckBox("Desktop input - programmatic fallback only");
+        auto computerCheck = new CheckBox("Control the mouse and keyboard (real input)");
         computerCheck.setId("oc-computeruse");
         computerCheck.setChecked(_settings.experimentalComputerUse, false);
         computerCheck.onChanged = delegate(bool value)
@@ -30016,23 +30936,28 @@ private void pollButtonSuggestionRequest()
         computerRow.add(computerCheck);
         optionsBody.add(computerRow);
 
-        // Background input is enforced by routing. The optional overlay only
-        // makes its virtual pointer visible; it never selects native input.
+        // Ghost mouse mode switches input delivery and the optional overlay
+        // together: posted window messages plus a drawn cursor, never the real
+        // pointer. Off by default, where native input is primary.
         auto virtualPointerRow = new HBox(8);
         virtualPointerRow.layoutHints().preferredHeight = 32;
         auto virtualPointerCheck = new CheckBox(
-            "Show virtual pointer overlay (background input)");
+            "Ghost mouse mode (background input; your cursor stays free)");
         virtualPointerCheck.setId("oc-virtualpointer");
         virtualPointerCheck.setChecked(
             _settings.experimentalComputerUseVirtualPointer, false);
         virtualPointerCheck.onChanged = delegate(bool value)
         {
             _settings.experimentalComputerUseVirtualPointer = value;
-            setComputerUseVirtualPointer(value);
+            setComputerUseGhostMode(value);
             saveSettingsNow();
         };
         virtualPointerRow.add(virtualPointerCheck);
         optionsBody.add(virtualPointerRow);
+        auto ghostHint = optionsBody.add(new Label(
+            "Ghost mode posts input to the window; your cursor stays put."));
+        ghostHint.setScale(1);
+        ghostHint.setColor(opencodeMuted);
 
         // experimental: streaming sentence loop. ONE switch for the whole loop:
         // it also opts in to the `computer` tool and its kill switch. The
@@ -30041,7 +30966,7 @@ private void pollButtonSuggestionRequest()
         auto reactiveRow = new HBox(8);
         reactiveRow.layoutHints().preferredHeight = 32;
         _computerLoopSwitchLabel =
-            "Experimental streaming computer loop (drive this desktop)";
+            "Streaming computer use loop (experimental)";
         auto reactiveCheck = new CheckBox(_computerLoopSwitchLabel);
         reactiveCheck.setId("oc-reactiveparagraph");
         reactiveCheck.setChecked(_settings.experimentalReactiveParagraph, false);
@@ -30054,40 +30979,18 @@ private void pollButtonSuggestionRequest()
             if (experimentalScreenCaptureEnabled()) startComputerUseKillSwitch();
             else stopComputerUseKillSwitch();
             computerCheck.setChecked(value, false);
-            _settings.experimentalComputerUseVirtualPointer = false;
-            setComputerUseVirtualPointer(false);
-            virtualPointerCheck.setChecked(false, false);
             saveSettingsNow();
             if (_current >= 0) rebuildMessageColumn();
         };
         reactiveRow.add(reactiveCheck);
         optionsBody.add(reactiveRow);
 
-        // experimental: orchestrator - delete with
-        // source/auroraopencode/orchestrator.d. Off by default: adds the
-        // `assign`/`ask_user`/`finish` routing tools for a multi-agent
-        // dispatch.
-        auto orchestratorRow = new HBox(8);
-        orchestratorRow.layoutHints().preferredHeight = 32;
-        auto orchestratorCheck = new CheckBox(
-            "Experimental orchestrator (multi-agent routing)");
-        orchestratorCheck.setId("oc-orchestrator");
-        orchestratorCheck.setChecked(_settings.experimentalOrchestrator, false);
-        orchestratorCheck.onChanged = delegate(bool value)
-        {
-            _settings.experimentalOrchestrator = value;
-            setOrchestratorSetting(value);
-            saveSettingsNow();
-        };
-        orchestratorRow.add(orchestratorCheck);
-        optionsBody.add(orchestratorRow);
-
         // Optional: a small always-on-top mini chat that shows the last few
         // messages of the current conversation and a one-line input, so the
         // user can read/steer while a game has focus. Off by default.
         auto miniChatRow = new HBox(8);
         miniChatRow.layoutHints().preferredHeight = 32;
-        auto miniChatCheck = new CheckBox("Floating mini chat (computer use)");
+        auto miniChatCheck = new CheckBox("Floating mini chat (steer during desktop use)");
         miniChatCheck.setId("oc-minichat");
         miniChatCheck.setChecked(_settings.floatingMiniChat, false);
         miniChatCheck.onChanged = delegate(bool value)
@@ -31154,7 +32057,7 @@ private void pollButtonSuggestionRequest()
             _composerWasBusy = busy;
             _input.setPlaceholder(busy
                 ? "Queue a message…  Enter sends it after this turn finishes"
-                : "Ask anything…  @file · /goal · /btw · /review");
+                : "Ask anything…  / for templates · @file · /goal · /btw · /review");
         }
     }
 
@@ -37573,6 +38476,82 @@ private void pollButtonSuggestionRequest()
     public void setInputForTesting(string text)
     {
         _input.setText(text);
+        // Direct replacement is not a slash edit; start any selector test from
+        // a known-closed state.
+        _input.dismissSlashMenu();
+    }
+
+    /// Test-only: labels offered by the composer's "/" selector.
+    public string[] slashTemplateLabelsForTesting() const
+    {
+        string[] labels;
+        foreach (entry; _slashTemplates) labels ~= entry.label;
+        return labels;
+    }
+
+    /// Test-only: prompts inserted by the composer's "/" selector, parallel to
+    /// `slashTemplateLabelsForTesting`.
+    public string[] slashTemplatePromptsForTesting() const
+    {
+        string[] prompts;
+        foreach (entry; _slashTemplates) prompts ~= entry.prompt;
+        return prompts;
+    }
+
+    /// Test-only: whether the floating "/" list is showing.
+    public bool slashMenuVisibleForTesting() const
+    {
+        return _slashMenu !is null && _slashMenu.shown();
+    }
+
+    /// Test-only: the highlighted row in the "/" list, or -1 when hidden.
+    public int slashMenuSelectedForTesting() const
+    {
+        return _input is null ? -1 : _input.slashSelectedForTesting();
+    }
+
+    /// Test-only: labels the "/" list currently shows (already filtered).
+    public string[] slashMenuLabelsForTesting() const
+    {
+        return _input is null ? null : _input.slashLabelsForTesting();
+    }
+
+    /// Test-only: number of rows the "/" list currently shows.
+    public int slashMenuCountForTesting() const
+    {
+        return _slashMenu is null ? 0 : _slashMenu.countForTesting();
+    }
+
+    /// Test-only: global bounds of the "/" panel (empty when hidden).
+    public Rect slashMenuPanelForTesting() const
+    {
+        if (_slashMenu is null) return Rect.init;
+        const origin = _slashMenu.globalOrigin();
+        const panel = _slashMenu.panelBoundsForTesting();
+        return Rect(origin.x + panel.x, origin.y + panel.y,
+            panel.width, panel.height);
+    }
+
+    /// Test-only: global bounds of a visible row in the "/" list.
+    public Rect slashMenuRowForTesting(int row) const
+    {
+        if (_slashMenu is null) return Rect.init;
+        const origin = _slashMenu.globalOrigin();
+        const rect = _slashMenu.rowBoundsForTesting(row);
+        return Rect(origin.x + rect.x, origin.y + rect.y,
+            rect.width, rect.height);
+    }
+
+    /// Test-only: template index represented by a visible row.
+    public int slashMenuRowEntryForTesting(int row) const
+    {
+        return _slashMenu is null ? -1 : _slashMenu.rowEntryForTesting(row);
+    }
+
+    /// Test-only: choose a "/" template exactly as Enter or a row click does.
+    public bool chooseSlashTemplateForTesting(int index)
+    {
+        return _input !is null && _input.chooseSlashTemplate(index);
     }
 
     public void flushDraftsForTesting()
@@ -37686,6 +38665,40 @@ private void pollButtonSuggestionRequest()
     public bool planNeedsUpdateForTesting() const
     {
         return _planPanel !is null && _planPanel._card.checklistStaleForTesting();
+    }
+
+    /// Test-only: apply the read-only exploration checkpoint exactly as the
+    /// long-horizon smoke expects. Returns false when the budget is unused or a
+    /// checkpoint is already present.
+    public bool applyExplorationCheckpointForTesting()
+    {
+        if (_current < 0) return false;
+        auto session = &_sessions[_current];
+        if (readOnlyExplorationCount(*session) < explorationCheckpointCalls ||
+            hasExplorationCheckpoint(*session)) return false;
+        ChatMessage checkpoint;
+        checkpoint.role = "user";
+        checkpoint.internal = true;
+        checkpoint.time = currentTimestamp();
+        checkpoint.content = explorationGuidance(*session);
+        appendMessage(*session, checkpoint);
+        publishThreadUpdated(*session);
+        markDirty();
+        return true;
+    }
+
+    /// Test-only: tool results since the last successful `update_plan` in the
+    /// current user turn.
+    public int toolResultsSincePlanUpdateForTesting() const
+    {
+        return _current < 0 ? 0
+            : planTurnState(_sessions[_current]).toolResultsSincePlan;
+    }
+
+    /// Test-only: toggle the tracked-plan gate for the headless smoke fixture.
+    public void setStrictPlanEnabledForTesting(bool value)
+    {
+        _strictPlanTestMode = value;
     }
 
     /// Test-only: the text held by the open in-place editor.
@@ -37825,20 +38838,28 @@ private void pollButtonSuggestionRequest()
         return prepareContinue(_current, cast(int) path[$ - 1]);
     }
 
+    /// Test-only: the last reply bubble. A busy turn appends a live phase row
+    /// (and a tool group can follow), so the transcript's final child is not
+    /// always the bubble whose pill a test is asking about.
+    private MessageBubble lastMessageBubbleVisual()
+    {
+        const children = messageColumnVisuals();
+        for (size_t i = children.length; i > 0; --i)
+            if (auto bubble = cast(MessageBubble) children[i - 1])
+                return bubble;
+        return null;
+    }
+
     /// Test-only: action-pill label on the last bubble ("" when none).
     public string lastBubbleActionForTesting()
     {
-        const children = messageColumnVisuals();
-        if (children.length == 0) return "";
-        auto bubble = cast(MessageBubble) children[$ - 1];
+        auto bubble = lastMessageBubbleVisual();
         return bubble is null ? "" : bubble.actionLabelForTesting();
     }
 
     public string lastBubbleSecondaryActionForTesting()
     {
-        const children = messageColumnVisuals();
-        if (children.length == 0) return "";
-        auto bubble = cast(MessageBubble) children[$ - 1];
+        auto bubble = lastMessageBubbleVisual();
         return bubble is null ? "" : bubble.secondaryActionLabelForTesting();
     }
 
@@ -37846,9 +38867,7 @@ private void pollButtonSuggestionRequest()
     /// mouse click would.
     public bool invokeLastBubbleSecondaryActionForTesting()
     {
-        const children = messageColumnVisuals();
-        if (children.length == 0) return false;
-        auto bubble = cast(MessageBubble) children[$ - 1];
+        auto bubble = lastMessageBubbleVisual();
         return bubble !is null && bubble.invokeSecondaryActionForTesting();
     }
 
@@ -37856,17 +38875,13 @@ private void pollButtonSuggestionRequest()
     /// beside it, so a test can assert the retrying control sits to the right.
     public Rect lastBubbleActionBoundsForTesting()
     {
-        const children = messageColumnVisuals();
-        if (children.length == 0) return Rect.init;
-        auto bubble = cast(MessageBubble) children[$ - 1];
+        auto bubble = lastMessageBubbleVisual();
         return bubble is null ? Rect.init : bubble.actionBoundsForTesting();
     }
 
     public Rect lastBubbleSecondaryActionBoundsForTesting()
     {
-        const children = messageColumnVisuals();
-        if (children.length == 0) return Rect.init;
-        auto bubble = cast(MessageBubble) children[$ - 1];
+        auto bubble = lastMessageBubbleVisual();
         return bubble is null ? Rect.init
             : bubble.secondaryActionBoundsForTesting();
     }
@@ -38126,6 +39141,64 @@ private void pollButtonSuggestionRequest()
     public string thinkingMenuModeForTesting()
     {
         return thinkingMenuMode();
+    }
+
+    /// Test-only: the persisted computer-use Thinking level ("" = same as chat).
+    public string computerThinkingForTesting() const
+    {
+        return _settings.computerThinking;
+    }
+
+    /// Test-only: apply a computer-use Thinking level through the same path the
+    /// Computer use cascade uses.
+    public void setComputerThinkingForTesting(string mode)
+    {
+        setComputerThinkingMode(mode);
+    }
+
+    /// Test-only: the Computer use cascade's rows, with a check marker so a test
+    /// can prove both the model label and the selected level.
+    public string[] computerUseMenuLabelsForTesting()
+    {
+        string[] labels;
+        foreach (item; computerUseThinkingMenuItem(activeThinkingModel()).submenu)
+        {
+            if (item.separator) continue;
+            labels ~= (item.checked ? "[x] " : "[ ] ") ~ to!string(item.label);
+        }
+        return labels;
+    }
+
+    /// Test-only: the mode a request continuing this session's newest messages
+    /// would send, and whether those messages are a computer batch.
+    public string requestThinkingModeForTesting(const ref ChatSession session)
+    {
+        return requestThinkingMode(session);
+    }
+
+    public bool continuesComputerBatchForTesting(const ref ChatSession session)
+    {
+        return continuesComputerBatch(session);
+    }
+
+    /// Test-only: open the Thinking dropdown, hover its Computer use row, and
+    /// report whether the cascade opened to the left of the parent item.
+    public bool computerUseSubmenuOpensLeftForTesting()
+    {
+        auto menu = showReasoningControlMenu();
+        if (menu is null) return false;
+        int index = -1;
+        foreach (i, item; menu.items())
+            if (item.hasSubmenu() && to!string(item.label) == "Computer use")
+                index = cast(int) i;
+        if (index < 0) return false;
+        const row = menu.itemRectForTesting(index);
+        Event hover;
+        hover.position = Point(row.x + 20, row.y + row.height / 2);
+        menu.onMouseMove(hover);
+        auto child = menu.childMenu();
+        return child !is null &&
+            child.menuRect().x + child.menuRect().width <= row.x + 4;
     }
 
     /// Test-only: the app-wide Thinking switch held in Settings, which is not
@@ -39398,6 +40471,39 @@ private void pollButtonSuggestionRequest()
         if (_current >= 0) rebuildMessageColumn();
     }
 
+    // experimental: planmode - drive the real switch headlessly, exactly as
+    // the composer Plan control and the Settings checkbox do.
+    public void setExperimentalPlanModeForTesting(bool value)
+    {
+        _settings.experimentalPlanMode = value;
+        setPlanModeSetting(value);
+        updatePlanControls();
+    }
+
+    /// Test-only: toggle the active conversation's Plan mode through the same
+    /// path the composer control uses.
+    public void setPlanModeForTesting(bool value)
+    {
+        togglePlanMode(value);
+    }
+
+    public bool planModeForTesting()
+    {
+        const session = planModeSession();
+        return session !is null && session.planMode;
+    }
+
+    /// Test-only: the approval controls' visibility, in Approve/Adjust/Reject
+    /// order, so a headless run can prove the gate is offered exactly when a
+    /// plan is waiting.
+    public string planApprovalControlsForTesting()
+    {
+        if (_approvePlanButton is null) return "";
+        return (_approvePlanButton.visible() ? "A" : "-") ~
+            (_adjustPlanButton.visible() ? "d" : "-") ~
+            (_rejectPlanButton.visible() ? "R" : "-");
+    }
+
     public void setExperimentalChatRedesignForTesting(bool value)
     {
         _settings.experimentalChatRedesign = value;
@@ -39997,6 +41103,52 @@ private void pollButtonSuggestionRequest()
     /// tool request) into the loop exactly as the client would deliver it.
     public void injectToolCallsForTesting(const(OpenCodeToolCall)[] calls)
     {
+        // A real tool round always arrives while the turn is in flight; the
+        // service tick only drains and settles results for an active turn, and
+        // a stale cancellation latch would discard every result.
+        _turnCancelled = false;
+        _activeRequestSession = _current;
+        // Test-only tracked-plan gate retained for the long-running smoke
+        // fixture. The product plans are advisory and the flag is only set by
+        // `setStrictPlanEnabledForTesting`, so user turns never reach this.
+        if (_strictPlanTestMode && _current >= 0 && calls.length > 0)
+        {
+            auto session = &_sessions[_current];
+            bool mutationBatch;
+            foreach (call; calls)
+                if (["write", "edit", "apply_patch"].canFind(call.name))
+                    mutationBatch = true;
+            const inspectionGate = readOnlyExplorationCount(*session) >= planGateExplorationCalls &&
+                allReadOnlyExplorationCalls(calls);
+            // A multi-file mutation is the work the plan must precede; one
+            // small direct mutation stays unblocked.
+            const mutationGate = calls.length > 1 && mutationBatch;
+            if (!planTurnState(*session).planRecorded &&
+                (inspectionGate || mutationGate))
+            {
+                setTurnInFlight(true);
+                appendSkippedToolResults(*session, calls,
+                    "Tool call skipped: tracked plan mode is on but no durable plan " ~
+                    "recorded for this request. Call update_plan before continuing " ~
+                    (inspectionGate ? "inspection." : "the multi-file change."));
+                _pendingToolCalls = null;
+                _liveToolCalls = null;
+                _pendingToolResults = 0;
+                _liveToolOutputs = null;
+                _execution.toolContinuationPending = false;
+                session.turnStatus = "completed";
+                if (session.taskStatus == "running") session.taskStatus = "active";
+                publishThreadUpdated(*session);
+                markDirty();
+                _suppressDoneStatus = true;
+                finishAssistantMessage(false);
+                updateStatus("Paused inspection: record a durable plan first.");
+                refreshBubbleActions();
+                projectTranscriptForTesting();
+                return;
+            }
+        }
+        setTurnInFlight(true);
         OpenCodeEvent event;
         event.kind = OpenCodeEventKind.toolCalls;
         event.toolCalls = calls.dup;
@@ -40700,5 +41852,14 @@ private void pollButtonSuggestionRequest()
     public int composerWidthForTesting()
     {
         return _composer.bounds().width;
+    }
+
+    /// Test-only: the composer input's global rect, for pointer tests.
+    public Rect composerInputGlobalForTesting()
+    {
+        if (_input is null) return Rect.init;
+        const origin = _input.globalOrigin();
+        return Rect(origin.x, origin.y, _input.bounds().width,
+            _input.bounds().height);
     }
 }

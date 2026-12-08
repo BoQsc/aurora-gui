@@ -3,7 +3,7 @@ import auroraopencode.core;
 import auroraopencode.taskcontinuation;
 import auroraopencode.taskflow : acceptTaskRequest;
 import auroraopencode.requestintent;
-import auroraopencode.turnpolicy : decideTurn, TurnPolicy, TurnAction;
+import auroraopencode.turnpolicy : decideTurn, TurnPolicy, TurnAction, dropSupersededReply;
 import std.conv : to;
 import std.stdio : writeln;
 import std.string : indexOf;
@@ -31,14 +31,11 @@ ChatSession pending()
 
 int main()
 {
-    import auroraopencode.planmode : setStrictPlanSetting;
-    setStrictPlanSetting(false);
     auto session = pending();
-    assert(taskContinuation(session,true).action == TaskContinuationAction.settle,
-        "An advisory plan acquired completion authority");
-    setStrictPlanSetting(true);
-    assert(taskContinuation(session, true).action == TaskContinuationAction.continueWork);
-    setStrictPlanSetting(false);
+    // A recorded open step is an obligation in either mode now: the plan the
+    // model wrote cannot be abandoned by the reply that follows it.
+    assert(taskContinuation(session, true).action == TaskContinuationAction.continueWork,
+        "A recorded open step did not keep the turn working");
     assert(taskContinuation(session, false).action == TaskContinuationAction.settle);
     session.taskSteps = null;
     session.objective = "Implement the feature";
@@ -92,6 +89,24 @@ int main()
     rate.taskSteps[0]=TaskStep("Request billing rate via request_input and implement package","pending","mixed","other");
     settleInputRequestSteps(rate,"input-receipt");
     assert(rate.taskSteps[0].status=="pending","A mixed implementation outcome was completed as input bookkeeping");
+    // A premature final answer is replaced by the continuation's answer; it is
+    // not kept beside it, which is what produced two responses for one turn.
+    ChatSession doubleReply;
+    doubleReply.taskStatus = "active";
+    append(doubleReply, "user", "Implement and verify the feature.");
+    append(doubleReply, "assistant", "Done: the feature is implemented.");
+    doubleReply.taskSteps = [TaskStep("Implement", "in_progress")];
+    TurnPolicy doublePolicy;
+    doublePolicy.toolsEnabled = true;
+    const doubleDecision = decideTurn(doubleReply, doublePolicy);
+    // An open outcome no longer starts another round by itself: the reply is
+    // delivered, the task stays active, and completion remains refused.
+    assert(!doubleDecision.continues() && doubleDecision.taskStatus == "active",
+        "An open outcome restarted the turn instead of settling as active");
+    assert(doubleDecision.supersedeReply == false,
+        "A settling turn reported a reply to supersede");
+    assert(dropSupersededReply(doubleReply) == 1 && doubleReply.messages.length == 1,
+        "The superseded answer stayed in the transcript");
     writeln("PASS recurring recovery, focused required input, verification/questions and Stop boundaries");
     return 0;
 }

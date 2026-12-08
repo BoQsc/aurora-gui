@@ -29,7 +29,12 @@ void applyTaskPlan(ref ChatSession session, string arguments)
             if (value.length > 0) session.objective = value;
         }
     const replacement = "replace_entire_plan" in root.object && root["replace_entire_plan"].type == JSONType.true_;
-    auto steps = plan !is null ? normalizedPlan(session, *plan, session.taskSteps, !replacement, incrementalPlan(root)) : session.taskSteps.dup;
+    // "full" is documented as an explicit ordered snapshot, so it must not
+    // re-append earlier completed rows. Treating it as a merge is what made a
+    // cleaned-up checklist keep every old row (holes in the plan card).
+    const snapshot = replacement || ("plan_mode" in root.object &&
+        root["plan_mode"].type == JSONType.string && root["plan_mode"].str == "full");
+    auto steps = plan !is null ? normalizedPlan(session, *plan, session.taskSteps, !snapshot, incrementalPlan(root)) : session.taskSteps.dup;
     foreach (key; ["constraints", "decisions"])
         if (auto field = key in root.object)
             if (field.type == JSONType.array)
@@ -82,7 +87,9 @@ private TaskStep[] subplanSteps(const ref ChatSession session, JSONValue root, s
     foreach (plan; session.nestedPlans)
         if (nestedPlanParentIndex(plan,session.taskSteps) == parent) previous = plan.steps;
     const replacement = "replace_entire_plan" in root.object && root["replace_entire_plan"].type == JSONType.true_;
-    return normalizedPlan(session,root["plan"],previous,!replacement,incrementalPlan(root),session.taskSteps[parent].id);
+    const snapshot = replacement || ("plan_mode" in root.object &&
+        root["plan_mode"].type == JSONType.string && root["plan_mode"].str == "full");
+    return normalizedPlan(session,root["plan"],previous,!snapshot,incrementalPlan(root),session.taskSteps[parent].id);
 }
 
 string nestedPlanError(const ref ChatSession session, string arguments, bool enabled = true)

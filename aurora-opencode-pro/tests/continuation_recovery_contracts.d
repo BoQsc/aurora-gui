@@ -49,10 +49,13 @@ int main()
     RequestPolicy policy;policy.toolsEnabled=true;policy.availableTools=nativeOnlyToolDefinitions();
     const prepared=prepareAgentRequest(s,policy);
     assert(s.verificationStatus=="passed","Current native proof was ignored in favor of a stale status flag");
-    assert(prepared.operationDispatch && prepared.tools.length==policy.availableTools.length,
-        "Unfinished goal work returned to summary generation or lost a capability");
+    assert(prepared.tools.length==policy.availableTools.length,
+        "Unfinished goal work lost a capability");
     TurnPolicy turn;turn.toolsEnabled=true;auto decision=decideTurn(s,turn);
-    assert(decision.continues() && decision.operationRequired && !decision.guidance.canFind("Verify the reported behavior"));
+    // A goal no longer forces another round by itself; it stays active and the
+    // unresolved outcome remains recorded.
+    assert(!decision.continues() && decision.taskStatus == "active",
+        "A goal with outstanding work settled as completed");
     assert(s.messages==before,"Recovery rewrote the transcript");
     foreach(message;prepared.messages)
         assert(!message.content.canFind("Current recovery (supersedes prior recovery notes):\nExecution recovery:"),
@@ -62,9 +65,13 @@ int main()
     // A successful observation keeps ordinary reasoning available, but a
     // subsequent terminal summary still owes the actual remaining action.
     append(s,"tool","Existing source observed","read",`{"filePath":"controller.py"}`);
-    assert(!prepareAgentRequest(s,policy).operationDispatch);
+    assert(prepareAgentRequest(s,policy).tools.length==policy.availableTools.length);
     append(s,"assistant","Structural progress is verified; completion is still pending.");
-    assert(prepareAgentRequest(s,policy).operationDispatch);
+    // The summary settles; the goal/task stays active instead of forcing
+    // another round that would only restate it.
+    const summaryTurn = decideTurn(s,turn);
+    assert(!summaryTurn.continues() && summaryTurn.taskStatus != "completed",
+        "A terminal summary claimed completion of unfinished work");
     write(file,"VALUE = 42\n");reconcileTaskVerification(s);
     assert(s.verificationStatus=="required","External changed bytes reused a stale receipt");
     write(file,"VALUE = 41\n");s.verificationScope=verificationScope(root,3);
@@ -76,7 +83,7 @@ int main()
     assert(s.verificationStatus=="required" && executionState(s).pendingChecks.length,
         "An unrelated passing proof erased an actual named failure");
     ChatSession reply;append(reply,"user","Say hello.");append(reply,"assistant","Hello.");
-    assert(!prepareAgentRequest(reply,policy).operationDispatch,"A direct reply acquired unnecessary tool work");
+    assert(!decideTurn(reply,turn).continues(),"A direct reply acquired unnecessary tool work");
     writeln("PASS current-proof reconciliation, cross-epoch reuse, actual remaining action selection, external edit invalidation, named failures, transcript preservation and ordinary replies");
     return 0;
 }

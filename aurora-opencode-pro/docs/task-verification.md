@@ -78,6 +78,14 @@ recorded, and metadata updates do not reopen them or revalidate pending rows.
 Input validation uses bounded inventory and hash caches within one native source
 generation; changing file inventories refreshes content hashes.
 
+An actual failed invocation stays pending until that same command passes again or
+a corrected inline check records `check_revisions`. A passing check of another
+command does not retire it, so verification stays open. Pending failed checks
+travel with every tool-enabled request (`# Pending failed checks`, exact program,
+arguments and observed failure), and a completion refusal names the failed call
+before the generic verification status. The model therefore repairs the recorded
+obstacle instead of repeating an assessment it cannot satisfy.
+
 For D compilers with an explicit `-of=` output, a locked executable is built to
 a unique temporary artifact automatically. Later recipe commands use that
 artifact. Receipts record requested and effective commands and the output map.

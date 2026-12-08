@@ -105,6 +105,9 @@ int main()
     assert(toolSteeringPrompt(false).indexOf("For a reported failure, reproduce or inspect") >= 0,
         "The system prompt does not authorize resolving a reported failure");
 
+    // A goal is a completion condition, not a task request. A why-question goal
+    // is answered by its explanation; the ordinary diagnosis request below is
+    // still work that authorizes the repair.
     assert(goalIsAnswerOnly("Why did it stop?"),
         "A diagnosis goal would acquire a forced work turn after its answer");
     assert(goalIsAnswerTurn("Why did it stop?"), "A diagnosis goal would auto-loop without resolving");

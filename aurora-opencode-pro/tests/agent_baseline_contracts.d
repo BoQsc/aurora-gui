@@ -7,7 +7,6 @@ import auroraopencode.taskflow : planUpdateError, supportedStep;
 import auroraopencode.taskmutation : applyTaskPlan;
 import auroraopencode.taskcontinuation : unfinishedTask;
 import auroraopencode.tools : builtinToolDefinitions;
-import auroraopencode.planmode : setStrictPlanSetting;
 import auroraopencode.tokenrate : TokenRateWindow;
 import core.thread : Thread;
 import core.time : MonoTime, msecs, seconds;
@@ -21,8 +20,6 @@ import std.string : indexOf;
 
 int main()
 {
-    environment["AURORA_STRICT_PLAN"] = "0";
-    setStrictPlanSetting(false);
     TokenRateWindow rate;
     assert(rate.observe(0, 0) == 0);
     // The first three samples are too short to publish: a 100 ms reading over a
@@ -65,13 +62,25 @@ int main()
     ChatSession session;
     session.contract.id = "request";
     session.verificationStatus = "required";
-    const initial = `{"plan":[{"step":"Implement","status":"in_progress"},{"step":"Check","status":"pending"}]}`;
+    const initial = `{"plan":[{"step":"Implement","status":"in_progress","kind":"edit"},` ~
+        `{"step":"Check","status":"pending","kind":"edit"}]}`;
     assert(planUpdateError(session, initial, session.taskSteps).length == 0);
     assert(planUpdateError(session, `{"plan":[]}`, session.taskSteps).length == 0);
     applyTaskPlan(session, initial);
-    const complete = `{"plan":[{"step":"Implement","status":"completed"},{"step":"Check","status":"completed"}]}`;
+    const complete = `{"plan":[{"step":"Implement","status":"completed","kind":"edit"},` ~
+        `{"step":"Check","status":"completed","kind":"edit"}]}`;
+    // A completed row cites the recorded receipt that established it. With no
+    // successful tool result in the session the completion is a declaration,
+    // not progress, so the plan stays unfinished.
+    assert(planUpdateError(session, complete, session.taskSteps).indexOf("needs successful evidence") >= 0,
+        "A checklist row completed without a recorded receipt");
+    ChatMessage receipt;
+    receipt.id = "implementation-receipt"; receipt.parentId = session.activeLeafId;
+    receipt.role = "tool"; receipt.toolName = "write"; receipt.toolCallId = receipt.id;
+    receipt.content = "Implementation written";
+    session.messages ~= receipt; session.activeLeafId = receipt.id;
     assert(planUpdateError(session, complete, session.taskSteps).length == 0,
-        "Checklist status required receipt bookkeeping");
+        "A supported completion still demanded bookkeeping");
     applyTaskPlan(session, complete);
     assert(supportedStep(session, session.taskSteps[0]));
     assert(unfinishedTask(session), "Completing a checklist bypassed independent verification");
@@ -80,8 +89,9 @@ int main()
     const followup = `{"explanation":"The check exposed a remaining edge case","plan":[{"step":"Implement","status":"completed"},{"step":"Fix discovered edge case","status":"in_progress"},{"step":"Recheck","status":"pending"}]}`;
     assert(planUpdateError(session, followup, session.taskSteps).length == 0);
     applyTaskPlan(session, followup);
-    assert(session.taskSteps.length == 4 && session.taskSteps[1].text == "Check" && session.taskSteps[2].text == "Fix discovered edge case",
-        "A merged update discarded completed work or displaced existing outcomes");
+    assert(session.taskSteps.length == 4 && session.taskSteps[0].text == "Check" &&
+        session.taskSteps[1].text == "Implement" && session.taskSteps[2].text == "Fix discovered edge case",
+        "A merged update discarded completed work or rewrote the declared order");
     assert(unfinishedTask(session), "A necessary discovered follow-up was lost");
     const invalid = `{"plan":[{"step":"A","status":"in_progress"},{"step":"B","status":"in_progress"}]}`;
     assert(planUpdateError(session, invalid, session.taskSteps).length == 0,

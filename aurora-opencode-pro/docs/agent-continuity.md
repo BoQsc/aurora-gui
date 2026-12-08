@@ -7,11 +7,10 @@ owners. It is not a complete actor-engine rewrite or a guarantee of model qualit
 
 ## Behavior
 
-- Every first message becomes the conversation's persistent goal, including
-  greetings, questions and analysis, so planning is goal-oriented from the
-  first turn. The behavior is on by default and migrated for existing settings;
-  users can still turn it off. Explicit `/goal` and the goal controls accept any
-  completion condition.
+- Every first message becomes the conversation's persistent goal when the
+  opt-in setting is enabled, including greetings, questions and analysis, so
+  planning is goal-oriented from the first turn. It is disabled by default;
+  explicit `/goal` and the goal controls accept any completion condition.
 - Planning is the default path: the agent records a plan for every request
   (one step is enough for a direct answer), the plan-first gate covers
   substantial or multi-call work, and stale-plan reminders fire earlier. The
@@ -23,11 +22,13 @@ owners. It is not a complete actor-engine rewrite or a guarantee of model qualit
   its reply is delivered and the objective resumes. Only an explicit restriction
   ("just explain", "do not edit") holds the continuation. Answer and analysis
   goals settle after their reply and are recorded completed. Every other settle
-  keeps the goal active: the app and the agent never pause or idle the user's
-  goal. A continuation answered with prose only keeps spending recovery turns on
-  a concrete action instead of settling silently; the directive escalates and no
-  attempt limit ever ends or pauses a goal chat. A queued follow-up keeps the
-  goal active for its own turn.
+  keeps the goal active: the app and the agent never pause or complete the
+  user's goal. Continuation happens at a safe boundary, while recorded work or
+  checks remain. A continuation answered with prose only spends a bounded
+  recovery streak on concrete action; after several turns without a useful tool
+  result, automatic continuation stops, the turn settles and the goal stays
+  active for the user's next message or Start. A queued follow-up keeps the goal
+  active for its own turn.
 - The goal contract is completion by exhaustion of the work, not by summary. A
   goal is complete only when every recorded outcome, nested plan step, work item
   and required check is finished and verified. Deferred, postponed, pending or
@@ -44,8 +45,10 @@ owners. It is not a complete actor-engine rewrite or a guarantee of model qualit
   asked", a correction, an implementation or diagnosis request) instead of being
   answered as chat. An answer-only question or a hold request leaves it
   completed.
-- A goal's reply completes it only when the goal asks a question or records a
-  note. An outcome-shaped goal ("ensure 60 fps", "bring the terrain to 60 fps",
+- A goal's reply completes it only when the goal asks for an answer or records a
+  note. A why-question goal completes with its explanation, while an ordinary
+  why-question request inside a task still authorizes diagnosis and repair. An
+  outcome-shaped goal ("ensure 60 fps", "bring the terrain to 60 fps",
   "perfectly placed elements") is action work even when its prose is
   conversation-shaped: `goal_complete` requires a change, an action or a passing
   check, and inspection or plan-only receipts do not count. This prevents the

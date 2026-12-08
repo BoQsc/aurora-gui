@@ -123,7 +123,7 @@ with tempfile.TemporaryDirectory(prefix='aurora-nested-test-') as temporary:
         scenario = directory / 'cases.json'
         scenario.write_text(json.dumps(cases), encoding='utf-8')
         run = subprocess.run([str(driver), str(scenario), str(directory),
-            f'http://127.0.0.1:{server.server_port}/v1'], cwd=directory,
+            f'http://127.0.0.1:{server.server_port}/v1', 'low'], cwd=directory,
             capture_output=True, text=True, encoding='utf-8', timeout=30)
         assert run.returncode == 0, (run.returncode, run.stdout, run.stderr)
         rows = [json.loads(line) for line in run.stdout.splitlines()]
@@ -140,6 +140,8 @@ with tempfile.TemporaryDirectory(prefix='aurora-nested-test-') as temporary:
         assert 'without verified completion' in rows[2]['output']
         assert len(requests) == 8
         assert all(r.get('stream') is True for r in requests), 'Loop did not request a streamed reply'
+        assert all(r.get('reasoning_effort') == 'low' for r in requests), \
+            'the selected computer-use Thinking level did not reach the loop'
         system = requests[0]['messages'][0]['content']
         assert 'ONE short sentence' in system and 'exactly one action' in system, system[:200]
         output = rows[0]['output']

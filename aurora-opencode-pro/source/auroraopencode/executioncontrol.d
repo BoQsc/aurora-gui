@@ -4,6 +4,7 @@ import auroraopencode.core : ChatMessage, ChatSession, activeMessagePath;
 import auroraopencode.taskflow : executionDiagnosisMarker, taskEvidenceIndex, supportedStep,
     taskHasActionEvidence, missingVerificationInput, turnHasArtifactEdit;
 import auroraopencode.taskcontext : taskExcerpt;
+import auroraopencode.planmode : planModeBlockedTool, planModeProposalPending;
 
 import auroraopencode.tools : diagnosticRefusalPrefix;
 import auroraopencode.workspaceeffects : observedWorkspaceMutation;
@@ -398,13 +399,24 @@ ExecutionState executionState(const ref ChatSession session, bool strictPlan = f
     foreach (step; session.taskSteps)
     {
         const complete = strictPlan ? supportedStep(session, step, proofs) : step.status == "completed";
-        if (complete || strictPlan) outcome(step.id, step.text, step.done, complete, step.evidence);
+        // An open step is work the model itself recorded for this request, so
+        // it keeps the turn open in either mode. A recorded plan used to be
+        // pure decoration here, which let a final answer walk away from half
+        // the checklist it had just written.
+        outcome(step.id, step.text, step.done, complete, step.evidence);
     }
-    if (strictPlan)
-        foreach (plan; session.nestedPlans) foreach (step; plan.steps)
-            outcome(step.id, step.text, step.done, supportedStep(session, step, proofs), step.evidence);
-    if (strictPlan) foreach (item; session.contract.workItems) if (item.required)
-        outcome(item.step.id, item.step.text, item.step.done, supportedStep(session, item.step, proofs), item.step.evidence);
+    foreach (plan; session.nestedPlans) foreach (step; plan.steps)
+        outcome(step.id, step.text, step.done,
+            strictPlan ? supportedStep(session, step, proofs) : step.status == "completed",
+            step.evidence);
+    // Required actions the model recorded are obligations of the current
+    // request whether or not strict planning is enabled. Consulting them only
+    // under strict planning let a recorded work item sit half-finished while
+    // the turn settled, so no continuation ever resumed it.
+    foreach (item; session.contract.workItems) if (item.required)
+        outcome(item.step.id, item.step.text, item.step.done,
+            strictPlan ? supportedStep(session, item.step, proofs) : item.step.status == "completed",
+            item.step.evidence);
     import auroraopencode.taskflow : taskRequiresPlan;
     if (strictPlan && taskRequiresPlan(session, true) && !session.taskSteps.length)
         state.remaining ~= "Strict planning was explicitly enabled: record the requested outcomes before completing.\n";
@@ -509,7 +521,7 @@ ExecutionState executionState(const ref ChatSession session, bool strictPlan = f
             if (!message.failed && observedWorkspaceMutation(message)) state.attempts = 0;
             // A Plan-mode refusal is the user's gate working, not a failed
             // attempt to recover; do not feed it back as an observed obstacle.
-            if (message.failed &&
+            if (message.failed && !planModeBlockedTool(message) &&
                 !diagnosticBlockedTool(message))
             {
                 state.failure = failureExcerpt(message, 800);
@@ -620,7 +632,7 @@ string executionToolRecovery(const ref ChatSession session)
         if ((message.role == "user" && !message.internal) ||
             (message.internal && message.content.startsWith("Execution obstacle: "))) break;
         if (message.role != "tool") continue;
-        if (diagnosticBlockedTool(message)) continue;
+        if (planModeBlockedTool(message) || diagnosticBlockedTool(message)) continue;
         if (message.verificationCheck.length && !message.failed) break;
         if (message.failed && ++failures[message.toolName] >= 3)
         {
@@ -678,7 +690,7 @@ bool executionShouldContinue(const ref ChatSession session, bool toolsEnabled, c
     import auroraopencode.requestintent : answerOnlyRequest, requestIntent, RequestIntent, actionApprovalRequest,
         workRestrictionRequest;
     import auroraopencode.goalmode : goalContinuationActive;
-    if (!toolsEnabled || taskAwaitingInput(session)) return false;
+    if (!toolsEnabled || planModeProposalPending(session) || taskAwaitingInput(session)) return false;
     if (state.numericalGroundingMissing) return true;
     if (state.verificationRequired && turnHasArtifactEdit(session)) return true;
     if (goalContinuationActive(session)) return state.remaining.length > 0;
@@ -688,11 +700,19 @@ bool executionShouldContinue(const ref ChatSession session, bool toolsEnabled, c
         (session.contract.currentIntent == "analysis" && session.contract.intent == "analysis")) return false;
     const request = latestActualUserRequest(session);
     const parsed = requestIntent(request);
+    // An open recorded step keeps the turn working even when the plan is
+    // advisory: only a delivered reply ends the turn, so the ordinary
+    // continuation still has honest work to do when no answer exists yet.
+    bool openStep;
+    foreach (step; session.taskSteps)
+        if (step.status != "completed") { openStep = true; break; }
     import auroraopencode.taskstate : taskCompletionValid;
-    if (taskCompletionValid(session)) return state.pendingChecks.length > 0 || state.verificationRequired;
+    if (taskCompletionValid(session))
+        return state.pendingChecks.length > 0 || state.verificationRequired ||
+            state.remaining.length > 0 || openStep;
     if (answerOnlyRequest(request) ||
         ((parsed == RequestIntent.conversation || parsed == RequestIntent.indeterminate) &&
          session.contract.currentIntent != "continuation" &&
          !actionApprovalRequest(request))) return false;
-    return state.remaining.length > 0;
+    return state.remaining.length > 0 || openStep;
 }

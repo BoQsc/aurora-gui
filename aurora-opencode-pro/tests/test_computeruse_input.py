@@ -31,7 +31,8 @@ with tempfile.TemporaryDirectory(prefix='aurora-input-test-') as temporary:
         def click(name, target='entry', **extra):
             x, y = positions[name][target]
             return {'action': 'click', 'x': x, 'y': y, 'screenshot': False, **extra}
-        cases = [click('A'), {'action': 'key_down', 'name': 'shift', 'screenshot': False},
+        cases = [click('A', input_mode='virtual'),
+            {'action': 'key_down', 'name': 'shift', 'screenshot': False, 'input_mode': 'virtual'},
             click('A', input_mode='native'), {'action': 'type', 'text': 'a', 'screenshot': False},
             click('B', input_mode='native'),
             {'action': 'type', 'text': 'b', 'screenshot': False},

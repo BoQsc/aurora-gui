@@ -656,6 +656,33 @@ bool evidenceMatches(const ref ChatSession session, const ref TaskStep step, str
     return proof !is null && compatibleEvidence(step, *proof, false);
 }
 
+/// A check the app accepted for the source it ran against. The receipt's
+/// acceptance is a fact recorded at settlement: a later edit from another
+/// conversation must not erase the proof that this task's check passed. Final
+/// verification still requires current inputs through verificationCoverage.
+bool settledVerification(const ref ChatMessage message)
+{
+    if (message.failed || !message.verificationCheck.length ||
+        !message.verificationScope.length) return false;
+    // A successful checked run was scoped at settlement; its only record is the
+    // check label plus the scope captured with it.
+    if (message.toolName == "run") return true;
+    if (message.toolName != "verify") return false;
+    try
+    {
+        const report = parseJSON(message.content);
+        if (report.type != JSONType.object) return false;
+        if (auto passed = "passed" in report.object)
+            if (passed.type != JSONType.true_) return false;
+        if (auto receipt = "receipt" in report.object)
+            if (receipt.type == JSONType.object)
+                if (auto accepted = "acceptedForCurrentSource" in receipt.object)
+                    return accepted.type == JSONType.true_;
+    }
+    catch (Exception) {}
+    return false;
+}
+
 string[string] taskEvidenceIndex(const ref ChatSession session, bool currentChecks = true)
 {
     string[string] result;
@@ -663,6 +690,11 @@ string[string] taskEvidenceIndex(const ref ChatSession session, bool currentChec
     import auroraopencode.recipeevidence : RecipeEvidenceCache;
     RecipeEvidenceCache recipes;
     bool contradicted;
+    // Plan bookkeeping cites what the checker accepted when it ran. Inputs can
+    // change afterwards without this task changing them (another conversation,
+    // a restart), so a settled acceptance stays usable for plan completion.
+    // A later edit or failed check by this task withdraws that allowance.
+    bool laterMutation, laterCheckFailure;
     foreach_reverse (index; taskMessagePath(session))
     {
         const ref message = session.messages[index];
@@ -672,12 +704,24 @@ string[string] taskEvidenceIndex(const ref ChatSession session, bool currentChec
         if (!recipe.length && session.verificationScope.length && message.verificationScope == session.verificationScope &&
             (message.failed || !message.verificationCheck.length)) current = false;
         const kind = evidenceKind(message);
-        if (!kind.length) continue;
-        const fresh = currentChecks && !contradicted && (recipe.length ? recipes.current(message, session.verificationScope) :
-            current && session.verificationScope.length && message.verificationScope == session.verificationScope);
-        const proof = kind == "verify" ? (fresh ? "verify-current|" : "verify|") ~ message.verificationCheck : kind;
-        result[message.id] = proof;
-        if (message.toolCallId.length && !(message.toolCallId in result)) result[message.toolCallId] = proof;
+        if (kind.length)
+        {
+            const fresh = currentChecks && !contradicted && (recipe.length ? recipes.current(message, session.verificationScope) :
+                current && session.verificationScope.length && message.verificationScope == session.verificationScope);
+            const proof = kind == "verify"
+                ? (fresh ? "verify-current|" :
+                    (!contradicted && !laterMutation && !laterCheckFailure && settledVerification(message)
+                        ? "verify-settled|" : "verify|")) ~ message.verificationCheck
+                : kind;
+            result[message.id] = proof;
+            if (message.toolCallId.length && !(message.toolCallId in result)) result[message.toolCallId] = proof;
+        }
+        // These flags describe only messages newer than the receipt, because
+        // the walk is newest-first.
+        if (message.failed && message.verificationCheck.length) laterCheckFailure = true;
+        if (kind == "edit" || (message.toolName == "sync" && message.workspaceChanged &&
+            !message.content.canFind("Aurora source is up to date")))
+            laterMutation = true;
     }
     return result;
 }
@@ -686,10 +730,12 @@ bool compatibleEvidence(string kind, string proof, bool allowHistorical)
 {
     if (!proof.length) return false;
     if (kind == "verify") return (proof.startsWith("verify-current|") && proof.length > 15) ||
+        (proof.startsWith("verify-settled|") && proof.length > 15) ||
         (allowHistorical && proof.startsWith("verify|") && proof.length > 7);
     if (kind == "edit") return proof == "edit" || proof == "action";
     if (kind == "research") return proof == "research" || proof == "action" ||
-        proof.startsWith("verify|") || proof.startsWith("verify-current|");
+        proof.startsWith("verify|") || proof.startsWith("verify-current|") ||
+        proof.startsWith("verify-settled|");
     return true;
 }
 
@@ -723,8 +769,8 @@ bool supportedStep(const ref ChatSession session, const ref TaskStep step)
 
 /// A receipt list can contain observations, edits and checks together. Every
 /// reference must be real and successful; at least one must prove this outcome.
-/// Current completion must not borrow the historical allowance used for
-/// already-completed outcomes.
+/// Completion must cite a check the app accepted for the inputs the checker
+/// ran against; the historical allowance stays reserved for work already done.
 string planCompletionError(const ref ChatSession session, const ref TaskStep step,
     const ref string[string] evidence)
 {
@@ -749,25 +795,34 @@ string planCompletionError(const ref ChatSession session, const ref TaskStep ste
         if (compatibleEvidence(step, *proof, false)) compatible = true;
     }
     if (compatible) return "";
-    const expected = step.kind == "verify" ? "an accepted current check (a file write is not a check)"
+    const expected = step.kind == "verify" ? "a check the app accepted on the inputs it ran (a file write is not a check)"
         : step.kind == "edit" ? "a successful file change or executed action"
         : "a successful observation or action";
     string candidates;
+    string stale;
     size_t count;
     foreach_reverse (slot; taskMessagePath(session))
     {
         const ref message = session.messages[slot];
         const id = message.toolCallId.length ? message.toolCallId : message.id;
         if (auto proof = id in evidence)
+        {
             if (compatibleEvidence(step, *proof, false))
             {
                 candidates ~= (candidates.length ? ", " : "") ~ id;
                 if (++count == 3) break;
             }
+            else if ((*proof).startsWith("verify|") && message.verificationCheck.length &&
+                stale.length < 240)
+                stale ~= (stale.length ? ", " : "") ~ id ~ " (" ~ message.verificationCheck ~ ")";
+        }
     }
     return "Error: completion needs successful evidence for '" ~ step.text ~ "' (id " ~ step.id ~
         ", kind " ~ step.kind ~ "): " ~ expected ~ ". " ~
         (candidates.length ? "Compatible recorded toolCallId receipts: " ~ candidates ~ "."
+            : stale.length ? "A recorded check is no longer current (" ~ stale ~
+                "): the inputs changed or a later check failed after it. Run the check again on the current inputs; " ~
+                "reusing the historical receipt cannot complete this outcome."
             : "No compatible receipt is recorded for this task. Keep the outcome unfinished and perform the needed work/check.");
 }
 
@@ -952,11 +1007,12 @@ bool incrementalPlan(JSONValue root)
 {
     auto mode = "plan_mode" in root.object;
     if ("replace_entire_plan" in root.object && root["replace_entire_plan"].type == JSONType.true_) return false;
-    // With the strict checklist enabled, a bare plan array is the full
-    // acceptance snapshot: silently merging a short submission would hide the
-    // dropped outcome. An explicit plan_mode:"patch" is the incremental form.
-    if (mode is null && false) return false;
-    return mode is null || (mode.type == JSONType.string && mode.str != "full");
+    // Only an explicit patch is a set of row updates. A bare plan array is the
+    // ordered checklist the model submits, so its declared order is applied:
+    // treating it as a patch anchored known rows in their old slots and
+    // appended the new ones, which rewrote the order and left plans reading
+    // pending -> completed -> in_progress -> pending.
+    return mode !is null && mode.type == JSONType.string && mode.str == "patch";
 }
 
 // Validate before the tolerant persistence parser can discard malformed rows.
@@ -980,6 +1036,8 @@ string planShapeError(JSONValue root)
     if (plan.type != JSONType.array || (false && !plan.array.length))
         return "Error: plan must be an array of steps.";
     bool[string] seen;
+    const snapshotPlan = ("replace_entire_plan" in root.object && root["replace_entire_plan"].type == JSONType.true_) ||
+        ("plan_mode" in root.object && root["plan_mode"].type == JSONType.string && root["plan_mode"].str == "full");
     foreach (row; plan.array)
     {
         if (row.type != JSONType.object) return "Error: every plan update must be an object.";
@@ -992,8 +1050,14 @@ string planShapeError(JSONValue root)
             if (!id.length && (!("step" in row.object) || !("status" in row.object)))
                 return "Error: update an existing stable id, or add a new step with its text and status.";
         }
-        else if (!("step" in row.object) || !row["step"].str.strip().length || !("status" in row.object))
-            return "Error: full plan rows require step and status. For existing outcomes use plan_mode patch and id.";
+        else if (snapshotPlan)
+        {
+            if (!("step" in row.object) || !row["step"].str.strip().length || !("status" in row.object))
+                return "Error: full plan rows require step and status. For existing outcomes use plan_mode patch and id.";
+        }
+        else if (!("status" in row.object) ||
+            ((!("step" in row.object) || !row["step"].str.strip().length) && !("id" in row.object)))
+            return "Error: add a new step with its text and status, or update a known id with its status.";
         if (auto id = "id" in row.object)
             if (id.str.strip().length)
             {
@@ -1041,27 +1105,66 @@ TaskStep[] normalizedPlan(const ref ChatSession session, JSONValue value, const(
         }
         value = merged;
     }
+    // A terse update names only an id and status. Fill the recorded text before
+    // parsing, because the persistence parser drops rows that carry no text.
+    foreach (ref row; value.array)
+        if (row.type == JSONType.object && "id" in row.object &&
+            !("step" in row.object) && !("text" in row.object))
+            foreach (old; previous)
+                if (old.id == row["id"].str && old.text.length)
+                { row["step"] = old.text; break; }
     auto steps = taskStepsFromJson(value);
-    if (retainCompleted)
-        foreach_reverse (oldIndex, old; previous)
-            if (old.status == "completed")
-            {
-                bool found;
-                foreach (step; steps)
-                    if (samePlanStep(old, step)) found = true;
-                if (found) continue;
-                size_t insertAt = steps.length;
-                bool anchored;
-                foreach (later; previous[oldIndex + 1 .. $])
-                {
-                    foreach (i, step; steps)
-                        if (samePlanStep(later, step))
-                        { insertAt = i; anchored = true; break; }
-                    if (anchored) break;
-                }
-                auto retained = TaskStep(old.text, old.status, old.id, old.kind, old.done, old.evidence.dup, old.blocker);
-                steps = steps[0 .. insertAt] ~ retained ~ steps[insertAt .. $];
-            }
+    bool introducesWork;
+    foreach (step; steps)
+    {
+        bool known;
+        foreach (old; previous) if (samePlanStep(old, step)) { known = true; break; }
+        if (!known) { introducesWork = true; break; }
+    }
+    if (!patch && retainCompleted && previous.length && !introducesWork)
+    {
+        // A submission that only updates existing outcomes is applied in
+        // place: one progress row must neither reorder nor truncate the
+        // checklist. New work keeps the position the submission declares.
+        TaskStep[] updated;
+        // `previous` arrives const; a mutable copy lets untouched outcomes be
+        // carried into `updated` while the submitted rows replace the rest.
+        foreach (old; previous)
+        {
+            bool replaced;
+            foreach (step; steps)
+                if (samePlanStep(old, step)) { updated ~= step; replaced = true; break; }
+            if (!replaced)
+                updated ~= TaskStep(old.text, old.status, old.id, old.kind,
+                    old.done, old.evidence.dup, old.blocker);
+        }
+        steps = updated;
+    }
+    if (retainCompleted && previous.length)
+    {
+        // A merge keeps the previous outcomes the submission omitted. Finished
+        // work is history the checklist must not quietly drop, and it belongs
+        // above the submitted rows; anchoring each one at its old neighbour
+        // split the submitted sequence and left completed rows between the new
+        // first step and its successor, so the card read pending -> completed
+        // -> pending. Unfinished rows the submission does not place stay
+        // outstanding and follow the declared sequence, as the tool promises
+        // that omitted rows persist.
+        TaskStep[] finished, outstanding;
+        foreach (old; previous)
+        {
+            bool found;
+            foreach (step; steps)
+                if (samePlanStep(old, step)) found = true;
+            if (found) continue;
+            auto retained = TaskStep(old.text, old.status, old.id, old.kind,
+                old.done, old.evidence.dup, old.blocker);
+            if (old.status == "completed") finished ~= retained;
+            else outstanding ~= retained;
+        }
+        if (finished.length) steps = finished ~ steps;
+        if (outstanding.length) steps ~= outstanding;
+    }
     string[string] index;
     size_t[] path;
     bool indexed;
@@ -1071,6 +1174,7 @@ TaskStep[] normalizedPlan(const ref ChatSession session, JSONValue value, const(
             if ((step.id.length && old.id == step.id) || (!step.id.length && old.text == step.text))
             {
                 if (!step.id.length) step.id = old.id;
+                if (!step.text.length) step.text = old.text;
                 if (!step.kind.length) step.kind = reconciledPlanKind(old);
                 if (!step.done.length) step.done = old.done;
                 if (old.status == "completed" && step.status != "completed") step.evidence = null;
@@ -1080,7 +1184,9 @@ TaskStep[] normalizedPlan(const ref ChatSession session, JSONValue value, const(
         if (!step.id.length) step.id = "step-" ~ sha256Of(session.contract.id ~ "\n" ~ owner ~ "\n" ~ step.text).toHexString()[0 .. 16].idup;
         if (!step.kind.length) step.kind = inferredPlanKind(step.text);
         if (!step.done.length) step.done = step.text;
-        if (false && step.status == "completed" && !step.evidence.length)
+        // A completed outcome cites the successful receipt that established it,
+        // so plan progress is evidence, not a self-declaration.
+        if (step.status == "completed" && !step.evidence.length)
         {
             if (!indexed) { index = taskEvidenceIndex(session); path = taskMessagePath(session); indexed = true; }
             foreach_reverse (slot; path)
@@ -1093,18 +1199,11 @@ TaskStep[] normalizedPlan(const ref ChatSession session, JSONValue value, const(
             }
         }
     }
-    if (retainCompleted && previous.length)
-    {
-        TaskStep[] existing, added;
-        foreach (step; steps)
-        {
-            bool known;
-            foreach (old; previous) if (samePlanStep(old, step)) { known = true; break; }
-            if (known) existing ~= step;
-            else added ~= step;
-        }
-        steps = existing ~ added;
-    }
+    // The submitted array is the order the model declared its work in, so it
+    // is applied as given. Pulling known rows ahead and pushing discoveries to
+    // the end silently rewrote that order: a plan updated with a new first step
+    // kept the old first row in place and appended the new one, and the card
+    // showed a pending step above completed ones.
     return steps;
 }
 
@@ -1117,7 +1216,9 @@ string planUpdateText(const ref ChatSession session, string arguments)
         return subplanUpdateText(session,arguments);
     }
     const replacement = "replace_entire_plan" in root.object && root["replace_entire_plan"].type == JSONType.true_;
-    const(TaskStep)[] steps = "plan" in root.object ? normalizedPlan(session, root["plan"], session.taskSteps, !replacement, incrementalPlan(root)) : session.taskSteps;
+    const snapshot = replacement || ("plan_mode" in root.object &&
+        root["plan_mode"].type == JSONType.string && root["plan_mode"].str == "full");
+    const(TaskStep)[] steps = "plan" in root.object ? normalizedPlan(session, root["plan"], session.taskSteps, !snapshot, incrementalPlan(root)) : session.taskSteps;
     auto output = appender!string();
     output.put("Plan updated");
     if (auto reason = "explanation" in root.object)
@@ -1350,15 +1451,16 @@ string planUpdateError(const ref ChatSession session, string arguments, const(Ta
     if (root.type != JSONType.object) return "Error: update_plan requires an object.";
     const shapeError = planShapeError(root);
     if (shapeError.length) return shapeError;
-    if (incrementalPlan(root))
-        if (auto rows = "plan" in root.object)
-            foreach (row; rows.array)
-                if ("id" in row.object && (!("step" in row.object) || !("status" in row.object)))
-                {
-                    bool found;
-                    foreach (step; previous) if (step.id == row["id"].str) found=true;
-                    if (!found) return "Error: unknown stable step ID. Add a new outcome with step and status, or reuse an existing ID.";
-                }
+    // A row that only names an id and status updates that recorded outcome, so
+    // the id must exist. Rows that carry their own text may still add work.
+    if (auto rows = "plan" in root.object)
+        foreach (row; rows.array)
+            if ("id" in row.object && (!("step" in row.object) || !("status" in row.object)))
+            {
+                bool found;
+                foreach (step; previous) if (step.id == row["id"].str) found=true;
+                if (!found) return "Error: unknown stable step ID. Add a new outcome with step and status, or reuse an existing ID.";
+            }
     if (!false)
     {
         if (auto explanation = "explanation" in root.object)
@@ -1384,6 +1486,39 @@ string planUpdateError(const ref ChatSession session, string arguments, const(Ta
         // work items still record real outcomes. Completing one with invented
         // evidence, an invalid status or an unfinished required child is a
         // state error in either mode.
+        if (auto replacement = "replace_entire_plan" in root.object)
+            if (replacement.type == JSONType.true_)
+            {
+                // A recorded outcome is the model's own commitment. Replacing
+                // the plan cannot silently delete unfinished work: it needs a
+                // new user scope, an explicit request to replace it, or a
+                // concrete explanation.
+                string reason;
+                if (auto field = "explanation" in root.object)
+                    if (field.type == JSONType.string) reason = field.str.strip();
+                bool unfinished;
+                foreach (step; previous) if (step.status != "completed") unfinished = true;
+                const request = latestTaskRequest(session).toLower();
+                if (unfinished && !explicitlyNewTask(request) &&
+                    !explicitPlanReplacementRequested(request) && !reason.length)
+                    return "Error: replacing unfinished outcomes requires an explicit user scope change or a concrete explanation. Preserve their IDs and statuses, or explain why the evidence changes the plan.";
+            }
+        // Completing an outcome is a claim about executed work: it must cite a
+        // compatible successful receipt. A file write cannot tick a check.
+        auto evidence = taskEvidenceIndex(session);
+        foreach (step; steps)
+        {
+            if (step.status != "completed") continue;
+            // Without an accepted task scope there is no receipt ledger to
+            // hold an advisory checklist to.
+            if (!session.contract.id.length) continue;
+            bool wasCompleted;
+            foreach (old; previous)
+                if (samePlanStep(old, step) && old.status == "completed") wasCompleted = true;
+            if (wasCompleted) continue;
+            const completionError = planCompletionError(session, step, evidence);
+            if (completionError.length) return completionError;
+        }
         import auroraopencode.worktracking : workItemsError;
         return workItemsError(session, root, steps);
     }

@@ -39,6 +39,8 @@ int main()
     const state = absolutePath("tool-protocol-" ~ to!string(MonoTime.currTime.ticks));
     mkdirRecurse(state); setOpencodeStateDirectoryForTesting(state);
     Settings settings; settings.baseUrl = "http://127.0.0.1:9";
+    settings.toolsEnabled = true;
+    settings.workspace = state;
     settings.quickTitle = false; saveSettings(settings);
     WindowOptions options; options.width = 1200; options.height = 800;
     options.renderer = RendererPreference.software;
@@ -61,7 +63,10 @@ int main()
     const settled = MonoTime.currTime + 10.seconds;
     while (root.pendingToolResultsForTesting() && MonoTime.currTime < settled)
     { window.onNativeTick(0.02); Thread.sleep(5.msecs); }
-    assert(root.pendingToolResultsForTesting() == 0, "Colliding IDs stranded a tool round");
+    assert(root.pendingToolResultsForTesting() == 0,
+        "Colliding IDs stranded a tool round: pending=" ~
+        to!string(root.pendingToolResultsForTesting()) ~ " tools=" ~
+        to!string(root.toolMessageCountForTesting()));
     assert(root.toolMessageCountForTesting() == 3, "A distinct tool result was lost");
     writeln("PASS reserved, blank, duplicate and historical IDs normalize deterministically; all actual scheduler results settle");
     return 0;

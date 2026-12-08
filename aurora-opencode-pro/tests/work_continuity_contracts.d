@@ -4,7 +4,6 @@ import auroraopencode.taskflow;
 import auroraopencode.taskcontinuation;
 import auroraopencode.taskpolicy;
 import auroraopencode.runtime;
-import auroraopencode.planmode : setStrictPlanSetting;
 import std.json : JSONValue, parseJSON;
 import std.conv : to;
 import std.stdio : writeln;
@@ -22,11 +21,8 @@ void request(ref ChatSession s, string content)
 
 int main()
 {
-    // This fixture covers strict-plan continuity: completed outcomes and their
-    // proof must survive a later partial plan. Default planning intentionally
-    // accepts a shorter current list.
-    setStrictPlanSetting(true);
-    scope (exit) setStrictPlanSetting(false);
+    // This fixture covers plan continuity: completed outcomes and their proof
+    // must survive a later partial submission.
     ChatSession s;
     request(s, "Implement the parser and retain regression tests.");
     const identity = s.contract.id;
@@ -73,8 +69,12 @@ int main()
     auto bad = parseJSON(partial.toString());
     bad["work_context"] = parseJSON(`{"action":"Migrate","detour_reason":"Required compatibility"}`);
     assert(!planUpdateError(s, bad.toString(), s.taskSteps).length, "The existing outcome could not supply a detour exit condition");
+    // The recorded position always belongs to the active outcome, so a stale
+    // step id in work_context cannot move it to another row.
     bad["work_context"] = parseJSON(`{"step_id":"other","action":"Migrate"}`);
-    assert(planUpdateError(s, bad.toString(), s.taskSteps).length);
+    assert(!planUpdateError(s, bad.toString(), s.taskSteps).length);
+    assert(workContextForPlan(s, s.taskSteps, bad).stepId == "fix",
+        "A stale work_context step id moved the recorded position");
     s.taskSteps = normalizedPlan(s, partial["plan"], s.taskSteps);
     s.contract.work = position;
     const checkpoint = activeTaskStateJson(s);

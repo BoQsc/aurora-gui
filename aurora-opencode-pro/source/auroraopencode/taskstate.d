@@ -192,6 +192,11 @@ string[] observedTaskPaths(const ref ChatMessage m, string workspace)
         const args = parseJSON(m.toolArgs);
         auto base = field(args, "workdir"); if (base.length) workspace = absolutePath(base, workspace);
         foreach (key; ["filePath", "path"]) add(field(args, key));
+        // A verification receipt names the files it hashed. That is an
+        // observation of those source paths, so a check outside a single-file
+        // tool can still bind the checkout it ran in; without it a scope call
+        // could only cite read/write/grep arguments.
+        foreach (entry; strings(args, "inputs")) add(entry);
         if (m.toolName == "run") add(field(args, "workdir"));
         foreach (key; ["patch", "input", "text"])
             foreach (line; field(args, key).splitLines)
@@ -200,6 +205,24 @@ string[] observedTaskPaths(const ref ChatMessage m, string workspace)
     }
     catch (Exception) {}
     return result;
+}
+
+/// The failed calls a completion assessment may not waive. The task tool
+/// repeated a generic verification objection while these invocations were the
+/// actual obstacle, so the refusal names them directly.
+private string pendingCheckIds(string pending)
+{
+    string[] ids;
+    foreach (line; pending.splitLines)
+    {
+        const marker = "Behavioral check ";
+        const at = line.indexOf(marker);
+        if (at < 0) continue;
+        const rest = line[at + marker.length .. $];
+        const end = rest.indexOf(" failed and has not passed");
+        if (end > 0 && !ids.canFind(rest[0 .. end])) ids ~= rest[0 .. end];
+    }
+    return ids.join(", ");
 }
 
 bool explicitObservationRequest(string text)
@@ -379,6 +402,16 @@ string taskControlError(const ref ChatSession s, string arguments)
         if (action == "scope")
         {
             auto request = message(s, field(v, "request_id"));
+            // The documented default is the request this turn continues.
+            // Omitting the id used to be an unrecoverable bookkeeping refusal
+            // even though the conversation already owned that request.
+            if (request is null || !taskInstruction(s, *request))
+                foreach_reverse (i; activeMessagePath(s))
+                    if (taskInstruction(s, s.messages[i]))
+                    {
+                        request = &s.messages[i];
+                        break;
+                    }
             if (request is null || !taskInstruction(s, *request)) return "scope requires a real user request_id on this branch.";
             import auroraopencode.goalmode : goalContinuationActive;
             if (!goalContinuationActive(s))
@@ -438,15 +471,46 @@ string taskControlError(const ref ChatSession s, string arguments)
         }
         if (action != "complete") return "Unknown task action.";
         if (workRestrictionRequest(latestActualUserRequest(s))) return "The user limited this turn to a reply or hold; preserve the parent delivery state.";
+        if (s.planMode) return "The user selected Plan mode; delivery cannot be completed before approval.";
 
         if (!field(v, "summary").length) return "Completion requires a result summary.";
         if (!("remaining" in v.object) || v["remaining"].type != JSONType.array || v["remaining"].array.length)
             return "Keep unfinished outcomes open. Report progress or record an evidenced dependency instead of completion.";
+        foreach (step; s.taskSteps)
+            if (step.status != "completed")
+                return "The recorded plan still has open outcomes. Finish each one, or reconcile the plan with update_plan, before claiming completion.";
+        foreach (plan; s.nestedPlans)
+            foreach (step; plan.steps)
+                if (step.status != "completed")
+                    return "The recorded plan still has open outcomes. Finish each one, or reconcile the plan with update_plan, before claiming completion.";
         if (s.contract.dependency.length) return "The task has an unresolved dependency.";
-        if (s.verificationStatus == "required" || s.verificationStatus == "failed") return "The changed behavior still needs its relevant verification.";
         import auroraopencode.executioncontrol : executionState;
         const execution = executionState(s);
-        if (execution.pendingChecks.length) return "Actual named failed checks remain unresolved.";
+        // Name the actual obstacle first. Reporting only the verification status
+        // hid the failed invocation that kept that status open, so the model
+        // retried the same assessment instead of repairing the check.
+        if (execution.pendingChecks.length)
+            return "Actual named failed checks remain unresolved, so the changed behavior stays unverified: " ~
+                pendingCheckIds(execution.pendingChecks) ~
+                ". Fix and rerun each recorded invocation, or record the corrected check with " ~
+                "check_revisions; the request's Pending failed checks section carries the exact call and output.";
+        if (s.verificationStatus == "required" || s.verificationStatus == "failed")
+        {
+            // Name the proof that is actually missing. Repeating the category
+            // blind let a model rerun the receipt it already had forever.
+            import auroraopencode.taskpolicy : verificationCoverage, requiredEvidence, satisfiesEvidence;
+            const required = requiredEvidence(s);
+            const coverage = verificationCoverage(s);
+            string[] missing;
+            foreach (kind; required)
+                if (!satisfiesEvidence(coverage, [kind])) missing ~= kind;
+            if (missing.length)
+                return "The changed behavior still needs its relevant verification: no current passing check " ~
+                    "establishes " ~ missing.join(", ") ~ ". Run verify on the current inputs; an earlier " ~
+                    "receipt or a different category does not cover this change.";
+            return "This deliverable has no current accepted check, and this request does not require one; " ~
+                "answer from the evidence instead of claiming completion. If work changed, run verify on it.";
+        }
         if (execution.actionMissing) return "The requested action is not established by inspection or bookkeeping. Deliver it or check the actual no-change outcome.";
         auto review = "review" in v.object;
         if (review is null || !field(*review, "assessment").length)

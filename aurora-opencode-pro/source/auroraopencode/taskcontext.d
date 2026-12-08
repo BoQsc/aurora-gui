@@ -122,18 +122,35 @@ string taskContext(const ref ChatSession session, string request, bool nested,
     // the newest current receipt before the variable-length bookkeeping.
     if (includeRecentEvidence)
     {
+        bool currentFound;
+        size_t settledAt = size_t.max;
         foreach_reverse (index; path)
         {
             const ref message = session.messages[index];
             if (auto proof = message.id in evidence)
+            {
                 if ((*proof).startsWith("verify-current|"))
                 {
                     import auroraopencode.executioncontrol : checkCommands;
                     line("Current accepted check (reuse; no rerun for bookkeeping): ",
                         (message.toolCallId.length ? message.toolCallId : message.id) ~ " = " ~
                         message.verificationCheck ~ "; " ~ checkCommands(message).to!string, 640);
+                    currentFound = true;
                     break;
                 }
+                else if (settledAt == size_t.max && (*proof).startsWith("verify-settled|"))
+                    settledAt = index;
+            }
+        }
+        // A check accepted at settlement remains plan evidence after another
+        // conversation changes the inputs. Name it without claiming it is
+        // current, because final verification still needs a live receipt.
+        if (!currentFound && settledAt != size_t.max)
+        {
+            const ref message = session.messages[settledAt];
+            line("Recorded accepted check for its source (plan evidence; final verification needs current inputs if they changed): ",
+                (message.toolCallId.length ? message.toolCallId : message.id) ~ " = " ~
+                message.verificationCheck, 640);
         }
     }
     size_t unfinished;

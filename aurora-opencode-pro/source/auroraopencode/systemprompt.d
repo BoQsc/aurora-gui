@@ -228,20 +228,25 @@ private string toolPolicySection(in SystemPromptContext ctx)
     if (experimentalWebSearchEnabled()) text ~= "Use websearch to discover sources and webfetch to read them.\n";
     text ~= "A directory listing does not show the visible desktop, open windows, icon positions or wallpaper. " ~
         "Use visual evidence for claims about what is currently on screen; distinguish it from filesystem contents.\n";
-    if (experimentalComputerUseEnabled()) text ~= "Use computer tools when pixels, native interaction or a GUI-only workflow are required. " ~
-        "Prefer files, APIs, CLI and headless checks. The host gates desktop access by the current task and actual capability evidence. " ~
-        "Target the relevant window; background virtual input is the default. Native input requires a task requirement or capability failure. " ~
+    if (experimentalComputerUseEnabled()) text ~= "Turn to computer use when pixels, native interaction or a GUI-only workflow are required. " ~
+        "Prefer files, APIs, CLI and headless checks. The host gates computer use by the current task and actual capability evidence. " ~
+        "Target the relevant window. Native mouse and keyboard control is the default; ghost mouse mode is the opt-in background-input mode and never moves the real pointer; do not request a mode the setting does not allow. " ~
         "Ground actions in current screenshots, verify the application's response, and batch actions whose controls are established. " ~
-        "Change the approach after repeated ineffective input. Chat text is not evidence that another application's UI changed.\n";
-    else if (experimentalScreenCaptureEnabled()) text ~= "Desktop input is disabled in Settings. " ~
+        "Change the approach after repeated ineffective input. Chat text is not evidence that another application's UI changed. " ~
+        "Computer use (the `computer` tool) is the only route for pointer and keyboard input: never write or run your own PowerShell, Python or " ~
+        "AutoHotkey input scripts to click, type, drag, scroll or move focus. If computer use is unavailable, say what " ~
+        "is required instead of scripting the desktop.\n";
+    else if (experimentalScreenCaptureEnabled()) text ~= "Mouse and keyboard input is disabled in Settings. " ~
         "The read-only screen tool can observe pixels when the task needs them, without moving the pointer or changing focus. " ~
-        "This does not authorize clicking, typing or desktop-control scripts. Prefer programmatic evidence for code and research.\n";
+        "This does not authorize clicking, typing or desktop-control scripts. " ~
+        "When a request needs clicking or typing, say in your reply that Settings > Computer use > Control the mouse and " ~
+        "keyboard is off. Prefer programmatic evidence for code and research.\n";
     else text ~= "Computer use is disabled in Settings. Do not create or run custom Python scripts, " ~
         "automation helpers or other programs that control the computer or drive its desktop unless the user " ~
-        "enables desktop input in Settings; keep work to files, programs and tests. " ~
+        "enables Settings > Computer use > Control the mouse and keyboard; keep work to files, programs and tests. " ~
         "For a visible-desktop observation, state that you cannot observe it and finish the answer with that limitation. " ~
         "Do not substitute unrequested folder listings or ask for permission to continue that answer. " ~
-        "If a requested interaction requires the desktop, explain the required setting instead of building a workaround.\n";
+        "If a requested interaction requires the desktop, name that setting in your reply instead of building a workaround.\n";
     return text;
 }
 

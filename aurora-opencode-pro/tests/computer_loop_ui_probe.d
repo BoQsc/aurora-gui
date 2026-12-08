@@ -63,10 +63,10 @@ int main()
     assert(!root.startupPendingForTesting(), "the offscreen UI never finished starting");
 
     auto switcher = root.computerLoopCheckboxForTesting();
-    assert(switcher !is null, "Settings has no streaming computer loop switch");
+    assert(switcher !is null, "Settings has no streaming desktop loop switch");
     const label = root.computerLoopSwitchLabelForTesting();
     writeln("switch label: ", label);
-    assert(label.indexOf("Experimental streaming computer loop") >= 0,
+    assert(label.indexOf("Streaming computer use loop") >= 0,
         "unexpected loop switch label: " ~ label);
     assert(label.indexOf("reactive paragraph") < 0,
         "the old reactive-paragraph wording is still on the switch");
