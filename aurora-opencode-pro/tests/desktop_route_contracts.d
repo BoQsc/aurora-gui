@@ -80,8 +80,22 @@ int main()
     auto r = desktopRoute(gui);
     check(r.observe && r.input, "explicit gestures allow desktop input");
     check(offered(gui, "computer"), "a requested interaction is offered");
+    auto feature = task("Use computer use to open boqsc.eu website and hover over the more.");
+    const featureRoute = desktopRoute(feature);
+    check(featureRoute.observe && featureRoute.input,
+        "the feature name plus a hover is an explicit desktop request");
+    check(offered(feature, "computer"), "the reported computer-use request exposes the computer tool");
+    auto hover = task("Hover over the More menu.");
+    check(desktopRoute(hover).input, "hover is a pointer gesture");
+    auto noHover = task("Do not hover over the More menu; read its markup instead.");
+    check(!desktopRoute(noHover).input, "a negated hover grants no input");
     check(desktopCallError(r, parseJSON(`{"action":"click","window":"Editor","x":10,"y":20}`)) == "", "named native click allowed");
-    check(desktopCallError(r, parseJSON(`{"action":"click","x":10,"y":20}`)).startsWith(desktopPolicyRefusalPrefix), "ambient target denied");
+    check(desktopCallError(r, parseJSON(`{"action":"click","x":10,"y":20}`)) == "",
+        "a coordinate click resolves its own target");
+    check(desktopCallError(r, parseJSON(`{"action":"type"}`)).startsWith(desktopPolicyRefusalPrefix),
+        "keyboard input still needs a target");
+    check(desktopCallError(r, parseJSON(`{"action":"type"}`), "", false, true) == "",
+        "keyboard input inherits a committed click target");
     check(desktopCallError(r, parseJSON(`{"action":"type","window":"Editor","input_mode":"native"}`)) == "", "native is the default mode");
     check(desktopCallError(r, parseJSON(`{"action":"type","window":"Editor","input_mode":"virtual"}`)).length > 0, "virtual input requires ghost mouse mode");
     check(desktopCallError(r, parseJSON(`{"action":"screen","full_screen":true}`)) == "",

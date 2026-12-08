@@ -38,6 +38,8 @@ int main()
         "the input-mode parameter must state that native is primary");
     assert(modeHelp.canFind("ghost mouse mode"),
         "the input-mode parameter must name the optional ghost mode");
+    assert(modeHelp.canFind("Settings") && modeHelp.canFind("cannot switch"),
+        "the input-mode parameter must state that Settings owns one exclusive mode");
 
     // The choice is the agent's: the guidance presents the window as a
     // suggestion and names full_screen as an equal option.

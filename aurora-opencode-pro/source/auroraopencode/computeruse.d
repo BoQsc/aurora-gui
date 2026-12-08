@@ -489,10 +489,10 @@ public OpenCodeToolDef[] experimentalComputerUseTools()
             computerUseKillSwitchChord ~ ". Keep reasoning minimal; only stop " ~
             "to plan when genuinely stuck (an unexpected dialog, a choice that " ~
             "needs judgement). A posted virtual action only confirms queue delivery, " ~
-            "not an application response. Native mouse and keyboard control is the default. Ghost mouse mode is available only while its Settings switch is on; it queues window messages for the target window without moving the real pointer. " ~
+            "not an application response. Native mouse and keyboard control is the default. The Settings switch selects one input mode for every call; a call cannot mix native pointer actions with ghost posted input. Ghost mouse mode is available only while its Settings switch is on; it queues window messages for the target window without moving the real pointer. " ~
             "Verify progress in the latest " ~
             "screenshot; never treat an attempted action as proof of success. Windows only.",
-            `{"type":"object","properties":{"input_mode":{"type":"string","enum":["native","virtual"],"description":"Input mode for this call and its batch/nested actions. Native is the default and sends real OS mouse and keyboard input. Virtual (ghost mouse mode) queues window messages for the target window, does not move the real pointer, and is available only while ghost mouse mode is enabled in Settings. Application response must be verified. Omit input_mode to use the mode selected by Settings. Nested calls inherit the mode."},"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"],"description":"Action to perform; omit when using steps"},"x":{"type":"integer","description":"Screenshot x (click/double_click/right_click/mouse_move/drag/scroll)"},"y":{"type":"integer","description":"Screenshot y (click/double_click/right_click/mouse_move/drag/scroll)"},"x2":{"type":"integer","description":"Drag end x (screenshot pixels)"},"y2":{"type":"integer","description":"Drag end y (screenshot pixels)"},"text":{"type":"string","description":"Text to type (type); a newline presses Enter"},"name":{"type":"string","description":"Key for key/key_down/key_up (e.g. \"enter\", \"shift\", \"t\", \"ctrl+s\"; key_down key_up hold it until the matching key_up) OR the macro name for macro"},"amount":{"type":"integer","description":"Scroll wheel delta; negative scrolls down (default -120)"},"duration_ms":{"type":"integer","description":"wait: full dwell 1..10000 ms (default 1000); drag: movement duration (default 400)"},"button":{"type":"string","enum":["left","right","middle"],"description":"click/double_click/drag: mouse button (default left); right_click always uses right"},"title":{"type":"string","description":"focus: window title substring to bring to the front, e.g. \"Notepad\"; screen: same as window"},"window":{"type":"string","description":"Window title substring: input (type/key/click/drag) is focused there; screen captures that window, or filters the list_windows list by title; subagent binds the loop to it"},"app":{"type":"string","description":"screen: case-insensitive process/app name filter, e.g. notepad or chrome. With list_windows it filters the list; without it, the capture targets that app's topmost window"},"full_screen":{"type":"boolean","description":"screen: capture the whole desktop instead of one window. Window capture is only the default suggestion; choose the full screen whenever the task needs multiple windows or the desktop as a whole"},"list_windows":{"type":"boolean","description":"screen: return matching visible windows (title, app, size, minimized state) so you can choose one with window, without capturing an image; filter with app or window/title, or leave it unfiltered"},"repeat":{"type":"integer","description":"macro: how many times to run the sequence (default 1, max 64)"},"delay_ms":{"type":"integer","description":"macro: pause between repeats, in ms"},"seconds":{"type":"integer","description":"loop/subagent: time budget in seconds (loop default 10; subagent default 60)"},"task":{"type":"string","description":"subagent: the goal for the nested computer-use loop"},"max_steps":{"type":"integer","description":"subagent: how many model steps the nested loop may take (default 4, max 16)"},"frame":{"type":"string","enum":["full","half","quarter","tiny","diff"],"description":"subagent: per-step view - full/half/quarter (downscaled) or diff (only changed tiles at native scale with origins, fastest + most accurate coordinates; default half)"},"model":{"type":"string","description":"subagent: explicit model override; omission uses the selected application model"},"reasoning":{"type":"string","enum":["none","default"],"description":"subagent: per-call override - none (fast) or default (slower, better spatial judgement); omit to use the operator's Computer use Thinking level"},"region":{"type":"object","description":"screen: crop {x,y,w,h} in desktop pixels for a zoomed detail view of one area; add the reported frame offset to a point read in the crop","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"w":{"type":"integer"},"h":{"type":"integer"}}},"timeout_ms":{"type":"integer","description":"wait_for_change: how long to wait for the screen to change (default 5000)"},"interval_ms":{"type":"integer","description":"wait_for_change: how often to re-check, in ms (default 250)"},"screenshot":{"type":"boolean","description":"Return a fresh screenshot after the action(s) as an image"},"steps":{"type":"array","maxItems":32,"description":"Actions run in order in this one call, followed by a single screenshot","items":{"type":"object","properties":{"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"]},"x":{"type":"integer"},"y":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"text":{"type":"string"},"name":{"type":"string"},"amount":{"type":"integer"},"duration_ms":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"description":"Mouse button for click/double_click/drag (default left); right_click uses right"},"title":{"type":"string"},"window":{"type":"string"},"repeat":{"type":"integer"},"delay_ms":{"type":"integer"},"seconds":{"type":"integer"},"task":{"type":"string"},"max_steps":{"type":"integer"},"frame":{"type":"string"},"model":{"type":"string"},"region":{"type":"object"},"timeout_ms":{"type":"integer"},"interval_ms":{"type":"integer"}},"required":["action"]}}},"required":[]}`
+            `{"type":"object","properties":{"input_mode":{"type":"string","enum":["native","virtual"],"description":"Input mode for this call and its batch/nested actions. The mode is selected once in Settings: Native is the default and sends real OS mouse and keyboard input. Virtual (ghost mouse mode) queues window messages for the target window, does not move the real pointer, and is available only while ghost mouse mode is enabled in Settings. This argument may only confirm that Settings mode; a call cannot switch modes or mix native and virtual actions. Application response must be verified. Omit input_mode to use the Settings mode. Nested calls inherit the mode."},"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"],"description":"Action to perform; omit when using steps"},"x":{"type":"integer","description":"Screenshot x (click/double_click/right_click/mouse_move/drag/scroll)"},"y":{"type":"integer","description":"Screenshot y (click/double_click/right_click/mouse_move/drag/scroll)"},"x2":{"type":"integer","description":"Drag end x (screenshot pixels)"},"y2":{"type":"integer","description":"Drag end y (screenshot pixels)"},"text":{"type":"string","description":"Text to type (type); a newline presses Enter"},"name":{"type":"string","description":"Key for key/key_down/key_up (e.g. \"enter\", \"shift\", \"t\", \"ctrl+s\"; key_down key_up hold it until the matching key_up) OR the macro name for macro"},"amount":{"type":"integer","description":"Scroll wheel delta; negative scrolls down (default -120)"},"duration_ms":{"type":"integer","description":"wait: full dwell 1..10000 ms (default 1000); drag: movement duration (default 400)"},"button":{"type":"string","enum":["left","right","middle"],"description":"click/double_click/drag: mouse button (default left); right_click always uses right"},"title":{"type":"string","description":"focus: window title substring to bring to the front, e.g. \"Notepad\"; screen: same as window"},"window":{"type":"string","description":"Window title substring: input (type/key/click/drag) is focused there; screen captures that window, or filters the list_windows list by title; subagent binds the loop to it"},"app":{"type":"string","description":"screen: case-insensitive process/app name filter, e.g. notepad or chrome. With list_windows it filters the list; without it, the capture targets that app's topmost window"},"full_screen":{"type":"boolean","description":"screen: capture the whole desktop instead of one window. Window capture is only the default suggestion; choose the full screen whenever the task needs multiple windows or the desktop as a whole"},"list_windows":{"type":"boolean","description":"screen: return matching visible windows (title, app, size, minimized state) so you can choose one with window, without capturing an image; filter with app or window/title, or leave it unfiltered"},"repeat":{"type":"integer","description":"macro: how many times to run the sequence (default 1, max 64)"},"delay_ms":{"type":"integer","description":"macro: pause between repeats, in ms"},"seconds":{"type":"integer","description":"loop/subagent: time budget in seconds (loop default 10; subagent default 60)"},"task":{"type":"string","description":"subagent: the goal for the nested computer-use loop"},"max_steps":{"type":"integer","description":"subagent: how many model steps the nested loop may take (default 4, max 16)"},"frame":{"type":"string","enum":["full","half","quarter","tiny","diff"],"description":"subagent: per-step view - full/half/quarter (downscaled) or diff (only changed tiles at native scale with origins, fastest + most accurate coordinates; default half)"},"model":{"type":"string","description":"subagent: explicit model override; omission uses the selected application model"},"reasoning":{"type":"string","enum":["none","default"],"description":"subagent: per-call override - none (fast) or default (slower, better spatial judgement); omit to use the operator's Computer use Thinking level"},"region":{"type":"object","description":"screen: crop {x,y,w,h} in desktop pixels for a zoomed detail view of one area; add the reported frame offset to a point read in the crop","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"w":{"type":"integer"},"h":{"type":"integer"}}},"timeout_ms":{"type":"integer","description":"wait_for_change: how long to wait for the screen to change (default 5000)"},"interval_ms":{"type":"integer","description":"wait_for_change: how often to re-check, in ms (default 250)"},"screenshot":{"type":"boolean","description":"Return a fresh screenshot after the action(s) as an image"},"steps":{"type":"array","maxItems":32,"description":"Actions run in order in this one call, followed by a single screenshot","items":{"type":"object","properties":{"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"]},"x":{"type":"integer"},"y":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"text":{"type":"string"},"name":{"type":"string"},"amount":{"type":"integer"},"duration_ms":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"description":"Mouse button for click/double_click/drag (default left); right_click uses right"},"title":{"type":"string"},"window":{"type":"string"},"repeat":{"type":"integer"},"delay_ms":{"type":"integer"},"seconds":{"type":"integer"},"task":{"type":"string"},"max_steps":{"type":"integer"},"frame":{"type":"string"},"model":{"type":"string"},"region":{"type":"object"},"timeout_ms":{"type":"integer"},"interval_ms":{"type":"integer"}},"required":["action"]}}},"required":[]}`
         ),
     ];
 }
@@ -565,6 +565,14 @@ private __gshared void delegate(string) computerUseProgressSink;
 private void computerUseProgressLine(string text)
 {
     if (computerUseProgressSink !is null) computerUseProgressSink(text);
+}
+
+/// True when an earlier click or focus committed a non-ambient input target,
+/// so a following keystroke may inherit it instead of naming the window again.
+private bool hasCommittedInputTarget()
+{
+    version (Windows) return targetUsable(computerUseFocusTarget);
+    else return false;
 }
 
 public ComputerUseResult experimentalComputerUseExecute(string args,
@@ -641,7 +649,8 @@ private ComputerUseResult experimentalComputerUseExecuteLocked(string args,
         return failedResult("Error: " ~ (captureOnly ? "Screen capture" : "Desktop input") ~
             " is disabled in Settings. No desktop action was performed.");
     const routeError = desktopCallError(_threadComputerContext.desktop, value,
-        _desktopInputWindow, computerUseGhostModeEnabled());
+        _desktopInputWindow, computerUseGhostModeEnabled(),
+        hasCommittedInputTarget());
     if (routeError.length) return failedResult(routeError);
     const previousTarget = _desktopInputWindow;
     scope (exit) _desktopInputWindow = previousTarget;
@@ -662,16 +671,23 @@ private ComputerUseResult experimentalComputerUseExecuteLocked(string args,
         // model that forgets `key_up` cannot leave an input stuck down.
         const started = MonoTime.currTime;
         computerUseWorkspace = workspace;
-        // Snapshot the mode for the whole call so a checkbox flip mid-call
-        // cannot switch the input path halfway through.
+        // The Settings switch is the one mode authority. An explicit input_mode
+        // may only confirm it; a call cannot move half the interaction to the
+        // other input path. Snapshot the configured mode for the whole call so
+        // a checkbox flip mid-call cannot switch it halfway through.
         const inputMode = strip(toLower(jsonString(value, "input_mode")));
         if (inputMode.length && inputMode != "native" && inputMode != "virtual")
             return failedResult("Error: input_mode must be native or virtual.");
+        const configuredMode = computerUseGhostModeEnabled()
+            ? "virtual" : "native";
+        if (inputMode.length && inputMode != configuredMode)
+            return failedResult("Error: computer use is in " ~ configuredMode ~
+                " mode in Settings; a call cannot switch input modes. Change " ~
+                "the Settings mode and retry.");
         const previousMode = virtualPointerActive;
         scope (exit) virtualPointerActive = previousMode;
-        virtualPointerActive = inputMode == "native" ? false :
-            inputMode == "virtual" ? true : computerUseMutexDepth > 1
-                ? previousMode : computerUseGhostModeEnabled();
+        virtualPointerActive = computerUseMutexDepth > 1
+            ? previousMode : computerUseGhostModeEnabled();
         computerUseInputError = "";
         scope (exit) releaseHeldInputs();
         ComputerUseResult result;
@@ -695,6 +711,7 @@ private ComputerUseResult experimentalComputerUseExecuteLocked(string args,
             result.images = shot.images;
         }
         if (!result.failed) result.output ~= " Route: " ~ _threadComputerContext.desktop.reason;
+        result.output ~= " Input mode: " ~ inputModeText() ~ ".";
         result.output = withElapsed(result.output, started);
         return result;
     }
@@ -1416,6 +1433,8 @@ version (Windows)
         int DrawIconEx(void* hdc, int x, int y, void* icon, int cx, int cy,
             uint step, void* flicker, uint flags);
         int PostMessageW(void* hwnd, uint msg, WPARAM wParam, LPARAM lParam);
+        long SendMessageTimeoutW(void* hwnd, uint msg, WPARAM wParam,
+            LPARAM lParam, uint flags, uint timeout, size_t* result);
         void* WindowFromPoint(POINT point);
         void* GetAncestor(void* hwnd, uint flags);
         int ScreenToClient(void* hwnd, POINT* point);
@@ -1588,6 +1607,14 @@ version (Windows)
     // -----------------------------------------------------------------------
 
     private __gshared bool virtualPointerActive;
+    /// The one input mode in force for this call, reported with every result so
+    /// a native keyboard action and a ghost post can never be confused.
+    private string inputModeText()
+    {
+        return virtualPointerActive
+            ? "ghost (posted window messages; real pointer untouched)"
+            : "native (real mouse and keyboard)";
+    }
     private __gshared int virtualX = -1;
     private __gshared int virtualY = -1;
     /// Last `focus` target; also the window posted input is aimed at.
@@ -1602,6 +1629,9 @@ version (Windows)
     private enum uint WM_PAINT = 0x000F;
     private enum uint WM_ERASEBKGND = 0x0014;
     private enum uint WM_DESTROY = 0x0002;
+    private enum uint WM_NCHITTEST = 0x0084;
+    private enum int HTCAPTION = 2;
+    private enum uint SMTO_ABORTIFHUNG = 0x0002;
     private enum uint WM_CHAR = 0x0102;
     private enum uint WM_MOUSEMOVE = 0x0200;
     private enum uint WM_LBUTTONDOWN = 0x0201;
@@ -2881,11 +2911,62 @@ version (Windows)
         if (attached) AttachThreadInput(fgThread, thisThread, 0);
     }
 
+    /// Top-level window under a desktop point.
+    private void* rootWindowAt(int x, int y)
+    {
+        POINT point;
+        point.x = x;
+        point.y = y;
+        auto hwnd = WindowFromPoint(point);
+        if (hwnd is null) return null;
+        auto root = GetAncestor(hwnd, 2 /*GA_ROOT*/);
+        return root is null ? hwnd : root;
+    }
+
+    /// Native mode must not look like background window messaging. When native
+    /// input takes the foreground for a keyboard action, put the real pointer on
+    /// the target's caption as well, so the whole interaction is visibly driven
+    /// by the real mouse and keyboard. A caption hit-test keeps the pointer off
+    /// tabs/buttons (no click is sent, so it cannot activate anything). Ghost
+    /// mode returns before this and never moves the user's cursor.
+    private bool showPointerOnWindow(void* hwnd)
+    {
+        if (virtualPointerActive || hwnd is null) return false;
+        if (!desktopNativeInputAllowed(_threadComputerContext.desktop,
+            virtualPointerActive)) return false;
+        int wx, wy, ww, wh;
+        if (!windowRectOf(hwnd, wx, wy, ww, wh)) return false;
+        if (ww < 32 || wh < 16) return false;
+        int strip = wh / 8;
+        if (strip < 10) strip = 10;
+        if (strip > 60) strip = 60;
+        const top = wy + 2;
+        const bottom = wy + strip;
+        const left = wx + 8;
+        const right = wx + ww - 8;
+        for (int yy = top; yy <= bottom; yy += 12)
+        {
+            for (int xx = left; xx <= right; xx += 16)
+            {
+                if (rootWindowAt(xx, yy) !is hwnd) continue;
+                size_t hit;
+                const lp = cast(LPARAM) (((yy & 0xFFFF) << 16) |
+                    (xx & 0xFFFF));
+                if (SendMessageTimeoutW(hwnd, WM_NCHITTEST, 0, lp,
+                    SMTO_ABORTIFHUNG, 100, &hit) == 0) continue;
+                if (cast(int) hit != HTCAPTION) continue;
+                if (SetCursorPos(xx, yy) != 0) return true;
+            }
+        }
+        return false;
+    }
+
     /// Re-assert the resolved input target before injecting input, so a click or
     /// key lands in the intended window even after the foreground drifted.
     /// Returns the target, or null when none can be resolved safely - callers
     /// then refuse the action instead of typing into an arbitrary window.
-    private void* ensureInputTarget(string explicitTitle = "")
+    private void* ensureInputTarget(string explicitTitle = "",
+        bool showPointer = true)
     {
         // Background keyboard input must never activate a foreground window.
         // Resolve the explicit target, then keep its posted-message route.
@@ -2893,9 +2974,11 @@ version (Windows)
         auto hwnd = resolveInputTarget(explicitTitle, why);
         if (hwnd is null) return null;
         if (virtualPointerActive) return hwnd;
+        bool activated;
         if (GetForegroundWindow() !is hwnd)
         {
             forceForeground(hwnd);
+            activated = true;
             Thread.sleep(msecs(60));
         }
         auto foreground = GetForegroundWindow();
@@ -2904,6 +2987,7 @@ version (Windows)
             computerUseInputError = "Error: the input target could not be activated. No keyboard input was sent.";
             return null;
         }
+        if (activated && showPointer) showPointerOnWindow(hwnd);
         return hwnd;
     }
 
@@ -3033,10 +3117,10 @@ version (Windows)
 
     /// Virtual input stays posted; unsupported applications never silently
     /// promote a background key to real keyboard input.
-    private void sendKeyEvent(ushort vk, bool up)
+    private bool sendKeyEvent(ushort vk, bool up)
     {
-        if (virtualPointerActive) virtualKeyEvent(vk, up);
-        else injectKeyEvent(vk, up);
+        return virtualPointerActive ? virtualKeyEvent(vk, up)
+            : injectKeyEvent(vk, up);
     }
 
     /// Release every key and mouse button the agent is holding. Called by the
@@ -3089,7 +3173,7 @@ version (Windows)
             return failedResult("Error: unknown key '" ~ keyName ~ "'.");
         if (ensureInputTarget(window) is null)
             return failedResult(inputTargetRefusal());
-        if (!injectKeyEvent(vk, up)) return failedResult(inputTargetRefusal());
+        if (!sendKeyEvent(vk, up)) return failedResult(inputTargetRefusal());
         heldKeys[vk & 0xFF] = !up;
         return succeededResult((up ? "Released key \"" : "Held key \"") ~
             keyName ~ "\".");
@@ -3444,7 +3528,7 @@ version (Windows)
                 (heldKeys[0x11] && (key == "esc" || key == "escape")))
                 return "Error: desktop-switching shortcuts cannot leave the nested loop's target window.";
         }
-        if (!virtualPointerActive && ensureInputTarget(windowTitleOf(computerUseNestedTarget)) is null)
+        if (!virtualPointerActive && ensureInputTarget(windowTitleOf(computerUseNestedTarget), false) is null)
             return "Error: the nested loop's target could not be activated. No input was sent.";
         if (action == "click" || action == "double_click" || action == "right_click" ||
             action == "drag" || action == "mouse_move" || action == "scroll")
@@ -3483,7 +3567,8 @@ version (Windows)
         if (!jsonString(value, "window").length && !jsonString(value, "title").length && _desktopInputWindow.length)
             value["window"] = _desktopInputWindow;
         const routeError = desktopCallError(_threadComputerContext.desktop, value,
-            _desktopInputWindow, virtualPointerActive);
+            _desktopInputWindow, virtualPointerActive,
+            targetUsable(computerUseFocusTarget));
         if (routeError.length) return failedResult(routeError);
         const action = strip(toLower(jsonString(value, "action")));
         const x = cast(int) jsonInt(value, "x", 0);
@@ -3597,13 +3682,15 @@ version (Windows)
                             "") ~ ").", screenshot);
                 }
                 forceForeground(hwnd);
+                const pointerShown = showPointerOnWindow(hwnd);
                 commitInputTarget(hwnd, "focus \"" ~ title ~ "\"");
                 Thread.sleep(msecs(150));
                 auto foreground = GetForegroundWindow();
                 if (foreground !is hwnd && GetAncestor(foreground, 2) !is hwnd)
                     return failedResult("Error: the requested window could not be focused. Inspect the current screen before retrying.");
                 return withOptionalScreenshot("Focused window \"" ~
-                    foregroundWindowTitle() ~ "\"" ~
+                    foregroundWindowTitle() ~ "\" with native input" ~
+                    (pointerShown ? " (real pointer moved to its title bar)" : "") ~
                     (restored ? " (restored from minimized)" : "") ~ ".", screenshot);
             }
             case "click":
@@ -3626,7 +3713,8 @@ version (Windows)
             }
             case "mouse_move":
                 if (!moveCursor(x, y)) return failedResult(inputTargetRefusal());
-                return withOptionalScreenshot("Moved the pointer to " ~
+                return withOptionalScreenshot((virtualPointerActive
+                    ? "Moved the ghost cursor to " : "Moved the pointer to ") ~
                     to!string(x) ~ "," ~ to!string(y) ~ ".", screenshot);
             case "drag":
                 return dragActionResult(x, y, x2, y2, durationMs, button,
@@ -4754,7 +4842,7 @@ version (Windows)
         }
         else if (targetUsable(computerUseFocusTarget)) computerUseNestedTarget = computerUseFocusTarget;
         if (computerUseNestedTarget !is null && !virtualPointerActive &&
-            ensureInputTarget(windowTitleOf(computerUseNestedTarget)) is null)
+            ensureInputTarget(windowTitleOf(computerUseNestedTarget), false) is null)
             return failedResult("Error: nested loop could not focus its target window.");
         const loopMode = virtualPointerActive ? "virtual" : "native";
         // `reasoning`: "default" (thought on) is slower but better at spatial
@@ -4908,7 +4996,7 @@ version (Windows)
             if (holdRoundsRemaining > 0) --holdRoundsRemaining;
             string screenPart;
             if (computerUseNestedTarget !is null && !virtualPointerActive &&
-                ensureInputTarget(windowTitleOf(computerUseNestedTarget)) is null)
+                ensureInputTarget(windowTitleOf(computerUseNestedTarget), false) is null)
                 return failedResult("Error: nested loop lost its target window. No further input was sent.");
             // Let the UI settle so this frame reflects the previous action
             // rather than the state before it.

@@ -94,7 +94,10 @@ with tempfile.TemporaryDirectory(prefix='aurora-input-test-') as temporary:
         state = json.loads((directory / 'state.json').read_text(encoding='utf-8'))
         assert state['A']['text'] == 'aA', state
         assert state['B']['text'] == 'bB', state
-        assert state['A']['clicks'] == 1, state
+        # Cases 9 and 10 are both native clicks on the same button (case 2
+        # selected native mode, and the later case has no mode override), so
+        # each real press must run its command exactly once.
+        assert state['A']['clicks'] == 2, state
         print('PASS: 30 calls; real input, target checks, focused JPEG/origins, batch recovery, one retry, exhausted retry refusal')
     finally:
         (directory / 'stop').touch()

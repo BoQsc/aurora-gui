@@ -18,11 +18,16 @@ and actual execution receipts, and the worker enforces that snapshot.
   sanctioned tool, and with it off they are a workaround for a disabled
   setting. When the task needs input that is off, the reply says so and names
   the setting.
-- Input requires a named window/title, including in batches and loaded macros.
+- Keyboard input requires a named window/title, including in batches and loaded
+  macros. A coordinate pointer action resolves the window under its point and
+  commits it, so a following keystroke may inherit that explicit target.
   Native mouse and keyboard control is the default. **Ghost mouse mode** is the
   optional background-input mode: it posts messages to the target window, draws
   its own cursor, and never moves the real pointer, steals focus or raises a
-  window. Queued input is not proof of an application response.
+  window. Queued input is not proof of an application response. The Settings
+  choice is the single authority and is exclusive: native moves the real pointer
+  (including onto the target's title bar when focus is taken) and types on the
+  real keyboard; ghost never moves the pointer. A call cannot mix the two.
 - The user's own task instruction is the lasting authorization for that task.
   A follow-up that continues the task ("rework the minimized-window capture"
   after "look at the Edge window") keeps the route, so the tool a task is about
@@ -34,10 +39,11 @@ and actual execution receipts, and the worker enforces that snapshot.
   is repaired. If that follow-up explicitly asks to test the whole working path,
   the task's own input authorization continues so the path can actually be
   exercised; the diagnostic words alone never grant it.
-- `input_mode` must match the ghost-mouse setting: native is the default and
-  moves the real pointer and keyboard, while virtual is available only while
-  ghost mouse mode is on. Both the argument guard and the native OS boundary
-  enforce the selected mode. Observation a task grants also covers the whole
+- `input_mode` may only confirm the mode selected in Settings: native is the
+  default and moves the real pointer and keyboard, while virtual is available
+  only while ghost mouse mode is on. The argument cannot switch modes mid-task;
+  the argument guard and the native OS boundary enforce the selected mode.
+  Observation a task grants also covers the whole
   desktop and the unfiltered window list, so
   the agent can see the window it was asked to look at instead of guessing a
   title; naming the relevant window is still the preferred, smaller capture.

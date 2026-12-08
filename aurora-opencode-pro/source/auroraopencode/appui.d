@@ -30893,7 +30893,8 @@ private void pollButtonSuggestionRequest()
         computerUseCaption.setScale(1);
         computerUseCaption.setColor(opencodeText);
         auto computerUseHint = optionsBody.add(new Label(
-            "Native mouse and keyboard control is the default."));
+            "Native mouse and keyboard control is the default. Choose one " ~
+            "input mode; it applies to every computer call."));
         computerUseHint.setScale(1);
         computerUseHint.setColor(opencodeMuted);
 
@@ -30917,7 +30918,7 @@ private void pollButtonSuggestionRequest()
         // current task and actual capability evidence gate desktop control.
         auto computerRow = new HBox(8);
         computerRow.layoutHints().preferredHeight = 32;
-        auto computerCheck = new CheckBox("Control the mouse and keyboard (real input)");
+        auto computerCheck = new CheckBox("Enable computer use (desktop input)");
         computerCheck.setId("oc-computeruse");
         computerCheck.setChecked(_settings.experimentalComputerUse, false);
         computerCheck.onChanged = delegate(bool value)
@@ -30931,26 +30932,51 @@ private void pollButtonSuggestionRequest()
         computerRow.add(computerCheck);
         optionsBody.add(computerRow);
 
-        // Ghost mouse mode switches input delivery and the optional overlay
-        // together: posted window messages plus a drawn cursor, never the real
-        // pointer. Off by default, where native input is primary.
+        // Input mode: exactly one of the two checkboxes is selected. Ghost mode
+        // posts window messages and draws its own cursor; native mode moves the
+        // real pointer and types on the real keyboard. The pair behaves like a
+        // radio group so a task can never mix the two delivery paths.
+        auto nativePointerRow = new HBox(8);
+        nativePointerRow.layoutHints().preferredHeight = 32;
+        auto nativePointerCheck = new CheckBox(
+            "Real mouse and keyboard (native)");
+        nativePointerCheck.setId("oc-nativeinput");
+        nativePointerCheck.setChecked(
+            !_settings.experimentalComputerUseVirtualPointer, false);
         auto virtualPointerRow = new HBox(8);
         virtualPointerRow.layoutHints().preferredHeight = 32;
         auto virtualPointerCheck = new CheckBox(
-            "Ghost mouse mode (background input; your cursor stays free)");
+            "Ghost mouse (background; your cursor stays free)");
         virtualPointerCheck.setId("oc-virtualpointer");
         virtualPointerCheck.setChecked(
             _settings.experimentalComputerUseVirtualPointer, false);
+        nativePointerCheck.onChanged = delegate(bool value)
+        {
+            // One mode always holds. Re-clicking the selected option must not
+            // leave computer use with no input mode.
+            if (!value)
+            {
+                nativePointerCheck.setChecked(true, false);
+                return;
+            }
+            _settings.experimentalComputerUseVirtualPointer = false;
+            setComputerUseGhostMode(false);
+            virtualPointerCheck.setChecked(false, false);
+            saveSettingsNow();
+        };
         virtualPointerCheck.onChanged = delegate(bool value)
         {
             _settings.experimentalComputerUseVirtualPointer = value;
             setComputerUseGhostMode(value);
+            nativePointerCheck.setChecked(!value, false);
             saveSettingsNow();
         };
+        nativePointerRow.add(nativePointerCheck);
+        optionsBody.add(nativePointerRow);
         virtualPointerRow.add(virtualPointerCheck);
         optionsBody.add(virtualPointerRow);
         auto ghostHint = optionsBody.add(new Label(
-            "Ghost mode posts input to the window; your cursor stays put."));
+            "Ghost mode posts to the window; no real pointer or focus."));
         ghostHint.setScale(1);
         ghostHint.setColor(opencodeMuted);
 

@@ -36,7 +36,8 @@ private string field(const ref JSONValue value, string name)
 /// Also called for each primitive in macros/loops. A hidden or hallucinated
 /// tool name, nested batch or input-mode override cannot bypass routing.
 string desktopCallError(const ref DesktopRoute route, const JSONValue value,
-    string inheritedTarget = "", bool ghostMode = false)
+    string inheritedTarget = "", bool ghostMode = false,
+    bool committedTarget = false)
 {
     if (value.type != JSONType.object) return desktopPolicyRefusalPrefix ~ "Expected an object; use programmatic tools.";
     const action = field(value, "action").toLower();
@@ -69,7 +70,8 @@ string desktopCallError(const ref DesktopRoute route, const JSONValue value,
             string batchTarget = target;
             foreach (step; steps.array)
             {
-                const error = desktopCallError(route, step, batchTarget, ghostMode);
+                const error = desktopCallError(route, step, batchTarget,
+                    ghostMode, committedTarget);
                 if (error.length) return error;
                 if (step.type == JSONType.object)
                 {
@@ -81,7 +83,21 @@ string desktopCallError(const ref DesktopRoute route, const JSONValue value,
             }
             return "";
         }
-    if (!target.length) return desktopPolicyRefusalPrefix ~ "Name the target window/title before desktop input; do not use ambient foreground focus.";
+    // A pointer action at an explicit point is not ambient focus: it resolves
+    // the window under that point when it runs. Requiring a title made a
+    // coordinate click fail before it could establish the target that the next
+    // keystroke inherits.
+    const pointerAction = action == "click" || action == "double_click" ||
+        action == "right_click" || action == "drag" ||
+        action == "mouse_move" || action == "scroll";
+    if (pointerAction && ("x" in value.object || "y" in value.object))
+        return "";
+    // Timed actions send no input and need no target.
+    if (action == "wait" || action == "wait_for_change") return "";
+    // Keyboard input may follow a click/focus that already established a
+    // non-ambient target; the committed window is that explicit evidence.
+    if (!target.length && !committedTarget)
+        return desktopPolicyRefusalPrefix ~ "Name the target window/title before desktop input; do not use ambient foreground focus.";
     return "";
 }
 

@@ -39,7 +39,7 @@ int main()
     require(disabled.indexOf(
         "other programs that control the computer") >= 0,
         "the prohibition must cover non-Python desktop-control programs");
-    require(disabled.indexOf("Control the mouse and keyboard") >= 0,
+    require(disabled.indexOf("Enable computer use") >= 0,
         "the prohibition must name the desktop-input option");
     require(disabled.indexOf("name that setting in your reply") >= 0,
         "disabled input must be reported in the reply, not worked around");

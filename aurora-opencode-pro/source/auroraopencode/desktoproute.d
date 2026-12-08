@@ -41,9 +41,16 @@ private DesktopRoute instructionRoute(string raw, out bool gui,
         (containsAny(request, ["screenshot", "screen capture"]) && requestsVerb(request, ["take", "show"])) ||
         containsAny(request, ["what do you see", "what can you see", "what is on screen", "what's on screen",
             "what is on the screen", "what is on my desktop", "visually inspect", "visually verify"]);
-    const gestures = requestsVerb(request, ["click", "double-click", "right-click", "drag", "scroll", "play"]) ||
+    // Hovering is pointer input like click/drag. Without it, "open ... and
+    // hover ..." was routed as ordinary work and the computer tool was
+    // withheld, so the agent could not perform the requested interaction.
+    const gestures = requestsVerb(request, ["click", "double-click", "right-click", "drag", "scroll", "play", "hover"]) ||
         (gui && requestsVerb(request, ["press", "type", "focus"]));
-    explicitControl = gestures || containsAny(request, ["use computer tools", "use the computer tool", "use desktop control"]);
+    // The Settings label is "Computer use": naming the feature ("use computer
+    // use to ...") is as explicit as "use the computer tool" and must expose
+    // the tool even when the request contains no click/drag verb.
+    explicitControl = gestures || containsAny(request, ["use computer tools", "use the computer tool",
+        "use desktop control", "use computer use", "use computer-use", "using computer use", "using computer-use"]);
     // A bug description containing "click" is not authorization to click.
     // Explanatory follow-ups also cannot resume old input.
     result.observe = observation || explicitControl;
