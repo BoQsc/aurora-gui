@@ -738,12 +738,10 @@ private OpenCodeToolDef updatePlanToolDefinition()
     if (!false)
         return OpenCodeToolDef("update_plan",
             "Record or update one advisory plan after investigating: a short flat checklist of user-visible outcomes. " ~
-            "Reuse stable ids to update rows; rows keep the order you list them in. Omitted rows persist unless plan_mode is full, " ~
-            "which replaces the checklist. " ~
-            "Follow the plan and revise it when unexpected work appears. " ~
-            "Completing an outcome is validated against the tools you actually ran; do not pass receipt IDs. " ~
-            "A verify outcome needs an accepted check, so run that check before marking it completed; " ~
-            "if the inputs changed after the check, run it again.",
+            "Reuse stable ids; rows keep the order you list them in. Omitted rows persist unless plan_mode is full. " ~
+            "Revise it when unexpected work appears. Completion is validated against the tools you ran, " ~
+            "not receipt IDs; run an accepted check before marking a verify outcome completed, " ~
+            "and again if its inputs changed.",
             `{"type":"object","properties":{"explanation":{"type":"string"},"parent_id":{"type":"string","description":"Stable main-step ID; omit for main outcomes"},"plan_mode":{"type":"string","enum":["merge","patch","full"],"description":"Defaults merge: omitted rows persist and the listed order is applied. patch updates rows in place without reordering. full replaces the checklist with exactly these rows, dropping outcomes that are no longer part of the work"},"plan":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"step":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]},"done":{"type":"string"},"blocker":{"type":"string"}},"anyOf":[{"required":["id"]},{"required":["step","status"]}],"additionalProperties":false}}},"required":["plan"],"additionalProperties":false}`);
     auto definition = OpenCodeToolDef(
         "update_plan",

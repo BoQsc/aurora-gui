@@ -115,6 +115,20 @@ int main()
         kept[5].id == "verify",
         "A progress-only update reordered or truncated the checklist");
 
+    // Switching plans: the submission's own active step is the one position.
+    // A retained row it does not mention is paused, not a second active row.
+    s.taskSteps = [TaskStep("Open the channel's Videos tab", "in_progress", "videos-tab"),
+        TaskStep("Read the listed videos", "pending", "list-videos")];
+    const switchedPlans = parseJSON(`{"plan":[
+        {"id":"repro","step":"Reproduce the routing defect","status":"in_progress"},
+        {"id":"fix","step":"Fix route classification","status":"pending"}]}`);
+    auto switched = normalizedPlan(s, switchedPlans["plan"], s.taskSteps,
+        true, incrementalPlan(switchedPlans));
+    assert(switched.length == 4 && switched[0].id == "repro" && switched[1].id == "fix" &&
+        switched[2].id == "videos-tab" && switched[2].status == "pending" &&
+        switched[3].id == "list-videos" && switched[3].status == "pending",
+        "A retained active row kept a second plan position");
+
     // A row that names only an id and status updates that outcome and keeps
     // its recorded text, so a terse progress update needs no repetition.
     auto terse = parseJSON(`{"plan":[{"id":"settings","status":"completed"}]}`);

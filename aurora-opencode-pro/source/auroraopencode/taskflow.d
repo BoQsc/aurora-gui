@@ -1151,6 +1151,13 @@ TaskStep[] normalizedPlan(const ref ChatSession session, JSONValue value, const(
         // outstanding and follow the declared sequence, as the tool promises
         // that omitted rows persist.
         TaskStep[] finished, outstanding;
+        // The submission's own active step is where the plan stands. A row it
+        // does not mention is paused there, not concurrently active: keeping
+        // its old in_progress status made the card show two current steps and
+        // read as pending -> ... -> active with no single position.
+        bool submittedActive;
+        foreach (step; steps)
+            if (step.status == "in_progress") { submittedActive = true; break; }
         foreach (old; previous)
         {
             bool found;
@@ -1160,7 +1167,12 @@ TaskStep[] normalizedPlan(const ref ChatSession session, JSONValue value, const(
             auto retained = TaskStep(old.text, old.status, old.id, old.kind,
                 old.done, old.evidence.dup, old.blocker);
             if (old.status == "completed") finished ~= retained;
-            else outstanding ~= retained;
+            else
+            {
+                if (submittedActive && retained.status == "in_progress")
+                    retained.status = "pending";
+                outstanding ~= retained;
+            }
         }
         if (finished.length) steps = finished ~ steps;
         if (outstanding.length) steps ~= outstanding;
