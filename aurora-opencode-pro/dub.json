@@ -83,8 +83,7 @@
         "debugInfo"
       ],
       "dflags-windows-dmd": [
-        "-lowmem",
-        "-mscrtlib=libcmt"
+        "-lowmem"
       ]
     },
     "portable-release": {
