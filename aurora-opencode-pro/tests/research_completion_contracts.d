@@ -78,7 +78,10 @@ int main()
         const count=s.messages.length;
         foreach(attempt;0..12)
         {
-            check(settleDeliveredTurn(s,true),"repeated empty resume must settle without another provider request");
+            // Settlement is decided by the turn policy; a repeated resume must
+            // not ask for another provider round or rewrite the delivered answer.
+            check(decideTurn(s,policy()).action==TurnAction.settle,
+                "repeated empty resume must settle without another provider request");
             check(s.messages.length==count,"settlement must not append or rewrite the answer");
         }
     }
@@ -93,7 +96,8 @@ int main()
     }
     const savedCount=legacy.messages.length;
     check(initializeLegacyTask(legacy)&&legacy.verificationStatus=="not_required","repair legacy false edit requirement without certifying code");
-    check(settleDeliveredTurn(legacy,true)&&legacy.messages.length==savedCount,"saved recovery loop settles with its entire transcript preserved");
+    check(decideTurn(legacy,policy()).action==TurnAction.settle&&legacy.messages.length==savedCount,
+        "saved recovery loop settles with its entire transcript preserved");
     auto encoded=sessionToJson(legacy);
     ChatSession decoded;decodeMessages(encoded["messages"],decoded);
     check(decoded.messages[1].workspaceEffect==legacy.messages[1].workspaceEffect,"effect provenance survives transcript codec");
@@ -106,7 +110,10 @@ int main()
     check(!changed.failed&&changed.workspaceEffect=="changed"&&!changed.workspaceUnchanged,"a command's actual mutation is positively observed");
     auto edit=task("Review the saved API response.",small);receipt(edit,changed,args.toString(),small);
     note(edit,"assistant","Finished.");
-    check(turnHasArtifactEdit(edit)&&edit.verificationStatus=="required"&&decideTurn(edit,policy()).action==TurnAction.request,
+    // The reply is delivered with the task still verifying: a real edit during
+    // an analysis keeps its verification obligation instead of closing as done.
+    check(turnHasArtifactEdit(edit)&&edit.verificationStatus=="required"&&
+        decideTurn(edit,policy()).taskStatus!="completed",
         "real edits during an analysis still require verification");
     auto implementation=task("Implement the package and verify it.",large);receipt(implementation,observed,args.toString(),large);
     note(implementation,"assistant","Finished.");

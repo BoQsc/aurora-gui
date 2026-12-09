@@ -190,7 +190,8 @@ def main() -> int:
                     or "live-icon-control" not in capabilities
                     or "design-tokens" not in capabilities
                     or "style-presets" not in capabilities
-                    or "host-components" not in capabilities):
+                    or "host-components" not in capabilities
+                    or "ui-modules" not in capabilities):
                 raise VerificationError("capabilities output is incomplete\n" + capabilities)
 
             checked = run([str(headless), "--check", "samples/hello.scene.json"]).stdout
@@ -379,6 +380,22 @@ def main() -> int:
                     + inspector.stdout
                 )
 
+            module_test = run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(ROOT / "tools" / "ui_module_test.py"),
+                    "--host",
+                    str(gui),
+                ],
+                env=control_env,
+            )
+            if "ui module test passed" not in module_test.stdout:
+                raise VerificationError(
+                    "UI module generation test did not report success\n"
+                    + module_test.stdout
+                )
+
             layout = run(
                 [
                     sys.executable,
@@ -547,6 +564,7 @@ def main() -> int:
     print("design system: tokens, presets, and portable components verified")
     print("control demo: click, tree update, and live screenshot verified")
     print("dev design inspector: presets, colors, and metrics edit live")
+    print("UI module: generation swap, state, and failure rollback verified")
     print("editor control: text, state, selection, events, wrap, action, and screenshot verified")
     print("UI depth: menus, cascade submenu, tabs, toolbar, context menu, and pixels verified")
     print("text weight: approved natural hinting C; minimum ink 0.039")

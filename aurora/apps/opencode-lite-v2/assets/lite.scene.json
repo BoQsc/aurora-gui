@@ -680,10 +680,12 @@
               {
                 "id": "conversation-widget",
                 "type": "component",
-                "component": "opencode.messages",
+                "component": "host.module",
                 "tooltip": "Conversation; PageUp/PageDown scrolls",
                 "flex": 1,
-                "props": {}
+                "props": {
+                  "path": "@exe/conversation.dll"
+                }
               },
               {
                 "type": "column",

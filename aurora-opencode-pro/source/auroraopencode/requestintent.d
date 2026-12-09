@@ -623,9 +623,30 @@ bool inactionComplaint(string text)
             " not fixing what ", " you are not doing ", " you're not doing ",
             " not doing anything ", " not doing anythign ",
             " you are testing ", " you're testing ", " you keep testing ",
-            " testing things that are already known "])
+            " testing things that are already known ",
+            // A demand to start acting is a demand to continue the work in
+            // flight, not a new task. Reading "start working ... why are you
+            // wasting time" as a fresh implementation request archived the live
+            // task and cleared its checklist.
+            " wasting time ", " wasting my time ", " stop wasting ",
+            " start working ", " start doing ", " get to work ", " get working ",
+            " nothing is happening ", " nothing is being done ", " no progress ",
+            " why are you not ", " why aren't you ", " why you are not ",
+            " why you aren't ", " you are not working ", " you're not working ",
+            " just sitting "])
         if (normalized.canFind(phrase)) return true;
     return false;
+}
+
+/// A redo of the work in flight keeps the same task and checklist. "Try the
+/// window again" asks for another attempt, not a new objective, so archiving
+/// the task for it dropped the plan the user was watching.
+bool retryWorkRequest(string text)
+{
+    const value = paddedLower(requestInstructions(text));
+    return value.canFind(" again ") || value.canFind(" once more ") ||
+        value.canFind(" one more time ") || value.canFind(" redo ") ||
+        value.canFind(" retry ");
 }
 
 /// A terse suffix such as "at all" continues the previous user message rather
@@ -1126,6 +1147,14 @@ bool taskAmendmentRequest(string text)
     if (words.canFind("remaining") || words.canFind("original") ||
         value.startsWith("also ") || value.startsWith("additionally ") ||
         value.startsWith("in addition ")) return true;
+    // Leading additive phrasing extends the work in flight ("add a preview",
+    // "include the empty state"). Starting a new task for these archived the
+    // live checklist, so the plan card vanished until the agent recorded a
+    // replacement.
+    foreach (prefix; ["add ", "adds ", "include ", "includes ", "append ",
+            "extend ", "plus ", "one more ", "and also ", "and then add ",
+            "don't forget ", "dont forget "])
+        if (value.startsWith(prefix)) return true;
     if (refinementRequest(text)) return true;
     return ["fix it", "so fix it", "just fix it", "try to fix it", "do it", "do that", "do this"].canFind(value);
 }

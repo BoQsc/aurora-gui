@@ -17,6 +17,11 @@ struct DesktopRoute
 {
     bool observe, input, fullDesktop;
     string reason;
+    /// Read-only capture the human enabled in Settings. It is independent of
+    /// request wording; `observe` remains the wording-derived route and input
+    /// stays separately gated. Appended so existing positional literals keep
+    /// their meaning.
+    bool capture;
 }
 
 /// Shared at the native OS boundary as well as in argument validation. Native
@@ -48,7 +53,7 @@ string desktopCallError(const ref DesktopRoute route, const JSONValue value,
     if (action == "screen")
     {
         if ("steps" in value.object) return desktopPolicyRefusalPrefix ~ "Screen observation cannot contain input steps.";
-        if (!route.observe) return desktopPolicyRefusalPrefix ~ "This task has no need for live pixels. Continue with files, APIs, CLI or headless checks.";
+        if (!route.observe && !route.capture) return desktopPolicyRefusalPrefix ~ "This task has no need for live pixels. Continue with files, APIs, CLI or headless checks.";
         // Observation the human granted covers the whole desktop and the
         // window names it contains. Waiting for a second literal opt-in (or a
         // title the agent has no way to know) only dead-ended the capture the

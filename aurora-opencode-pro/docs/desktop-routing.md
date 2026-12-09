@@ -7,7 +7,12 @@ and actual execution receipts, and the worker enforces that snapshot.
 
 - **See the screen (screenshots, no input)** is an independent opt-in,
   initially off. `screen` reads one relevant window without input or focus
-  changes. Enabling mouse and keyboard input also includes capture.
+  changes. Enabling mouse and keyboard input also includes capture. The
+  setting itself is the authority for the read-only tool: once it is on,
+  `screen` is offered on ordinary turns, not only when the request wording
+  mentions pixels, so the model never has to fall back to a PowerShell or
+  Python screenshot script. An explicit "no screenshots" or "programmatic
+  only" instruction still withdraws it, and input remains separately gated.
 - **Control the mouse and keyboard (real input)** permits requested GUI
   interaction or a fallback after a current execution receipt establishes a
   missing programmatic UI capability. Syntax errors, failed assertions,

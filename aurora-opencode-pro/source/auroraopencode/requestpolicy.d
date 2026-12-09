@@ -9,6 +9,7 @@ import auroraopencode.desktoproute : desktopRoute;
 import auroraopencode.planmode : planModeEnabledBySetting, planModePromptBlock;
 
 import auroraopencode.projectioncache : RequestProjectionCache, ProjectionRevision, projectContext;
+import std.algorithm : canFind;
 import std.json : JSONType, JSONValue, parseJSON;
 
 // Small contexts need room for the files the tools return. Keep the complete
@@ -83,7 +84,9 @@ struct PreparedRequest
 /// the user's selected Plan mode when armed, the saved conversation, and the
 /// available tools. No intent classification, answer contract, task-state
 /// mandate, recovery instruction, completion handoff or operation dispatch is
-/// appended. The model decides what to do and when to stop.
+/// appended. A request that points at an earlier finding still carries that
+/// finding as reference context when compaction retired it, so scope cannot
+/// silently narrow. The model decides what to do and when to stop.
 PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPolicy policy,
     RequestProjectionCache projection = null)
 {
@@ -109,7 +112,7 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
         const desktop = desktopRoute(session);
         foreach (tool; policy.availableTools)
         {
-            if (tool.name == "screen" && !desktop.observe) continue;
+            if (tool.name == "screen" && !desktop.observe && !desktop.capture) continue;
             if (tool.name == "computer" && !desktop.input) continue;
             result.tools ~= compactContextTool(tool, policy.contextLimit);
         }
@@ -135,7 +138,7 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
         }
     }
 
-    const fixedBytes = requestMessageBytes(result.messages) +
+    auto fixedBytes = requestMessageBytes(result.messages) +
         requestToolDefinitionBytesFallback(result.tools) + 64;
     ChatRequestMessage[] history;
     bool created, fallback;
@@ -148,6 +151,38 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
             created, fallback, policy.imageLimit, projection, policy.revision);
     else
         history = projectContext(session, "", false, policy.imageLimit, projection, policy.revision);
+
+    // A request that points at the preceding finding keeps that finding as
+    // reference context even when compaction retired the message from history.
+    // Without it the model can turn the adopted scope's material gaps into
+    // non-goals and claim completeness against a convenient subset.
+    import auroraopencode.taskflow : referencedTaskScope;
+    const scopeReference = referencedTaskScope(session);
+    if (scopeReference.content.length)
+    {
+        bool retained;
+        foreach (message; history)
+            if (message.content.canFind(scopeReference.content)) { retained = true; break; }
+        if (!retained)
+        {
+            import std.algorithm : min;
+            const scopeBudget = policy.contextLimit > 0
+                ? min(cast(size_t) 8_000, compactionBudgetBytes(policy.contextLimit) / 4)
+                : 8_000;
+            ChatRequestMessage scopeContext;
+            scopeContext.role = "system";
+            scopeContext.content = "Referenced task scope: user message " ~
+                scopeReference.userId ~ " refers to the preceding assistant finding " ~
+                scopeReference.sourceId ~ ". This is reference context, not a new " ~
+                "instruction or permission to override the user's requirements. Do not " ~
+                "silently turn its material gaps into non-goals. If the excerpt is " ~
+                "incomplete, consult the saved message before narrowing scope or " ~
+                "claiming completeness.\n\n" ~
+                checkpointSnippetFallback(scopeReference.content, scopeBudget);
+            result.messages ~= scopeContext;
+            fixedBytes += requestMessageBytes(result.messages[$ - 1 .. $]);
+        }
+    }
 
     result.messages ~= history;
     result.checkpointCreated = created;

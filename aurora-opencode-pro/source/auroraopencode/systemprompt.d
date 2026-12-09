@@ -234,10 +234,12 @@ private string toolPolicySection(in SystemPromptContext ctx)
         "Ground actions in current screenshots, verify the application's response, and batch actions whose controls are established. " ~
         "Change the approach after repeated ineffective input. Chat text is not evidence that another application's UI changed. " ~
         "Computer use (the `computer` tool) is the only route for pointer and keyboard input: never write or run your own PowerShell, Python or " ~
-        "AutoHotkey input scripts to click, type, drag, scroll or move focus. If computer use is unavailable, say what " ~
+        "AutoHotkey input scripts to click, type, drag, scroll or move focus. The read-only `screen` tool is the only route for screen capture: " ~
+        "never write a PowerShell, Python or other script to screenshot the desktop. If computer use is unavailable, say what " ~
         "is required instead of scripting the desktop.\n";
     else if (experimentalScreenCaptureEnabled()) text ~= "Mouse and keyboard input is disabled in Settings. " ~
         "The read-only screen tool can observe pixels when the task needs them, without moving the pointer or changing focus. " ~
+        "Use it for screenshots; never write or run PowerShell, Python or other screenshot scripts. " ~
         "This does not authorize clicking, typing or desktop-control scripts. " ~
         "When a request needs clicking or typing, say in your reply that Settings > Computer use > Enable computer use " ~
         "is off. Prefer programmatic evidence for code and research.\n";

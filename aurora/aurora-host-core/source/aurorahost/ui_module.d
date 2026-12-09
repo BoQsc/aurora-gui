@@ -1,0 +1,446 @@
+module aurorahost.ui_module;
+
+import aurorahost.console : errLine;
+import aurorahost.ui_module_abi;
+
+import aurora : Canvas, Color, CursorKind, Event, FontRole, HorizontalAlign,
+    Point, Rect, Size, TextLayout, TextLayoutOptions, VerticalAlign, Widget,
+    maxInt;
+import aurora.widgets.texteditor : TextArea;
+import core.time : MonoTime, msecs;
+import core.sys.windows.windows : FreeLibrary, GetProcAddress, HMODULE,
+    GetCurrentProcessId, LoadLibraryW, SetErrorMode;
+import std.conv : to;
+import std.datetime : SysTime;
+import std.exception : enforce;
+import std.file : copy, exists, removeFile = remove, tempDir,
+    thisExePath, timeLastModified;
+import std.path : buildPath, dirName, isAbsolute;
+import std.string : fromStringz, startsWith, toStringz;
+import std.utf : toUTF16z, toUTF32;
+
+private struct CanvasContext
+{
+    ModuleWidget widget;
+    Canvas canvas;
+}
+
+private Color colorFromArgb(uint value)
+{
+    return Color(
+        cast(ubyte) ((value >> 16) & 0xff),
+        cast(ubyte) ((value >> 8) & 0xff),
+        cast(ubyte) (value & 0xff),
+        cast(ubyte) ((value >> 24) & 0xff));
+}
+
+private extern(C) void moduleLog(void* context, const(char)* message)
+{
+    auto widget = cast(ModuleWidget) context;
+    if (widget is null || message is null)
+        return;
+    errLine("ui-module: " ~ fromStringz(message).idup);
+}
+
+private extern(C) void moduleFillRect(void* context, int x, int y, int width,
+    int height, uint argb)
+{
+    auto state = cast(CanvasContext*) context;
+    if (state is null)
+        return;
+    state.canvas.fillRect(Rect(x, y, width, height), colorFromArgb(argb));
+}
+
+private extern(C) void moduleRoundedRect(void* context, int x, int y,
+    int width, int height, int radius, uint fillArgb, uint borderArgb,
+    int borderWidth)
+{
+    auto state = cast(CanvasContext*) context;
+    if (state is null)
+        return;
+    state.canvas.drawRoundedRect(Rect(x, y, width, height), radius,
+        colorFromArgb(fillArgb), colorFromArgb(borderArgb), borderWidth);
+}
+
+private extern(C) void moduleText(void* context, int x, int y, int width,
+    int height, const(char)* utf8, uint argb, int pixelSize, int alignment,
+    int wrap, int fontRole)
+{
+    auto state = cast(CanvasContext*) context;
+    if (state is null || utf8 is null)
+        return;
+    state.widget.paintModuleText(state.canvas, Rect(x, y, width, height),
+        fromStringz(utf8).idup, colorFromArgb(argb), pixelSize, alignment,
+        wrap, fontRole);
+}
+
+private extern(C) void moduleMeasureText(void* context, const(char)* utf8,
+    int pixelSize, int maxWidth, int wrap, int fontRole, int* outWidth,
+    int* outHeight)
+{
+    auto state = cast(CanvasContext*) context;
+    if (state is null || utf8 is null)
+        return;
+    state.widget.measureModuleText(fromStringz(utf8).idup, pixelSize,
+        maxWidth, wrap, fontRole, outWidth, outHeight);
+}
+
+private extern(C) int moduleCopyText(void* context, const(char)* text)
+{
+    if (text is null)
+        return 0;
+    try
+    {
+        auto area = new TextArea(fromStringz(text).idup);
+        area.selectAll();
+        area.copyToClipboard();
+        return 1;
+    }
+    catch (Exception)
+    {
+        return 0;
+    }
+}
+
+private extern(C) uint moduleColor(void* context, const(char)* token)
+{
+    auto widget = cast(ModuleWidget) context;
+    if (widget is null || token is null)
+        return 0;
+    return widget.tokenColor(fromStringz(token).idup).argb();
+}
+
+/**
+ * Host-owned widget that delegates painting and input to a reloadable UI
+ * module. The host renderer, input routing, and font stack stay in this process;
+ * only the module's code and private state are replaceable.
+ */
+final class ModuleWidget : Widget
+{
+    private string _sourcePath;
+    private string _cachePrefix;
+    private HMODULE _handle;
+    private ModuleVersion _version;
+    private ModuleInit _init;
+    private ModuleShutdown _shutdown;
+    private ModulePaint _paint;
+    private ModuleTick _tick;
+    private ModuleInput _input;
+    private ModuleState _state;
+    private ModuleRestore _restore;
+    private HostApi _hostApi;
+    private Color delegate(string) _token;
+    private SysTime _stamp;
+    private long _generation;
+    private bool _loading;
+    private bool _needsInitialLoad = true;
+    private MonoTime _loadStart;
+    private string _lastError;
+
+    this(string path, string assetBase,
+        Color delegate(string) token = null)
+    {
+        if (path.startsWith("@exe/"))
+            _sourcePath = buildPath(dirName(thisExePath()), path[5 .. $]);
+        else
+            _sourcePath = isAbsolute(path) ? path : buildPath(assetBase, path);
+        _token = token;
+        _cachePrefix = buildPath(tempDir(), "aurora-ui-module-" ~
+            to!string(GetCurrentProcessId()));
+        _hostApi.context = cast(void*) this;
+        _hostApi.log = &moduleLog;
+        _hostApi.copyText = &moduleCopyText;
+        _hostApi.color = &moduleColor;
+        _loadStart = MonoTime.currTime;
+        setFocusable(true);
+        setCursor(CursorKind.arrow);
+    }
+
+    string sourcePath() const
+    {
+        return _sourcePath;
+    }
+
+    long generation() const
+    {
+        return _generation;
+    }
+
+    string lastError() const
+    {
+        return _lastError;
+    }
+
+    Color tokenColor(string name)
+    {
+        if (_token !is null)
+        {
+            try
+                return _token(name);
+            catch (Exception)
+            {
+            }
+        }
+        return Color.rgba(0, 0, 0, 0);
+    }
+
+    bool loaded() const
+    {
+        return _paint !is null;
+    }
+
+    /** Current module state as a JSON string (empty when unavailable). */
+    string state()
+    {
+        ensureLoaded();
+        if (_state is null)
+            return "";
+        const text = _state();
+        return text is null ? "" : fromStringz(text).idup;
+    }
+
+    /**
+     * Load the next generation from the source path. The previous generation is
+     * shut down but deliberately left mapped: D runtime state cannot be safely
+     * unloaded while other code may still hold module-owned resources. The host
+     * window and the rest of the process never restart.
+     */
+    bool reload()
+    {
+        _needsInitialLoad = false;
+        if (_loading)
+            return false;
+        _loading = true;
+        scope (exit) _loading = false;
+        const previous = state();
+        try
+        {
+            _stamp = timeLastModified(_sourcePath);
+        }
+        catch (Exception error)
+        {
+            _lastError = "cannot stat UI module: " ~ error.msg;
+            errLine("ui-module: " ~ _lastError);
+            return false;
+        }
+
+        const cachePath = _cachePrefix ~ "-" ~ to!string(_generation + 1) ~
+            ".dll";
+        HMODULE candidate;
+        try
+        {
+            if (exists(cachePath))
+                removeFile(cachePath);
+            copy(_sourcePath, cachePath);
+            SetErrorMode(0x0001 | 0x8000);
+            candidate = LoadLibraryW(toUTF16z(cachePath));
+            enforce(candidate !is null,
+                "could not load UI module: " ~ _sourcePath);
+            auto versionFn = cast(ModuleVersion) GetProcAddress(candidate,
+                "aurora_ui_module_version".ptr);
+            auto init = cast(ModuleInit) GetProcAddress(candidate,
+                "aurora_ui_module_init".ptr);
+            auto shutdown = cast(ModuleShutdown) GetProcAddress(candidate,
+                "aurora_ui_module_shutdown".ptr);
+            auto paint = cast(ModulePaint) GetProcAddress(candidate,
+                "aurora_ui_module_paint".ptr);
+            auto tick = cast(ModuleTick) GetProcAddress(candidate,
+                "aurora_ui_module_tick".ptr);
+            auto input = cast(ModuleInput) GetProcAddress(candidate,
+                "aurora_ui_module_input".ptr);
+            auto stateFn = cast(ModuleState) GetProcAddress(candidate,
+                "aurora_ui_module_state".ptr);
+            auto restore = cast(ModuleRestore) GetProcAddress(candidate,
+                "aurora_ui_module_restore".ptr);
+            enforce(versionFn !is null && init !is null && shutdown !is null &&
+                paint !is null && input !is null && stateFn !is null &&
+                restore !is null, "UI module exports are incomplete");
+            enforce(versionFn() == ModuleAbiVersion,
+                "unsupported UI module ABI version");
+            enforce(init(&_hostApi) == 0, "UI module init failed");
+
+            if (previous.length > 0)
+                restore(toStringz(previous));
+            if (_shutdown !is null)
+                _shutdown();
+
+            _handle = candidate;
+            _version = versionFn;
+            _init = init;
+            _shutdown = shutdown;
+            _paint = paint;
+            _tick = tick;
+            _input = input;
+            _state = stateFn;
+            _restore = restore;
+            ++_generation;
+            _lastError = "";
+            invalidate();
+            return true;
+        }
+        catch (Exception error)
+        {
+            if (candidate !is null)
+                FreeLibrary(candidate);
+            _lastError = error.msg;
+            errLine("ui-module: " ~ _lastError);
+            return false;
+        }
+    }
+
+    /** Draw text through the host's font system and layout cache. */
+    private void paintModuleText(Canvas canvas, Rect rect, string text,
+        Color color, int pixelSize, int alignment, int wrap, int fontRole)
+    {
+        if (text.length == 0)
+            return;
+        TextLayoutOptions options;
+        options.role = fontRole == 1 ? FontRole.monospace : FontRole.ui;
+        options.pixelSize = pixelSize > 0 ? pixelSize : 15;
+        options.wrap = wrap != 0;
+        options.maxWidth = options.wrap ? maxInt(1, rect.width) : 0;
+        auto layout = options.wrap
+            ? fontSystem().textEngine.layout(toUTF32(text), options)
+            : fontSystem().textEngine.layoutCached(toUTF32(text), options);
+        const measured = layout.measuredSize();
+        int x = rect.x;
+        if (alignment == 1)
+            x = rect.x + maxInt(0, (rect.width - measured.width) / 2);
+        else if (alignment == 2)
+            x = rect.x + maxInt(0, rect.width - measured.width);
+        const y = rect.y + maxInt(0, (rect.height - measured.height) / 2);
+        canvas.clipped(rect).drawLayout(Point(x, y), layout, color);
+    }
+
+    private void measureModuleText(string text, int pixelSize, int maxWidth,
+        int wrap, int fontRole, int* outWidth, int* outHeight)
+    {
+        TextLayoutOptions options;
+        options.role = fontRole == 1 ? FontRole.monospace : FontRole.ui;
+        options.pixelSize = pixelSize > 0 ? pixelSize : 15;
+        options.wrap = wrap != 0;
+        options.maxWidth = options.wrap ? maxInt(1, maxWidth) : 0;
+        auto layout = options.wrap || options.maxWidth != 0
+            ? fontSystem().textEngine.layout(toUTF32(text), options)
+            : fontSystem().textEngine.layoutCached(toUTF32(text), options);
+        const measured = layout.measuredSize();
+        if (outWidth !is null)
+            *outWidth = measured.width;
+        if (outHeight !is null)
+            *outHeight = measured.height;
+    }
+
+    protected override void onPaint(ref Canvas canvas)
+    {
+        const width = bounds().width;
+        const height = bounds().height;
+        if (width <= 0 || height <= 0)
+            return;
+        if (_paint is null)
+        {
+            if (_needsInitialLoad)
+            {
+                canvas.fillRect(Rect(0, 0, width, height),
+                    Color.rgb(15, 17, 23));
+                return;
+            }
+            canvas.fillRect(Rect(0, 0, width, height),
+                Color.rgb(40, 20, 20));
+            canvas.drawTextInRect(Rect(8, 8, width - 16, 22),
+                toUTF32("UI module error"), Color.rgb(240, 120, 120), 1,
+                HorizontalAlign.left, VerticalAlign.middle, true);
+            return;
+        }
+        CanvasContext context;
+        context.widget = this;
+        context.canvas = canvas;
+        CanvasApi api;
+        api.context = &context;
+        api.fillRect = &moduleFillRect;
+        api.roundedRect = &moduleRoundedRect;
+        api.text = &moduleText;
+        api.measureText = &moduleMeasureText;
+        _paint(&api, width, height);
+    }
+
+    private bool forwardInput(int kind, Event event)
+    {
+        ensureLoaded();
+        if (_input is null)
+            return false;
+        const changed = _input(kind, event.position.x, event.position.y,
+            cast(int) event.button, event.wheelY, bounds().width,
+            bounds().height, cast(int) event.key, cast(uint) event.modifiers);
+        if (changed != 0)
+            invalidate();
+        return true;
+    }
+
+    override bool onMouseDown(ref Event event)
+    {
+        requestFocus();
+        return forwardInput(ModuleInputKind.pointerDown, event);
+    }
+
+    override bool onMouseUp(ref Event event)
+    {
+        return forwardInput(ModuleInputKind.pointerUp, event);
+    }
+
+    override bool onMouseMove(ref Event event)
+    {
+        return forwardInput(ModuleInputKind.pointerMove, event);
+    }
+
+    override bool onMouseWheel(ref Event event)
+    {
+        return forwardInput(ModuleInputKind.wheel, event);
+    }
+
+    override bool onKeyDown(ref Event event)
+    {
+        return forwardInput(ModuleInputKind.keyDown, event);
+    }
+
+    override bool onKeyUp(ref Event event)
+    {
+        return forwardInput(ModuleInputKind.keyUp, event);
+    }
+
+    protected override void onTick(double deltaSeconds)
+    {
+        if (_needsInitialLoad)
+        {
+            if (MonoTime.currTime - _loadStart < 500.msecs)
+                return;
+            ensureLoaded();
+        }
+        SysTime stamp;
+        try
+            stamp = timeLastModified(_sourcePath);
+        catch (Exception)
+            return;
+        if (stamp == _stamp)
+        {
+            if (_tick !is null && _tick(deltaSeconds) != 0)
+                invalidate();
+            return;
+        }
+        reload();
+    }
+
+    private void ensureLoaded()
+    {
+        if (!_needsInitialLoad || _loading)
+            return;
+        _needsInitialLoad = false;
+        reload();
+    }
+
+    ~this()
+    {
+        if (_shutdown !is null)
+            _shutdown();
+        // The module handle is intentionally not freed. See reload().
+    }
+}

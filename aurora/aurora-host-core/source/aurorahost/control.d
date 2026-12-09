@@ -533,6 +533,12 @@ class ControlServer
                 case "getBounds":
                     getBounds(requestId, document);
                     break;
+                case "moduleState":
+                    moduleState(requestId, document);
+                    break;
+                case "moduleReload":
+                    moduleReload(requestId, document);
+                    break;
                 case "getTabs":
                     getTabs(requestId, document);
                     break;
@@ -1143,6 +1149,40 @@ class ControlServer
         JSONValue[string] extra;
         extra["node"] = JSONValue(requireString(document, "node"));
         extra["rect"] = rectValue(rect);
+        respond(id, true, null, extra);
+    }
+
+    private void moduleState(long id, JSONValue document)
+    {
+        const node = requireString(document, "node");
+        enforce(_registry.isModule(node), "node is not a UI module");
+        const state = _registry.moduleState(node);
+        JSONValue[string] extra;
+        extra["node"] = JSONValue(node);
+        extra["generation"] = JSONValue(
+            cast(long) _registry.moduleGeneration(node));
+        extra["state"] = JSONValue(state);
+        respond(id, true, null, extra);
+    }
+
+    private void moduleReload(long id, JSONValue document)
+    {
+        const node = requireString(document, "node");
+        enforce(_registry.isModule(node), "node is not a UI module");
+        const ok = _registry.reloadModule(node);
+        const error = _registry.moduleError(node);
+        if (!ok)
+        {
+            respond(id, false, error.length > 0 ? error
+                : "UI module reload failed");
+            return;
+        }
+        const state = _registry.moduleState(node);
+        JSONValue[string] extra;
+        extra["node"] = JSONValue(node);
+        extra["generation"] = JSONValue(
+            cast(long) _registry.moduleGeneration(node));
+        extra["state"] = JSONValue(state);
         respond(id, true, null, extra);
     }
 

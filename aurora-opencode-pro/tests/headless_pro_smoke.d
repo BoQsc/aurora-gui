@@ -2226,6 +2226,125 @@ int main(string[] args)
             "Composer did not shrink back after clearing attachments");
         writeln("Large paste becomes a text attachment; chips remove cleanly");
 
+        // A queued image uses the same thumbnail pattern as a sent image and
+        // the agent's viewed-image row: hover previews, click opens, and the
+        // right-click menu removes that attachment.
+        {
+            import std.base64 : Base64;
+            const imagePath = buildPath(workspaceRoot, "queued-image.png");
+            write(imagePath, Base64.decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="));
+            root.captureImagePreviewOpenForTesting(true);
+            scope(exit) root.captureImagePreviewOpenForTesting(false);
+            assert(root.addFileAttachmentForTesting(imagePath),
+                "Could not queue an image attachment");
+            assert(root.pendingAttachmentImagePreviewCountForTesting() == 1,
+                "Queued image did not render a thumbnail");
+            assert(root.pendingAttachmentImagePreviewLoadedForTesting() == 1,
+                "Queued image thumbnail did not decode");
+            assert(root.pendingAttachmentLabelForTesting(0)
+                .indexOf("inline image") >= 0,
+                "Queued image lost its path-aware attachment chip: " ~
+                root.pendingAttachmentLabelForTesting(0));
+            auto queuedImageChip = requireWidget!Button(root, "oc-attachment");
+            assert(to!string(queuedImageChip.text())
+                .indexOf("queued-image.png") >= 0,
+                "Queued image chip lost its name: " ~
+                to!string(queuedImageChip.text()));
+            assert(paintProjection(root, driver), "Queued image chip did not paint");
+            const imageCell = root.pendingAttachmentImageCellCenterForTesting(0);
+            assert(imageCell.x >= 0 && imageCell.y >= 0,
+                "Queued image thumbnail has no hit area");
+            const chipOrigin = queuedImageChip.globalOrigin();
+            const chipBounds = queuedImageChip.bounds();
+            assert(imageCell.x >= chipOrigin.x &&
+                imageCell.x < chipOrigin.x + chipBounds.width &&
+                imageCell.y >= chipOrigin.y &&
+                imageCell.y < chipOrigin.y + chipBounds.height,
+                "Image thumbnail is outside the attachment chip rectangle");
+            driver.moveTo(imageCell);
+            root.tickTree(0.02);
+            assert(root.pendingAttachmentImageHoverOpenForTesting(),
+                "Hovering a queued image did not open its preview");
+            assert(root.pendingAttachmentImageHoverLabelForTesting()
+                .indexOf("queued-image.png") >= 0,
+                "Queued image hover preview lost its name: " ~
+                root.pendingAttachmentImageHoverLabelForTesting());
+            driver.click(imageCell);
+            root.tickTree(0.02);
+            assert(root.lastOpenedImageForTesting().name == "queued-image.png",
+                "Clicking a queued image did not open it");
+            driver.click(imageCell, MouseButton.right);
+            root.tickTree(0.02);
+            assert(paintProjection(root, driver),
+                "Queued image context menu did not paint");
+            auto imageMenu = cast(ContextMenu) currentTransientPopup(root);
+            assert(imageMenu !is null,
+                "Right-clicking a queued image opened no menu");
+            bool removedImage;
+            foreach (item; imageMenu.items())
+                if (item.label == toUTF32("Remove attachment"))
+                {
+                    item.action();
+                    removedImage = true;
+                    break;
+                }
+            assert(removedImage,
+                "Queued image context menu has no Remove attachment");
+            dismissContextMenus(root);
+            root.tickTree(0.02);
+            assert(root.pendingAttachmentCountForTesting() == 0,
+                "Remove attachment did not clear the queued image");
+            writeln("Queued image previews hover, open and remove like viewed images");
+        }
+
+        // Editing an existing prompt restores its attachment chips so they can
+        // be removed and replaced before the edited turn is resent.
+        {
+            import std.base64 : Base64;
+            import auroraopencode.attachments : attachmentForFile;
+            const editImagePath = buildPath(workspaceRoot, "edit-image.png");
+            write(editImagePath, Base64.decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="));
+            root.newChatForTesting();
+            const editChat = root.currentSessionForTesting();
+            const text = "Review these attachments";
+            const editIndex = root.addUserMessageWithAttachmentsForTesting(text,
+                [attachmentForFile(droppedPath, workspaceRoot),
+                 attachmentForFile(editImagePath, workspaceRoot)]);
+            root.editAndResendForTesting(editIndex);
+            assert(root.pendingEditIndexForTesting() == editIndex,
+                "Edit & resend did not arm the message");
+            assert(root.inputTextForTesting() == text,
+                "Edit prefill included the attachment summary: " ~
+                root.inputTextForTesting());
+            assert(root.pendingAttachmentCountForTesting() == 2,
+                "Edit did not restore the message attachments");
+            assert(root.pendingAttachmentImagePreviewCountForTesting() == 1,
+                "Edit did not restore the message image thumbnail");
+            assert(paintProjection(root, driver),
+                "Edited message attachments did not paint");
+            driver.click(globalCenter(requireWidget!Button(root,
+                "oc-attachment")));
+            root.tickTree(0.02);
+            assert(root.pendingAttachmentCountForTesting() == 1,
+                "Could not remove an attachment while editing");
+            assert(root.pendingAttachmentImagePreviewCountForTesting() == 1,
+                "Removing the file chip also removed the image");
+            const replacementPath = buildPath(workspaceRoot, "replacement.txt");
+            write(replacementPath, "replacement attachment\n");
+            assert(root.addFileAttachmentForTesting(replacementPath),
+                "Could not reattach a file while editing");
+            assert(root.pendingAttachmentCountForTesting() == 2,
+                "Reattached file was not added to the edit");
+            assert(root.pendingAttachmentNamesForTesting()
+                .indexOf("replacement.txt") >= 0,
+                "Edited message did not show the replacement attachment");
+            root.cancelPendingEditForTesting();
+            root.deleteSessionForTesting(editChat);
+            writeln("Editing a message restores, removes and replaces its attachments");
+        }
+
         // Queued attachments belong to the conversation they were added to.
         // Switching away must not drop them or leak them into another chat.
         const secondPath = buildPath(workspaceRoot, "second-note.txt");
@@ -7817,6 +7936,42 @@ int main(string[] args)
         root.setDetachedPlanForTesting(true);
         writeln("Detached plan panel shows by default and returns inline when off");
     }
+
+    // A follow-up that continues the current work keeps the live checklist, so
+    // the detached plan does not vanish and reappear when the user reacts.
+    {
+        root.newChatForTesting();
+        root.addConversationForTesting(["user"], ["Fill the durable form"]);
+        root.setTaskStateForTesting("Fill the durable form", "active", "not_required");
+        root.applyPlanForTesting(
+            `{"plan":[{"id":"fill","step":"Fill the fields","status":"in_progress"},` ~
+            `{"id":"report","step":"Report the result","status":"pending"}]}`);
+        root.rebuildForTesting();
+        assert(root.detachedPlanVisibleForTesting() &&
+            root.detachedPlanStepCountForTesting() == 2,
+            "the detached plan did not show the recorded checklist");
+        root.submitFollowUpForTesting(
+            "just identify root cause and start working on fix why you are wasting time");
+        assert(root.detachedPlanVisibleForTesting(),
+            "a continuing follow-up hid the detached plan panel");
+        assert(root.detachedPlanStepCountForTesting() == 2,
+            "a continuing follow-up cleared the live checklist: " ~
+            to!string(root.detachedPlanStepCountForTesting()));
+        // A plan that was made stays displayed even when the next request
+        // starts a new task: the card shows the recorded checklist as the
+        // labelled previous plan instead of vanishing.
+        root.submitFollowUpForTesting("new task: build the notepad");
+        assert(root.detachedPlanVisibleForTesting(),
+            "a made plan disappeared when a new task started");
+        assert(root.detachedPlanStepCountForTesting() == 2,
+            "the previous plan lost its checklist: " ~
+            to!string(root.detachedPlanStepCountForTesting()));
+        assert(root.detachedPlanTitleForTesting().indexOf("Previous plan") == 0,
+            "the leftover plan was not labelled as previous: " ~
+            root.detachedPlanTitleForTesting());
+        writeln("A continuing follow-up keeps the detached plan and its checklist");
+    }
+
 
     // The detached plan card's small bent-arrow button (bottom-right corner)
     // reuses the left border's minimize: it slides the card off toward the

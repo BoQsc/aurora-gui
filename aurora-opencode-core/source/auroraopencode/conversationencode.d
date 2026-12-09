@@ -93,6 +93,8 @@ public JSONValue messageToJson(const ref ChatMessage message)
         }
         messageJson["images"] = images;
     }
+    if (message.attachmentsJson.length > 0)
+        messageJson["attachmentsJson"] = message.attachmentsJson;
     // A finished turn's working time is stored on its opening user
     // message, so the conversation timer survives a restart.
     if (isFinite(message.workedSeconds) && message.workedSeconds > 0)
@@ -376,6 +378,8 @@ public string runtimeMessagePayload(const ref ChatMessage message)
         }
         payload["images"] = images;
     }
+    if (message.attachmentsJson.length > 0)
+        payload["attachmentsJson"] = message.attachmentsJson;
     if (isFinite(message.workedSeconds) && message.workedSeconds > 0)
         payload["workedSeconds"] = message.workedSeconds;
     return payload.toString();

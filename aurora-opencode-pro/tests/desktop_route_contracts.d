@@ -250,6 +250,24 @@ int main()
     check(screenCaptureTools().length == 1 && experimentalComputerUseTools().length == 0, "capture opt-in never grants input");
     check(screenCaptureTools()[0].description.canFind("filter list_windows"),
         "capture guidance explains how to scope window discovery");
+    // The explicit capture opt-in is the read-only screen tool's authority,
+    // independent of request wording. Otherwise an ordinary task received no
+    // screen tool, the model reported having none, and it wrote PowerShell
+    // screenshot scripts instead.
+    auto ordinaryCapture = task("Summarize the repository README.");
+    const ordinaryCaptureRoute = desktopRoute(ordinaryCapture);
+    check(ordinaryCaptureRoute.capture && !ordinaryCaptureRoute.input,
+        "the capture setting grants observation without input");
+    check(offered(ordinaryCapture, "screen") && !offered(ordinaryCapture, "computer"),
+        "the enabled screen tool is offered for ordinary work");
+    check(desktopCallError(ordinaryCaptureRoute,
+        parseJSON(`{"action":"screen","full_screen":true}`)) == "",
+        "the enabled capture setting permits a whole-desktop screen call");
+    auto noScreenshots = task("Summarize the README. No screenshots.");
+    check(!desktopRoute(noScreenshots).capture && !desktopRoute(noScreenshots).observe,
+        "an explicit no-screenshot restriction still denies capture");
+    check(!offered(noScreenshots, "screen"),
+        "the restriction removes the screen tool");
     check(nativeOperationReadOnly("screen", "{}") && diagnosticToolAllowed("screen"), "capture stays read-only for diagnostics and snapshots");
     const capturePrompt = renderSystemPrompt(SystemPromptContext.init);
     check(capturePrompt.canFind("Mouse and keyboard input is disabled") && capturePrompt.canFind("read-only screen"), "capture availability is described independently");

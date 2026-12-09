@@ -48,13 +48,28 @@ same palette through `LitePalette.fromContext` in
 widgets no longer hard-code palette colors. `verify.py` rejects raw `#` scene
 colors and missing tokens, so new UI should add a token and use it.
 
-The final product is one zero-CRT EXE with an embedded default scene. On first
-launch it materializes that scene at
+The final product is a zero-CRT host EXE with an embedded default scene and the
+`conversation.dll` UI-module sidecar. On first launch it materializes that scene at
 `%LOCALAPPDATA%\AuroraOpenCodeLiteV2\lite.scene.json` and watches it, so the
 default portable launch is live-editable. Delete the file to restore the
 embedded default. Pass `--scene <file>` to use another live scene. The
 controller survives reloads, so an in-flight stream and its transcript survive
 too.
+
+### Live conversation module
+
+The conversation surface is a `host.module` generation loaded from
+`conversation.dll` next to the executable. It reads `sessions.json`, renders
+messages and Markdown, owns scrolling/expanded-thinking state, and reports that
+state back to the host before a generation swap. Rebuild it with:
+
+```text
+python -B tools/build_conversation_module.py
+```
+
+The running host watches the DLL and swaps the next generation without closing
+the window. The standalone product is now the host EXE plus that module sidecar;
+`tools/build_standalone.py` builds both.
 
 Lite uses an OpenAI-compatible `/chat/completions` endpoint and a bounded
 workspace tool loop (`list_files`, `read_file`, `search_files`, `write_file`).
@@ -255,7 +270,8 @@ Standalone release:
 python -B tools/build_standalone.py
 ```
 
-Output: `build/aurora-opencode-lite-v2-standalone.exe`.
+Output: `build/aurora-opencode-lite-v2-standalone.exe` plus
+`build/conversation.dll`.
 
 ## Verify
 
@@ -283,7 +299,8 @@ Latest measured release result:
   `user32`, `winhttp`, `winmm`, `ws2_32`;
 - PE subsystem: `2` (WINDOWS);
 - embedded icon: `1`;
-- warm startup: median `158.8 ms`.
+- warm startup: median `204.3 ms` (window created before the conversation
+  module generation finishes loading).
 
 ## Expectations and development workflow
 

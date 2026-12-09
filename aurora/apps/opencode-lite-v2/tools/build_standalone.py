@@ -46,6 +46,14 @@ def main() -> int:
         return 1
 
     BUILD.mkdir(parents=True, exist_ok=True)
+    module_build = subprocess.run(
+        [sys.executable, "-B", "tools/build_conversation_module.py",
+         "--out", str(APP / "build" / "conversation.dll")],
+        cwd=APP, capture_output=True, text=True, timeout=300)
+    if module_build.returncode != 0:
+        print(module_build.stdout + module_build.stderr, file=sys.stderr)
+        return module_build.returncode
+    print(module_build.stdout, end="")
     linker = subprocess.run(
         ["dub", "build", "--config=link", "--compiler=dmd"],
         cwd=COFF, capture_output=True, text=True, timeout=600)

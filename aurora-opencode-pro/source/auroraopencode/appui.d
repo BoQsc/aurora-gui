@@ -169,11 +169,13 @@ import auroraopencode.filecontext : FileContextStore, fileReferenceSpans,
 // <<< filecontext:end
 // experimental: attachments - drop a file or large paste as an attachment.
 import auroraopencode.attachments :
-    Attachment, AttachmentStrip, ImagePreviewStrip, attachmentContextBlock, attachmentForFile,
+    Attachment, AttachmentStrip, ImagePreviewStrip, attachmentBaseText,
+    attachmentContextBlock, attachmentForFile, attachmentMetadataJson,
     attachmentChipLabel, attachmentForText, attachmentImageForInlineData,
     attachmentImageMaxBytes, attachmentImageInputMaxBytes,
     attachmentImages, attachmentInsertedText, attachmentIsLargePaste,
-    attachmentSetContents, attachmentStripHeight, attachmentVisibleSummary, imagePreviewHeight,
+    attachmentSetContents, attachmentStripHeight, attachmentVisibleSummary,
+    attachmentsFromMetadata, imagePreviewHeight,
     attachmentsContainImage, experimentalAttachmentsEnabled,
     setImagePreviewContextMenuHandler, setImagePreviewOpenHandler;
 import auroraopencode.imagenormalization : ImageCrop;
@@ -6897,6 +6899,11 @@ private final class PlanCard : Widget
     // paints inside the card can contain the whole bubble instead of clipping
     // its last lines.
     private int _stepTipReserve;
+    // The card is showing the conversation's last recorded plan because the
+    // current task has no live checklist (a new task started, the goal changed,
+    // or a branch restored no plan). The plan stays visible instead of the
+    // card vanishing, labelled so it is not mistaken for current work.
+    private bool _previousPlan;
 
     /// Notified when the pointer enters or leaves the card, so the detached
     /// panel can expand the card while the user reads it.
@@ -6931,7 +6938,7 @@ private final class PlanCard : Widget
         const(NestedPlan)[] nestedPlans = null, bool showNested = false,
         bool checklistStale = false, const(SubagentEntry)[] subagents = null,
         const(PlanHistoryEntry)[] plans = null, bool showHistory = false,
-        string conversationId = "")
+        string conversationId = "", bool previous = false)
     {
         if (_conversationId != conversationId)
         {
@@ -6959,8 +6966,10 @@ private final class PlanCard : Widget
             texts == _liveTexts && statuses == _liveStatuses && ids == _liveIds &&
             acceptanceDetail == _liveAcceptanceDetail &&
             checklistStale == _checklistStale &&
+            previous == _previousPlan &&
             subagentCopy == _subagents && showHistory == _showHistory &&
             samePlanList(planCopy, _plans)) return;
+        _previousPlan = previous;
         _checklistStale = checklistStale;
         _liveObjective = objective;
         _liveAcceptanceDetail = acceptanceDetail;
@@ -7229,9 +7238,11 @@ private final class PlanCard : Widget
 
     private string titleText() const
     {
-        auto title = (previewing() ? "History " ~ to!string(_previewIndex + 1) ~ "/" ~ to!string(_plans.length) ~ "  " : "Current plan  ") ~
+        auto title = (previewing() ? "History " ~ to!string(_previewIndex + 1) ~ "/" ~ to!string(_plans.length) ~ "  " :
+            _previousPlan ? "Previous plan  " : "Current plan  ") ~
             to!string(doneCount()) ~ "/" ~ to!string(_texts.length) ~ " done";
-        if (!previewing() && _status.length) title ~= " · " ~ _status;
+        if (!previewing() && _previousPlan) title ~= " · not current work";
+        else if (!previewing() && _status.length) title ~= " · " ~ _status;
         return title;
     }
 
@@ -7243,9 +7254,10 @@ private final class PlanCard : Widget
         int done;
         foreach (status; _liveStatuses)
             if (status == "completed") ++done;
-        string title = "Plan  " ~ to!string(done) ~ "/" ~
+        string title = (_previousPlan ? "Previous plan  " : "Plan  ") ~ to!string(done) ~ "/" ~
             to!string(_liveTexts.length) ~ " done";
-        if (_checklistStale) title ~= " · review plan";
+        if (_previousPlan) title ~= " · not current work";
+        else if (_checklistStale) title ~= " · review plan";
         else if (_liveStatus.length > 0) title ~= "  -  " ~ _liveStatus;
         return title;
     }
@@ -7954,11 +7966,11 @@ private final class DetachedPlanPanel : Widget
         const(NestedPlan)[] nestedPlans = null, bool showNested = false,
         bool checklistStale = false, const(SubagentEntry)[] subagents = null,
         const(PlanHistoryEntry)[] history = null, bool showHistory = false,
-        string conversationId = "")
+        string conversationId = "", bool previous = false)
     {
         _card.update(objective, steps, status, nestedPlans, showNested,
-            checklistStale, subagents, history, showHistory, conversationId);
-        setVisible(steps.length > 0 || subagents.length > 0);
+            checklistStale, subagents, history, showHistory, conversationId, previous);
+        setVisible(steps.length > 0 || subagents.length > 0 || previous);
         invalidate();
     }
 
@@ -15076,6 +15088,11 @@ public final class OpenCodeRoot : VBox
     // chose to edit. Send replaces it with a sibling branch so the original
     // run survives; -1 when no edit is pending.
     private int _editMessageIndex = -1;
+    // Inline editing reuses the composer's attachment strip so the original
+    // attachments can be removed or replaced. Keep the draft chips aside and
+    // restore them only when the edit is cancelled in the same conversation.
+    private Attachment[] _inlineEditPreviousAttachments;
+    private string _inlineEditPreviousSession;
 
     // The bubble whose message is being edited in place (null when none). Held
     // so a second Edit, Cancel or a conversation switch can close it cleanly.
@@ -19358,6 +19375,11 @@ private string _suggestExcludeId;
         _attachmentStrip.onContents = delegate(size_t index, bool include) {
             toggleAttachmentContents(index, include);
         };
+        _attachmentStrip.onImageContextMenu = delegate(size_t index,
+            ChatImageAttachment image, Point position)
+        {
+            showComposerAttachmentImageContextMenu(index, image, position);
+        };
         auto composer = new ChatComposer(_input, _sendButton, composerControls,
             _attachmentStrip, _suggestionButton);
         composer.setId("oc-composer");
@@ -21268,8 +21290,9 @@ private string _suggestExcludeId;
         // When the detached plan panel is on (the default) the transcript omits
         // the inline card; the floating panel shows the same durable state.
         const bool inlinePlan = !_settings.detachedPlan;
+        const PlanDisplay inlineDisplay = inlinePlan ? planDisplayFor(*session) : PlanDisplay.init;
         size_t planHostSlot = size_t.max;
-        if (inlinePlan && session.taskSteps.length > 0)
+        if (inlinePlan && inlineDisplay.steps.length > 0)
         {
             foreach_reverse (candidateSlot, index; path)
             {
@@ -21300,11 +21323,12 @@ private string _suggestExcludeId;
         {
             if (!inlinePlan || planAdded || candidateSlot != planHostSlot) return;
             auto planCard = new PlanCard();
-            planCard.update(session.objective, session.taskSteps,
-                session.taskStatus, session.nestedPlans,
+            planCard.update(inlineDisplay.objective, inlineDisplay.steps,
+                inlineDisplay.status, inlineDisplay.nested,
                 true, false,
-                subagentEntriesFor(*session), conversationPlans(*session),
-                _settings.planHistoryStrip,session.id);
+                inlineDisplay.previous ? null : subagentEntriesFor(*session),
+                conversationPlans(*session),
+                _settings.planHistoryStrip, session.id, inlineDisplay.previous);
             planCard.onToggleNested = delegate(size_t parent)
             {
                 toggleNestedPlan(parent);
@@ -21805,9 +21829,44 @@ private string _suggestExcludeId;
             }
         PlanHistoryEntry live;live.objective=session.objective;live.status=session.taskStatus;
         live.steps=copyTaskSteps(session.taskSteps);live.nestedPlans=PlanCard.copyNestedPlans(session.nestedPlans);
+        // A task with no checklist is not a plan revision; the card shows the
+        // last recorded plan instead, so do not append an empty strip entry.
+        if (!live.steps.length && result.length) return result;
         if(!result.length || result[$-1].objective!=live.objective ||
             !PlanCard.samePlanSteps(result[$-1].steps,live.steps) ||
             !PlanCard.sameNestedPlans(result[$-1].nestedPlans,live.nestedPlans))result~=live;
+        return result;
+    }
+
+    /// What the plan card renders. The live plan owns the card while it has
+    /// steps; otherwise the conversation's most recent recorded plan stays
+    /// visible as a labelled previous plan instead of the card disappearing.
+    private struct PlanDisplay
+    {
+        string objective, status;
+        const(TaskStep)[] steps;
+        const(NestedPlan)[] nested;
+        bool previous;
+    }
+
+    private PlanDisplay planDisplayFor(const ref ChatSession session)
+    {
+        PlanDisplay result;
+        result.objective = session.objective;
+        result.status = session.taskStatus;
+        result.steps = session.taskSteps;
+        result.nested = session.nestedPlans;
+        if (session.taskSteps.length) return result;
+        foreach_reverse (plan; conversationPlans(session))
+            if (plan.steps.length)
+            {
+                result.objective = plan.objective;
+                result.status = plan.status;
+                result.steps = plan.steps;
+                result.nested = plan.nestedPlans;
+                result.previous = true;
+                break;
+            }
         return result;
     }
 
@@ -21834,8 +21893,9 @@ private string _suggestExcludeId;
     }
 
     /// Sync the detached plan panel with the active conversation's durable
-    /// plan. Hidden unless `Settings.detachedPlan` is on and the conversation
-    /// actually has checklist steps.
+    /// plan. Hidden unless `Settings.detachedPlan` is on or the conversation
+    /// has no recorded plan at all; a plan that was made keeps showing (as the
+    /// labelled previous plan) even after a new task or goal replaced it.
     private void updatePlanPanel()
     {
         updatePlanControls();
@@ -21846,11 +21906,13 @@ private string _suggestExcludeId;
             return;
         }
         const session = &_sessions[_current];
-        _planPanel.update(session.objective, session.taskSteps,
-            session.taskStatus, session.nestedPlans,
+        const display = planDisplayFor(*session);
+        _planPanel.update(display.objective, display.steps,
+            display.status, display.nested,
             true, false,
-            subagentEntriesFor(*session), conversationPlans(*session),
-            _settings.planHistoryStrip,session.id);
+            display.previous ? null : subagentEntriesFor(*session),
+            conversationPlans(*session),
+            _settings.planHistoryStrip, session.id, display.previous);
     }
 
     // experimental: planmode - the gate's composer UI. Delete with planmode.d.
@@ -26599,6 +26661,9 @@ private void pollButtonSuggestionRequest()
         // transcript pills instead of being appended as transport prose.
         auto images = visionImagesForAttachments(attachments);
         userMessage.images = images;
+        // Keep the non-image chip metadata so "Edit & resend" can restore the
+        // exact attachment set instead of pre-filling only the prose.
+        userMessage.attachmentsJson = attachmentMetadataJson(attachments);
         appendMessage(*session, userMessage);
         acceptTaskRequest(*session, baseText, session.activeLeafId);
         publishThreadUpdated(*session);
@@ -26940,6 +27005,16 @@ private void pollButtonSuggestionRequest()
         updateStatus(include
             ? "File contents will be included as a snapshot with this message."
             : "File will be sent as a path reference and read on demand.");
+    }
+
+    /// Put an existing user message's attachments back into the composer so
+    /// editing can remove some, add new ones, or replace a snapshot.
+    private void restoreMessageAttachments(const ref ChatMessage message,
+        int sessionIndex)
+    {
+        _pendingAttachments = attachmentsFromMetadata(message.attachmentsJson,
+            message.images, workspaceForSession(sessionIndex));
+        syncAttachments();
     }
 
     private void addTextAttachment(string text)
@@ -28973,7 +29048,8 @@ private void pollButtonSuggestionRequest()
         _editMessageIndex = messageIndex;
         if (sessionIndex == _current)
         {
-            _input.setText(message.content);
+            _input.setText(attachmentBaseText(message.content));
+            restoreMessageAttachments(message, sessionIndex);
             _input.requestFocus();
         }
         markDirty();
@@ -29006,6 +29082,12 @@ private void pollButtonSuggestionRequest()
         cancelPendingTools();
         _streamBubble = null;
         _editMessageIndex = -1;
+        const message = session.messages[cast(size_t) messageIndex];
+        _inlineEditPreviousAttachments = _pendingAttachments.dup;
+        _inlineEditPreviousSession = session.id;
+        _pendingAttachments = attachmentsFromMetadata(message.attachmentsJson,
+            message.images, workspaceForSession(sessionIndex));
+        syncAttachments();
         bubble.setInlineEditActions(
             (string text)
             {
@@ -29036,6 +29118,8 @@ private void pollButtonSuggestionRequest()
         {
             bubble.endInlineEdit();
             _inlineEditBubble = null;
+            _inlineEditPreviousAttachments = null;
+            _inlineEditPreviousSession = "";
         }
         if (text.length == 0 || sessionIndex != _current ||
             sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length)
@@ -29068,6 +29152,19 @@ private void pollButtonSuggestionRequest()
         auto bubble = _inlineEditBubble;
         _inlineEditBubble = null;
         if (bubble !is null) bubble.endInlineEdit();
+        if (_inlineEditPreviousSession.length)
+        {
+            // A conversation switch already showed the other chat's chips;
+            // restoring the draft here would overwrite them.
+            if (_current >= 0 && _current < cast(int) _sessions.length &&
+                _sessions[_current].id == _inlineEditPreviousSession)
+            {
+                _pendingAttachments = _inlineEditPreviousAttachments;
+                syncAttachments();
+            }
+            _inlineEditPreviousAttachments = null;
+            _inlineEditPreviousSession = "";
+        }
         _messageColumn.invalidate();
         _messagesScroll.invalidate();
         markDirty();
@@ -33937,6 +34034,13 @@ private void pollButtonSuggestionRequest()
     private void showImagePreviewContextMenu(ChatImageAttachment image,
         Point globalPosition)
     {
+        showContextMenu(_messageColumn, globalPosition,
+            imagePreviewContextMenuItems(image));
+    }
+
+    private ContextMenuItem[] imagePreviewContextMenuItems(
+        ChatImageAttachment image)
+    {
         ContextMenuItem[] items;
         const workspace = workspaceForSession(_current);
         const path = image.sourcePath.length
@@ -33960,7 +34064,18 @@ private void pollButtonSuggestionRequest()
         if (items.length == 0)
             items ~= ContextMenuItem.command("Image source unavailable",
                 delegate() {}, "", false);
-        showContextMenu(_messageColumn, globalPosition, items);
+        return items;
+    }
+
+    /// Queued composer images reuse the same Open file/folder menu as a
+    /// transcript thumbnail, plus removal of that exact attachment.
+    private void showComposerAttachmentImageContextMenu(size_t index,
+        ChatImageAttachment image, Point globalPosition)
+    {
+        auto items = imagePreviewContextMenuItems(image);
+        items ~= ContextMenuItem.command("Remove attachment", IconKind.trash,
+            delegate() { removeAttachment(index); });
+        showContextMenu(_attachmentStrip, globalPosition, items);
     }
 
     /// A preview click opens the original file when it is still there. An
@@ -36778,6 +36893,36 @@ private void pollButtonSuggestionRequest()
             _pendingAttachments[index].includeContents;
     }
 
+    public size_t pendingAttachmentImagePreviewCountForTesting() const
+    {
+        return _attachmentStrip is null ? 0 :
+            _attachmentStrip.imagePreviewCountForTesting();
+    }
+
+    public size_t pendingAttachmentImagePreviewLoadedForTesting()
+    {
+        return _attachmentStrip is null ? 0 :
+            _attachmentStrip.imagePreviewLoadedForTesting();
+    }
+
+    public Point pendingAttachmentImageCellCenterForTesting(size_t index)
+    {
+        return _attachmentStrip is null ? Point(-1, -1) :
+            _attachmentStrip.imagePreviewCellCenterForTesting(index);
+    }
+
+    public bool pendingAttachmentImageHoverOpenForTesting()
+    {
+        return _attachmentStrip !is null &&
+            _attachmentStrip.imagePreviewHoverOpenForTesting();
+    }
+
+    public string pendingAttachmentImageHoverLabelForTesting()
+    {
+        return _attachmentStrip is null ? "" :
+            _attachmentStrip.imagePreviewHoverLabelForTesting();
+    }
+
     /// Test-only: run the same large-paste path a Ctrl+V would, from an empty
     /// composer, without touching the real clipboard.
     public bool pasteLargeTextForTesting(string text)
@@ -37369,6 +37514,27 @@ private void pollButtonSuggestionRequest()
     {
         if (_current >= 0) applyDurablePlan(_sessions[_current], arguments);
     }
+
+    /// Test-only: accept `text` as the conversation's next request exactly as a
+    /// sent follow-up does (append the user message, accept the task, rebuild
+    /// the transcript) without contacting the provider. Lets a fixture prove
+    /// the plan panel keeps the live checklist across a continuing follow-up.
+    public void submitFollowUpForTesting(string text)
+    {
+        if (_current < 0) newChat();
+        if (_current < 0) return;
+        auto session = &_sessions[_current];
+        ChatMessage message;
+        message.role = "user";
+        message.content = text;
+        message.time = currentTimestamp();
+        appendMessage(*session, message);
+        acceptTaskRequest(*session, text, session.activeLeafId);
+        publishThreadUpdated(*session);
+        markDirty();
+        rebuildMessageColumn();
+    }
+
 
     public void queueGuidanceForTesting(string guidance)
     {
@@ -38016,6 +38182,26 @@ private void pollButtonSuggestionRequest()
         appendMessage(*session, message);
         rebuildMessageColumn();
         markDirty();
+    }
+
+    /// Test-only: append a user turn carrying the same durable attachment
+    /// metadata and visible summary the normal send path writes.
+    public int addUserMessageWithAttachmentsForTesting(string text,
+        const(Attachment)[] attachments)
+    {
+        if (_current < 0) newChat();
+        auto session = &_sessions[_current];
+        ChatMessage message;
+        message.role = "user";
+        const summary = attachmentVisibleSummary(attachments);
+        message.content = text ~ (summary.length ? "\n\n" ~ summary : "");
+        message.time = currentTimestamp();
+        message.images = visionImagesForAttachments(attachments);
+        message.attachmentsJson = attachmentMetadataJson(attachments);
+        appendMessage(*session, message);
+        rebuildMessageColumn();
+        markDirty();
+        return cast(int) session.messages.length - 1;
     }
 
     /// Test-only: add a user turn whose image exists only as an archived blob,
@@ -38955,6 +39141,8 @@ private void pollButtonSuggestionRequest()
         message.role = "user";
         message.content = text;
         message.time = currentTimestamp();
+        message.images = visionImagesForAttachments(_pendingAttachments);
+        message.attachmentsJson = attachmentMetadataJson(_pendingAttachments);
         appendMessage(*session, message);
         _editMessageIndex = -1;
         rebuildMessageColumn();
@@ -39053,6 +39241,8 @@ private void pollButtonSuggestionRequest()
         const index = bubble.messageIndex();
         bubble.endInlineEdit();
         _inlineEditBubble = null;
+        _inlineEditPreviousAttachments = null;
+        _inlineEditPreviousSession = "";
         auto session = &_sessions[_current];
         if (index < 0 || index >= cast(int) session.messages.length) return -1;
         const target = session.messages[cast(size_t) index];
@@ -39062,6 +39252,8 @@ private void pollButtonSuggestionRequest()
         message.role = "user";
         message.content = text;
         message.time = currentTimestamp();
+        message.images = visionImagesForAttachments(_pendingAttachments);
+        message.attachmentsJson = attachmentMetadataJson(_pendingAttachments);
         appendMessage(*session, message);
         rebuildMessageColumn();
         updateSessionList(false);

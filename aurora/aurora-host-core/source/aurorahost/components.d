@@ -3,7 +3,9 @@ module aurorahost.components;
 import aurorahost.component : ComponentContext, ComponentRegistry;
 import aurorahost.design_kit : createBadge, createCard, createDivider, createStat;
 import aurorahost.notepad_ui : createNotepad;
-import std.json : JSONValue;
+import aurorahost.ui_module : ModuleWidget;
+import std.exception : enforce;
+import std.json : JSONType, JSONValue;
 
 /** Application components bundled with the host. */
 void registerBuiltinComponents(ComponentRegistry registry)
@@ -32,5 +34,16 @@ void registerBuiltinComponents(ComponentRegistry registry)
         delegate(ComponentContext context, JSONValue props)
         {
             return createDivider(context, props);
+        });
+    registry.register("host.module",
+        delegate(ComponentContext context, JSONValue props)
+        {
+            string path;
+            if (props.type == JSONType.object)
+                if (auto found = "path" in props.object)
+                    if ((*found).type == JSONType.string)
+                        path = (*found).str;
+            enforce(path.length > 0, "host.module requires props.path");
+            return new ModuleWidget(path, context.assetBase, context.color);
         });
 }

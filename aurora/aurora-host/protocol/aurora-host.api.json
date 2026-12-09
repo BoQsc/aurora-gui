@@ -1,7 +1,7 @@
 {
   "name": "aurora-host",
-  "hostVersion": "2.1.0",
-  "protocolVersion": 10,
+  "hostVersion": "2.2.0",
+  "protocolVersion": 11,
   "schemaVersion": 2,
   "description": "A small retained-scene host for Aurora.",
   "capabilities": [
@@ -45,7 +45,8 @@
     "live-icon-control",
     "design-tokens",
     "style-presets",
-    "host-components"
+    "host-components",
+    "ui-modules"
   ],
   "limits": {
     "maxSceneDepth": 16,
@@ -208,6 +209,12 @@
     "presets": "scene.design.styles names reusable background, border, textColor, radius, padding, spacing, fontSize, scale, width, height, flex, and align values; a node applies one with preset",
     "contextMenu": "textArea and textField accept a menu item array used as their right-click context menu"
   },
+  "uiModules": {
+    "component": "host.module; props.path is a DLL path relative to the scene or absolute",
+    "abi": "source/aurorahost/ui_module_abi.d; ABI version 1",
+    "contract": "the module draws through canvas callbacks, receives local input, exports a JSON state string, and is replaced as a generation without closing the host window",
+    "control": "moduleState reports generation and state; moduleReload loads the next generation from props.path"
+  },
   "surface": {
     "magic": "AURSFACE",
     "version": 2,
@@ -274,6 +281,8 @@
       "setTick": "Set a canvas tick rate by node ID.",
       "setTabs": "Replace the tab list on a tabs node by node ID.",
       "setChrome": "Update button style, icon, active state, text color, or font size by node ID.",
+      "moduleState": "Report a UI module node's generation and exported JSON state.",
+      "moduleReload": "Load the next UI module generation from its source path; the window stays open.",
       "setIcon": "Replace the live window, taskbar, and alt-tab icon from a base64 Windows ICO; the host owns the materialized cache.",
       "setMenu": "Replace a menu node's popup items, including checked and enabled state.",
       "getBounds": "Return a node's global rectangle.",

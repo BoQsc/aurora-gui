@@ -68,14 +68,14 @@ can also be changed live through the `setIcon` control command.
 From `aurora-host`:
 
 ```text
-python -B tools/package_host.py --out build/package/aurora-host-2.1.0-win64
+python -B tools/package_host.py --out build/package/aurora-host-2.2.0-win64
 ```
 
 The tool refuses to overwrite an existing directory or zip unless `--clean` is
 passed. It builds the `host` configuration in release mode in the fixed sibling
-directory `aurora-host-2.1.0-win64-build` (removed after staging), stages the
+directory `aurora-host-2.2.0-win64-build` (removed after staging), stages the
 explicit file set above, writes the manifest and metadata, and produces
-`aurora-host-2.1.0-win64.zip` next to the directory. The fixed build path keeps
+`aurora-host-2.2.0-win64.zip` next to the directory. The fixed build path keeps
 the build destination stable. The DMD linker may embed a timestamp, so separate
 compiler runs need not be byte-identical; reusing the same executable produces
 a byte-identical archive. The DMD license text is copied from the compiler
@@ -140,7 +140,7 @@ PPM.
 From the source checkout, after creating a package:
 
 ```text
-python -B tools/verify_package.py --package build/package/aurora-host-2.1.0-win64.zip
+python -B tools/verify_package.py --package build/package/aurora-host-2.2.0-win64.zip
 ```
 
 The verifier extracts the zip into a fresh temporary directory, checks every

@@ -5,6 +5,9 @@ import auroraopencode.contextpolicy : currentResponseRequest;
 import auroraopencode.requestintent : instructionText, requestsVerb, diagnosticFollowUpRequest, directQuestionRequest, requestIntent, RequestIntent;
 import auroraopencode.taskflow : taskActionPath, taskMessagePath, taskInstruction;
 import auroraopencode.nativetooldefs : nativeOperationReadOnly;
+// experimental: computer use - the capture opt-in is the read-only screen
+// tool's authority, independent of request wording.
+import auroraopencode.computeruse : experimentalScreenCaptureEnabled;
 import std.algorithm : canFind;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.string : toLower, strip;
@@ -137,6 +140,30 @@ DesktopRoute desktopRoute(const ref ChatSession session)
     bool gui, observation, explicitControl;
     DesktopRoute result = instructionRoute(currentResponseRequest(session),
         gui, observation, explicitControl);
+    // Settings > "See the screen" is an explicit, read-only opt-in. It
+    // authorizes the screen tool on its own, so a task whose wording does not
+    // mention pixels still receives it instead of falling back to a
+    // PowerShell/Python screenshot script.
+    result.capture = experimentalScreenCaptureEnabled();
+    if (result.capture) result.fullDesktop = true;
+    // An explicit programmatic-only/no-screenshot instruction is a withdrawal
+    // that outranks the Settings opt-in and any inherited route. Read it before
+    // the early return so an ordinary-worded turn cannot skip it.
+    bool forbidden, inputForbidden;
+    foreach (index; taskMessagePath(session))
+    {
+        const ref message = session.messages[index];
+        if (!taskInstruction(session, message)) continue;
+        const text = instructionText(message.content).toLower();
+        if (containsAny(text, ["do not use computer", "don't use computer", "no computer use", "no screenshots", "do not use screenshots", "don't use screenshots", "do not capture", "don't capture", "programmatic only", "programmatic-only"]))
+            forbidden = true;
+        else if (requestsVerb(text, ["click", "drag", "scroll", "press", "focus", "play"]) ||
+            containsAny(text, ["use the computer tool", "use computer tools", "take a screenshot"])) forbidden = false;
+        if (containsAny(text, ["no desktop control", "no desktop input", "do not control", "don't control", "do not click", "don't click"]))
+            inputForbidden = true;
+        else if (requestsVerb(text, ["click", "drag", "scroll", "press", "focus", "play"])) inputForbidden = false;
+    }
+    if (forbidden) result = DesktopRoute.init;
     const request = instructionText(currentResponseRequest(session)).toLower();
     // A cause-seeking follow-up may still observe, but it never resumes input.
     const diagnostic = diagnosticFollowUpRequest(currentResponseRequest(session));
@@ -186,7 +213,16 @@ DesktopRoute desktopRoute(const ref ChatSession session)
     // histories for capability receipts. A side question cannot inherit them.
     if ((!gui && !explicitControl && !observation && !result.observe && !result.input) ||
         (directQuestionRequest(currentResponseRequest(session)) && !actionQuestion && !explicitControl && !observation))
-        return DesktopRoute.init;
+    {
+        // The capture opt-in survives on its own; any wording-derived or
+        // inherited observation/input does not. Returning the inherited route
+        // here let a diagnostic question keep desktop access again.
+        result.observe = false;
+        result.input = false;
+        result.fullDesktop = result.capture;
+        result.reason = "";
+        return result;
+    }
 
     // Only execution receipts from this action scope can establish a missing
     // programmatic capability. Ordinary build/test/network failures cannot.
@@ -221,20 +257,6 @@ DesktopRoute desktopRoute(const ref ChatSession session)
 
     // Persist an explicit programmatic-only restriction within this task,
     // including across reply/research follow-ups and goal continuations.
-    bool forbidden, inputForbidden;
-    foreach (index; taskMessagePath(session))
-    {
-        const ref message = session.messages[index];
-        if (!taskInstruction(session, message)) continue;
-        const text = instructionText(message.content).toLower();
-        if (containsAny(text, ["do not use computer", "don't use computer", "no computer use", "no screenshots", "do not use screenshots", "don't use screenshots", "do not capture", "don't capture", "programmatic only", "programmatic-only"]))
-            forbidden = true;
-        else if (requestsVerb(text, ["click", "drag", "scroll", "press", "focus", "play"]) ||
-            containsAny(text, ["use the computer tool", "use computer tools", "take a screenshot"])) forbidden = false;
-        if (containsAny(text, ["no desktop control", "no desktop input", "do not control", "don't control", "do not click", "don't click"]))
-            inputForbidden = true;
-        else if (requestsVerb(text, ["click", "drag", "scroll", "press", "focus", "play"])) inputForbidden = false;
-    }
     if (forbidden) return DesktopRoute.init;
     if (inputForbidden) result.input = false;
     return result;

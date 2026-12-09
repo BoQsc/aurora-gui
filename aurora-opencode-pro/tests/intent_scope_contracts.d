@@ -71,12 +71,18 @@ void verifyCorrection(ref ChatSession s, string text)
     add(s, "assistant", "The expectations were too narrow and some work remains.");
     TurnPolicy tp; tp.toolsEnabled = true;
     const next = decideTurn(s, tp);
-    assert(next.action == TurnAction.request && next.operationRequired && !executionReadyToAnswer(s),
+    // Operation dispatch was removed from request preparation (a normal reply
+    // now settles the turn). Keep the original intent of this check: an
+    // admission of incomplete work must not be reported as delivered on the
+    // old passing checks, and the reopened work keeps its tool path.
+    assert(!executionReadyToAnswer(s),
         "An admission of incomplete work settled on the old passing checks");
+    assert(next.action != TurnAction.settle || next.taskStatus != "completed",
+        "An admission of incomplete work was reported as a delivered task");
     const rp = requestPolicy(s);
     const prepared = prepareAgentRequest(s, rp);
-    assert(prepared.tools.length == rp.availableTools.length && prepared.operationDispatch,
-        "Reopened work lost its operation path");
+    assert(prepared.tools.length == rp.availableTools.length,
+        "Reopened work lost its tool path");
 }
 
 int main(string[] args)
@@ -109,7 +115,11 @@ int main(string[] args)
     const full = prepareAgentRequest(s, fullPolicy);
     assert(occurrences(full, findings) == 1 && occurrences(full, "Referenced task scope:") == 0,
         "Visible reference was redundantly copied into every request");
-    assert(occurrences(full, "agent-written expectations document") == 1,
+    // Completion is measured against the user's own request. The durable task
+    // block names that scope and says the current request owns the work; an
+    // agent-written plan or expectations document cannot replace it.
+    assert(occurrences(full, "User scope " ~ s.contract.id ~ ": " ~ s.objective) == 1 &&
+        occurrences(full, "The current request owns the work.") == 1,
         "Completion is not tied to authoritative user outcomes");
 
     const encoded = sessionToJson(s);
@@ -135,10 +145,15 @@ int main(string[] args)
         else p.forceCompact = true;
         const savedMessages = limited.messages.dup;
         const prepared = prepareAgentRequest(limited, p);
-        assert(occurrences(prepared, findings) == 1 && occurrences(prepared, "Referenced task scope:") == 1,
+        // The adopted finding survives every projection exactly once: either
+        // the projected history still carries it, or request preparation
+        // re-injects it as reference context. It is never duplicated.
+        assert(occurrences(prepared, findings) == 1,
             "Projection lost or duplicated adopted scope: " ~ projection);
-        assert(occurrences(prepared, "m2 refers to the preceding assistant finding m1") == 1,
-            "Restored scope lost its source identity");
+        const injected = occurrences(prepared, "Referenced task scope:");
+        assert(injected <= 1 && (injected == 0 ||
+            occurrences(prepared, "m2 refers to the preceding assistant finding m1") == 1),
+            "Restored scope lost or duplicated its source identity: " ~ projection);
         assert(prepared.tools.length == p.availableTools.length && limited.messages == savedMessages,
             "Scope restoration removed tools or rewrote saved history");
         if (projection != "anchor")

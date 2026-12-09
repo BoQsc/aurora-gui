@@ -27,6 +27,14 @@ See [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md) for the contract, presets, precedence,
 component props, and the custom-component API. The showcase scene is
 `aurora-host/samples/design.scene.json`.
 
+## Live UI modules
+
+`host.module` loads app UI code behind a stable C ABI and replaces it as a
+generation without recreating the window. The host keeps the window, input,
+fonts, scene engine, and renderer; the module draws through callbacks and
+exports/imports JSON state. See [UI-MODULES.md](UI-MODULES.md) for the ABI,
+generation lifecycle, build recipe, and the no-unload tradeoff.
+
 Build:
 
 ```bat

@@ -153,6 +153,8 @@ public void applyMessageFields(JSONValue messageValue, ref ChatMessage message)
         message.reasoning = f.str;
     if (auto f = "providerContent" in messageValue.object)
         message.providerContent = f.str;
+    if (auto f = "attachmentsJson" in messageValue.object)
+        if (f.type == JSONType.string) message.attachmentsJson = f.str;
     if (auto f = "time" in messageValue.object)
         message.time = f.str;
     if (auto f = "failed" in messageValue.object)

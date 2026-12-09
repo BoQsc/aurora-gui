@@ -72,7 +72,9 @@ browser is a later UI addition, not a runtime dependency.
   but application state stored inside the scene resets; incremental node patches
   are the next step.
 - Custom D widgets and host components still require a host rebuild. Apps that
-  render themselves can use the shared surface.
+  need live UI code should use a `host.module` component instead; it draws
+  through a stable C ABI and swaps generations without closing the window. See
+  [aurora-host-core/UI-MODULES.md](../aurora-host-core/UI-MODULES.md).
 - Project selection is the editable path field, not a native file browser. The
   path, New, Open, and Save As actions are host-owned and testable.
 

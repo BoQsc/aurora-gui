@@ -9,8 +9,9 @@ module auroraopencode.attachments;
 // paste out of the text box and into a text attachment so the prompt stays
 // readable. A dropped local file travels as a path reference by default; the
 // user can opt into an inline contents snapshot for small text files. Images
-// travel inline. The transcript keeps the typed text plus an attachment
-// summary.
+// travel inline, keeping their path-aware chip and adding the same
+// thumbnail/hover/open pattern as sent images and the agent's viewed-image
+// row. The transcript keeps the typed text plus an attachment summary.
 //
 // The entire feature lives in this file plus a few deliberately tiny,
 // greppable hooks elsewhere (all tagged `experimental: attachments`):
@@ -42,6 +43,7 @@ import std.conv : to;
 import std.digest : toHexString;
 import std.digest.sha : sha256Of;
 import std.file : exists, getSize, isFile, read, readText;
+import std.json : JSONType, JSONValue, parseJSON;
 import std.path : baseName, extension, buildPath, isAbsolute, relativePath;
 import std.process : environment;
 import std.stdio : File;
@@ -550,6 +552,7 @@ private string clipAttachmentLabel(string text, size_t limit)
 
 private string attachmentModeLabel(const Attachment attachment)
 {
+    if (attachment.isImage) return "inline image";
     if (!attachment.isFile) return "";
     if (attachment.includeContents) return "contents included";
     return attachment.contentsEligible ? "read on demand" : "reference";
@@ -561,8 +564,7 @@ private string attachmentModeLabel(const Attachment attachment)
 public string attachmentChipLabel(const Attachment attachment)
 {
     string label;
-    if (attachment.isImage) label = "image: " ~ attachment.name;
-    else if (attachment.isFile && attachment.displayPath.length)
+    if (attachment.isFile && attachment.displayPath.length)
         label = attachment.displayPath;
     else label = attachment.name;
     label = clipAttachmentLabel(label, 48);
@@ -666,10 +668,121 @@ public string attachmentContextBlock(const(Attachment)[] attachments)
     return builder.data;
 }
 
+/// Persist queued non-image attachments on the user message so editing an
+/// existing prompt can restore its chips. Images stay in `ChatMessage.images`;
+/// file bodies are retained only for text pastes and opted-in snapshots.
+public string attachmentMetadataJson(const(Attachment)[] attachments)
+{
+    auto values = JSONValue.emptyArray;
+    foreach (attachment; attachments)
+    {
+        if (attachment.isImage) continue;
+        JSONValue value;
+        value["isFile"] = attachment.isFile;
+        value["name"] = attachment.name;
+        value["bytes"] = cast(long) attachment.bytes;
+        if (attachment.sourcePath.length) value["sourcePath"] = attachment.sourcePath;
+        if (attachment.displayPath.length) value["displayPath"] = attachment.displayPath;
+        value["contentsEligible"] = attachment.contentsEligible;
+        value["includeContents"] = attachment.includeContents;
+        if (!attachment.isFile || attachment.includeContents)
+            value["body"] = attachment.body;
+        values.array ~= value;
+    }
+    return values.array.length == 0 ? "" : values.toString();
+}
+
+private string metadataString(const ref JSONValue value, string key)
+{
+    if (auto field = key in value.object)
+        if (field.type == JSONType.string) return field.str;
+    return "";
+}
+
+private bool metadataBool(const ref JSONValue value, string key)
+{
+    if (auto field = key in value.object)
+        return field.type == JSONType.true_;
+    return false;
+}
+
+private long metadataLong(const ref JSONValue value, string key)
+{
+    if (auto field = key in value.object)
+        if (field.type == JSONType.integer) return cast(long) field.integer;
+    return 0;
+}
+
+/// Rebuild the composer chip list for an existing user message. New messages
+/// carry `attachmentsJson`; every message still restores its inline images.
+public Attachment[] attachmentsFromMetadata(string metadataJson,
+    const(ChatImageAttachment)[] images, string workspace)
+{
+    Attachment[] result;
+    if (metadataJson.length)
+    {
+        try
+        {
+            auto root = parseJSON(metadataJson);
+            if (root.type == JSONType.array)
+                foreach (value; root.array)
+                {
+                    if (value.type != JSONType.object) continue;
+                    Attachment attachment;
+                    attachment.isFile = metadataBool(value, "isFile");
+                    attachment.name = metadataString(value, "name");
+                    attachment.body = metadataString(value, "body");
+                    attachment.bytes = metadataLong(value, "bytes");
+                    attachment.sourcePath = metadataString(value, "sourcePath");
+                    attachment.displayPath = metadataString(value, "displayPath");
+                    attachment.contentsEligible = metadataBool(value,
+                        "contentsEligible");
+                    attachment.includeContents = metadataBool(value,
+                        "includeContents");
+                    if (attachment.isFile && attachment.displayPath.length == 0)
+                        attachment.displayPath = attachmentDisplayPath(
+                            attachment.sourcePath, workspace);
+                    if (attachment.name.length == 0 &&
+                        attachment.sourcePath.length)
+                        attachment.name = baseName(attachment.sourcePath);
+                    result ~= attachment;
+                }
+        }
+        catch (Exception) {}
+    }
+    foreach (image; images)
+    {
+        Attachment attachment;
+        attachment.isFile = true;
+        attachment.isImage = true;
+        attachment.image = image;
+        attachment.name = image.name.length ? image.name : "image";
+        attachment.sourcePath = image.sourcePath;
+        attachment.displayPath = attachmentDisplayPath(image.sourcePath,
+            workspace);
+        result ~= attachment;
+    }
+    return result;
+}
+
+/// The user-typed part of a message, without the visible attachment summary
+/// appended at send time. Used when prefilling an edit.
+public string attachmentBaseText(string content)
+{
+    import std.string : lastIndexOf;
+    const marker = "\n\nAttached:\n";
+    const at = content.lastIndexOf(marker);
+    return at < 0 ? content : content[0 .. at];
+}
+
 /// Called with the index of a chip the user clicked to remove.
 public alias AttachmentRemoveHandler = void delegate(size_t index);
 /// Called with the index of a chip whose contents toggle was pressed.
 public alias AttachmentContentsHandler = void delegate(size_t index, bool include);
+/// Called for a queued image thumbnail. The first index is the attachment
+/// position, so the owner can remove exactly that image.
+public alias AttachmentImageContextMenuHandler = void delegate(size_t index,
+    ChatImageAttachment image, Point globalPosition);
 
 /// A compact row of removable attachment chips shown above the prompt. It is an
 /// HBox of buttons; each click removes that attachment. Kept a plain widget so
@@ -678,8 +791,10 @@ public final class AttachmentStrip : HBox
 {
     private Attachment[] _items;
     private bool _removable;
+    private AttachmentImageChip[] _imageChips;
     public AttachmentRemoveHandler onRemove;
     public AttachmentContentsHandler onContents;
+    public AttachmentImageContextMenuHandler onImageContextMenu;
 
     public this(bool removable = true)
     {
@@ -695,9 +810,37 @@ public final class AttachmentStrip : HBox
         if (sameAttachments(attachments)) return;
         _items = attachments.dup;
         clearChildren();
+        _imageChips = null;
         foreach (index, attachment; attachments)
         {
-            auto chip = new Button(attachmentChipLabel(attachment) ~
+            Button chip;
+            if (attachment.isImage)
+            {
+                auto imageChip = new AttachmentImageChip(
+                    attachmentChipLabel(attachment), attachment.image, index);
+                imageChip.onOpen = delegate(size_t,
+                    ChatImageAttachment image)
+                {
+                    if (imagePreviewOpenHandler !is null)
+                        imagePreviewOpenHandler(image);
+                };
+                if (onImageContextMenu !is null)
+                    imageChip.onContextMenu = delegate(size_t attachmentIndex,
+                        ChatImageAttachment image, Point globalPosition)
+                    {
+                        onImageContextMenu(attachmentIndex, image,
+                            globalPosition);
+                    };
+                else if (imagePreviewContextMenuHandler !is null)
+                    imageChip.onContextMenu = delegate(size_t,
+                        ChatImageAttachment image, Point globalPosition)
+                    {
+                        imagePreviewContextMenuHandler(image, globalPosition);
+                    };
+                _imageChips ~= imageChip;
+                chip = imageChip;
+            }
+            else chip = new Button(attachmentChipLabel(attachment) ~
                 (_removable ? "  ×" : ""));
             chip.setId(_removable ? "oc-attachment" : "oc-sent-attachment");
             chip.layoutHints().preferredHeight = 26;
@@ -734,6 +877,38 @@ public final class AttachmentStrip : HBox
     public bool includesContentsForTesting(size_t index) const
     {
         return index < _items.length && _items[index].includeContents;
+    }
+
+    public size_t imagePreviewCountForTesting() const
+    {
+        return _imageChips.length;
+    }
+
+    public size_t imagePreviewLoadedForTesting()
+    {
+        size_t loaded;
+        foreach (chip; _imageChips) if (chip.thumbnailLoaded()) ++loaded;
+        return loaded;
+    }
+
+    public Point imagePreviewCellCenterForTesting(size_t index)
+    {
+        return index < _imageChips.length
+            ? _imageChips[index].thumbnailCenter() : Point(-1, -1);
+    }
+
+    public bool imagePreviewHoverOpenForTesting()
+    {
+        foreach (chip; _imageChips)
+            if (chip.hoverOpen()) return true;
+        return false;
+    }
+
+    public string imagePreviewHoverLabelForTesting()
+    {
+        foreach (chip; _imageChips)
+            if (chip.hoverOpen()) return chip.hoverLabel();
+        return "";
     }
 
     // A factory frame per chip so each closure captures its own index (a loop
@@ -776,6 +951,207 @@ public final class AttachmentStrip : HBox
     }
 }
 
+/// One image attachment chip: the normal rectangular attachment control with
+/// its thumbnail nested inside, before the path label. Hovering the thumbnail
+/// opens the same preview card as a transcript image; clicking it opens the
+/// image; right-clicking it opens the shared image menu.
+private final class AttachmentImageChip : Button
+{
+    private enum int thumbWidth = 34;
+    private enum int thumbHeight = 22;
+    private enum int thumbGap = 5;
+    private enum int edgePad = 4;
+
+    private ChatImageAttachment _image;
+    private size_t _index;
+    private RgbaImage _thumbnail;
+    private bool _hovering;
+    private ImageHoverPreview _hoverPreview;
+    public void delegate(size_t index, ChatImageAttachment image,
+        Point globalPosition) onContextMenu;
+    public void delegate(size_t index, ChatImageAttachment image) onOpen;
+
+    this(string label, ChatImageAttachment image, size_t index)
+    {
+        super(label);
+        _image = image;
+        _index = index;
+        _thumbnail = cachedThumbnail(image);
+        // The thumbnail occupies the left side of the same rectangle; reserve
+        // its width in addition to the text measurement from Button.
+        layoutHints().preferredWidth += thumbWidth + thumbGap;
+    }
+
+    bool thumbnailLoaded() const
+    {
+        return _thumbnail !is null;
+    }
+
+    Point thumbnailCenter()
+    {
+        const area = thumbnailRect();
+        return localToGlobal(Point(area.x + area.width / 2,
+            area.y + area.height / 2));
+    }
+
+    bool hoverOpen()
+    {
+        return _hoverPreview !is null && _hoverPreview.parent() !is null &&
+            _hoverPreview.visible();
+    }
+
+    string hoverLabel() const
+    {
+        return _hoverPreview is null ? "" : _hoverPreview.labelForTesting();
+    }
+
+    private Rect thumbnailRect() const
+    {
+        return Rect(edgePad, maxInt(0, (bounds().height - thumbHeight) / 2),
+            thumbWidth, thumbHeight);
+    }
+
+    private bool inThumbnail(Point point) const
+    {
+        return thumbnailRect().contains(point);
+    }
+
+    private string hoverTitle() const
+    {
+        auto label = _image.name.length > 0 ? _image.name : "image";
+        if (_image.error.length > 0) label ~= " · unavailable";
+        return label;
+    }
+
+    protected override void onPaint(ref Canvas canvas)
+    {
+        const palette = theme();
+        const rect = Rect(0, 0, bounds().width, bounds().height);
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const background = pressed() ? palette.buttonPressed :
+            (hovered() ? palette.buttonHover : palette.buttonBackground);
+        if (background.a != 0)
+            canvas.drawRoundedRect(rect, palette.cornerRadius, background,
+                palette.border, 1);
+        const area = thumbnailRect();
+        canvas.drawRoundedRect(area, 4, palette.fieldBackground,
+            palette.border, 1);
+        if (_thumbnail !is null)
+        {
+            const inner = area.inset(1);
+            auto clipped = canvas.clipped(inner);
+            clipped.drawImage(fittedRect(inner, _thumbnail.width(),
+                _thumbnail.height()), _thumbnail);
+        }
+        else
+            canvas.drawTextInRect(area.inset(1), toUTF32("?"),
+                palette.textMuted, 1, HorizontalAlign.center,
+                VerticalAlign.middle, true);
+        const left = edgePad + thumbWidth + thumbGap;
+        canvas.drawTextInRect(Rect(left, 0,
+            maxInt(0, rect.width - left - 6), rect.height), text(),
+            enabled() ? palette.text : palette.disabled, palette.fontScale,
+            HorizontalAlign.left, VerticalAlign.middle, true);
+    }
+
+    protected override void onMouseEnter()
+    {
+        setCursor(CursorKind.hand);
+    }
+
+    protected override void onMouseLeave()
+    {
+        setCursor(CursorKind.arrow);
+        _hovering = false;
+        hideHoverPreview();
+    }
+
+    override bool onMouseMove(ref Event event)
+    {
+        const inside = inThumbnail(event.position);
+        if (inside == _hovering) return false;
+        _hovering = inside;
+        if (inside) showHoverPreview();
+        else hideHoverPreview();
+        return false;
+    }
+
+    override bool onMouseDown(ref Event event)
+    {
+        if (inThumbnail(event.position))
+        {
+            if (event.button == MouseButton.right && onContextMenu !is null)
+            {
+                hideHoverPreview();
+                onContextMenu(_index, _image, localToGlobal(event.position));
+                return true;
+            }
+            if (event.button == MouseButton.left && onOpen !is null)
+            {
+                hideHoverPreview();
+                onOpen(_index, _image);
+                return true;
+            }
+        }
+        return super.onMouseDown(event);
+    }
+
+    private void showHoverPreview()
+    {
+        auto root = popupRoot(this);
+        if (root is null || _thumbnail is null)
+        {
+            hideHoverPreview();
+            return;
+        }
+        if (_hoverPreview is null) _hoverPreview = new ImageHoverPreview(this);
+        if (_hoverPreview.parent() is null)
+        {
+            root.add(_hoverPreview);
+            root.bringChildToFront(_hoverPreview);
+        }
+        _hoverPreview.setContent(_thumbnail, hoverTitle());
+        const size = _hoverPreview.measure(Size(int.max, int.max));
+        const area = thumbnailRect();
+        const origin = localToGlobal(Point(area.x + area.width / 2, area.y));
+        const rootSize = root.bounds();
+        int x = origin.x - size.width / 2;
+        int y = origin.y - size.height - 6;
+        if (y < 4) y = origin.y + imagePreviewHeight + 6;
+        x = clampInt(x, 4, maxInt(4, rootSize.width - size.width - 4));
+        y = clampInt(y, 4, maxInt(4, rootSize.height - size.height - 4));
+        _hoverPreview.setBounds(Rect(x, y, size.width, size.height));
+        _hoverPreview.setVisible(true);
+    }
+
+    private void hideHoverPreview()
+    {
+        if (_hoverPreview !is null && _hoverPreview.parent() !is null)
+            _hoverPreview.parent().remove(_hoverPreview);
+    }
+
+    private static Rect fittedRect(Rect area, int width, int height)
+    {
+        if (width <= 0 || height <= 0) return area;
+        int fittedWidth, fittedHeight;
+        if (cast(long) width * area.height >= cast(long) height * area.width)
+        {
+            fittedWidth = area.width;
+            fittedHeight = maxInt(1, cast(int) (cast(long) height *
+                area.width / width));
+        }
+        else
+        {
+            fittedHeight = area.height;
+            fittedWidth = maxInt(1, cast(int) (cast(long) width *
+                area.height / height));
+        }
+        return Rect(area.x + (area.width - fittedWidth) / 2,
+            area.y + (area.height - fittedHeight) / 2,
+            fittedWidth, fittedHeight);
+    }
+}
+
 /// A compact line of thumbnails. The row stays collapsed; hovering a cell
 /// opens a larger floating card above it, and right-clicking a cell exposes the
 /// source file actions. Decoding is prepared when the strip is built, never
@@ -793,6 +1169,12 @@ public final class ImagePreviewStrip : Widget
     private bool[] _attempted;
     private int _hoverIndex = -1;
     private ImageHoverPreview _hoverPreview;
+    // A composer strip can override the global image menu to add attachment
+    // actions (Remove) while sharing the exact hover/click behaviour of the
+    // transcript and tool-viewed image rows.
+    public void delegate(size_t index, ChatImageAttachment image,
+        Point globalPosition) onContextMenu;
+    public void delegate(size_t index, ChatImageAttachment image) onOpen;
 
     public this()
     {
@@ -808,6 +1190,10 @@ public final class ImagePreviewStrip : Widget
         _thumbnails = new RgbaImage[images.length];
         _attempted = new bool[images.length];
         setVisible(images.length > 0);
+        // The composer strip is laid out by a parent that sets bounds directly,
+        // so publish the cell width here instead of relying on a measure pass.
+        layoutHints().preferredWidth = desiredWidth();
+        layoutHints().preferredHeight = imagePreviewHeight;
         // Do this while the turn is being built, never from onPaint: decoding
         // and resizing on a newly exposed scroll row was the measured hitch.
         foreach (index; 0 .. _images.length) thumbnail(index);
@@ -852,10 +1238,26 @@ public final class ImagePreviewStrip : Widget
 
     protected override Size onMeasure(Size available)
     {
-        const width = maxInt(0, available.width);
+        // In the composer this sits in an HBox beside file chips, so it must
+        // claim only the width of its visible cells. The transcript rows set an
+        // explicit bounds and are unaffected.
+        const cells = desiredWidth();
+        const availableWidth = maxInt(0, available.width);
+        const width = availableWidth == 0 ? cells
+            : minInt(availableWidth, cells);
         layoutHints().preferredWidth = width;
         layoutHints().preferredHeight = imagePreviewHeight;
         return Size(width, imagePreviewHeight);
+    }
+
+    private int desiredWidth() const
+    {
+        if (_images.length == 0) return 0;
+        const limit = cast(size_t) visibleLimit;
+        const shown = _images.length < limit ? _images.length : limit;
+        int width = cast(int) (shown * (cellWidth + gap)) - gap;
+        if (_images.length > shown) width += cellWidth + gap;
+        return maxInt(0, width);
     }
 
     protected override void onPaint(ref Canvas canvas)
@@ -931,24 +1333,41 @@ public final class ImagePreviewStrip : Widget
         if (event.button == MouseButton.right)
         {
             const index = indexAt(event.position);
-            if (index >= 0 && index < cast(int) _images.length &&
-                imagePreviewContextMenuHandler !is null)
+            if (index >= 0 && index < cast(int) _images.length)
             {
-                hideHoverPreview();
-                imagePreviewContextMenuHandler(_images[index],
-                    localToGlobal(event.position));
-                return true;
+                if (onContextMenu !is null)
+                {
+                    hideHoverPreview();
+                    onContextMenu(cast(size_t) index, _images[index],
+                        localToGlobal(event.position));
+                    return true;
+                }
+                if (imagePreviewContextMenuHandler !is null)
+                {
+                    hideHoverPreview();
+                    imagePreviewContextMenuHandler(_images[index],
+                        localToGlobal(event.position));
+                    return true;
+                }
             }
         }
         if (event.button == MouseButton.left)
         {
             const index = indexAt(event.position);
-            if (index >= 0 && index < cast(int) _images.length &&
-                imagePreviewOpenHandler !is null)
+            if (index >= 0 && index < cast(int) _images.length)
             {
-                hideHoverPreview();
-                imagePreviewOpenHandler(_images[index]);
-                return true;
+                if (onOpen !is null)
+                {
+                    hideHoverPreview();
+                    onOpen(cast(size_t) index, _images[index]);
+                    return true;
+                }
+                if (imagePreviewOpenHandler !is null)
+                {
+                    hideHoverPreview();
+                    imagePreviewOpenHandler(_images[index]);
+                    return true;
+                }
             }
         }
         return super.onMouseDown(event);

@@ -89,15 +89,24 @@ int main(string[] args)
         ChatSession s; append(s, "user", text);
         append(s, "tool", "File list", "dshell", `{"op":"list","path":"."}`);
         append(s, "assistant", "Here is the list.");
-        assert(decideTurn(s, policy()).action == TurnAction.request,
+        // The reply is delivered and the turn settles, but the requested action
+        // stays an open obligation: the task is not reported completed and
+        // Continue remains available instead of treating inspection as the work.
+        const decision = decideTurn(s, policy());
+        assert(decision.action == TurnAction.settle && decision.taskStatus != "completed" &&
+            executionState(s).actionMissing,
             "A read-only result completed a mixed implementation request");
         assert(requiredEvidence(s) == ["tests"]);
     }
     auto old = legacyLoop();
     assert(executionState(old).actionMissing && requiredEvidence(old) == ["tests"],
         "The fixture no longer reproduces the shipped failure");
-    assert(decideTurn(old, policy()).action == TurnAction.request,
-        "The obsolete contract no longer reproduces the forced continuation");
+    // The shipped app forced another operation round here. The current policy
+    // delivers the reply with the action still open; the intent repair below
+    // then settles it cleanly instead of re-opening the lookups as work.
+    const legacyDecision = decideTurn(old, policy());
+    assert(legacyDecision.action == TurnAction.settle && legacyDecision.taskStatus != "completed",
+        "The obsolete contract no longer reproduces the unfinished action");
     const messages = old.messages.dup;
     const anchor = old.contract.startMessageId;
     assert(initializeLegacyTask(old), "A persisted observation retained its obsolete implementation intent");

@@ -133,6 +133,10 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
     {
         const ref message = session.messages[index];
         if (message.internal) continue;
+        // A reply before the newest real request answered an earlier turn. It
+        // is not this request's answer: treating it as one let a fresh request
+        // settle on stale prose instead of starting its work.
+        if (message.role == "user") break;
         if (message.role != "assistant") continue;
         sawReply = true;
         hasCalls = message.toolCalls.length > 0;
@@ -355,11 +359,14 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
     const analysisTurn = session.contract.currentIntent == "analysis" &&
         session.contract.intent == "analysis";
     import auroraopencode.goalmode : goalActive;
-    const unresolvedChecks = executionState(session).pendingChecks.length > 0;
-    // A live goal keeps its task open until goal_complete certifies it.
+    const state = executionState(session);
+    const unresolvedChecks = state.pendingChecks.length > 0;
+    // A reply does not close work whose requested action never ran. Leaving the
+    // task "completed" hid Continue and reported a read-only inspection as a
+    // delivered implementation.
     result.taskStatus = hasIncompleteTaskSteps(session) || goalActive(session) ? "active" :
         analysisTurn ? "completed" :
-        (unresolvedChecks || session.verificationStatus == "required" ||
+        (unresolvedChecks || state.actionMissing || session.verificationStatus == "required" ||
             session.verificationStatus == "failed")
             ? "verifying" : "completed";
     result.clearBlocker = session.taskStatus == "waiting_input";

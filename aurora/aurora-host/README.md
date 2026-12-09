@@ -85,8 +85,8 @@ python tools/module_contract_test.py
 python tools/icon_test.py --host aurora-host.exe
 python tools/scene_icon_test.py --host aurora-host.exe
 python tools/reload_test.py --host aurora-host.exe --scene samples/workspace.scene.json
-python -B tools/package_host.py --out build/package/aurora-host-2.1.0-win64
-python -B tools/verify_package.py --package build/package/aurora-host-2.1.0-win64.zip
+python -B tools/package_host.py --out build/package/aurora-host-2.2.0-win64
+python -B tools/verify_package.py --package build/package/aurora-host-2.2.0-win64.zip
 
 dmd -I../aurora-d/source -Isource -i -mscrtlib=msvcrt -run tools/icon_author.d --kind host --out assets/aurora-host.ico
 dub run --config=host -- samples/hello.scene.json
@@ -159,6 +159,11 @@ Type a name and **Load** it, or **Add** a new entry. **Apply** rewrites the
 scene source and reloads it live; a blank preset field removes that property,
 and colors accept `#hex` or `$tokens`. **Delete** asks for a second click before
 removing an entry. Reset restores fields from the current source.
+
+App UI code can also live behind the stable `host.module` ABI and be replaced as
+a generation without closing the window. See
+[aurora-host-core/UI-MODULES.md](../aurora-host-core/UI-MODULES.md) and
+`samples/ui-module/module.d`.
 
 Double-clicking `aurora-host.exe` does the same thing: no arguments means
 `--dev` with the embedded starter in the current folder. The host has no

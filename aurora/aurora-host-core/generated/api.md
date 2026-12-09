@@ -2,8 +2,8 @@
 
 **Generated from `protocol/aurora-host.api.json`.** Do not edit manually.
 
-- Host version: `2.1.0`
-- Protocol version: `10`
+- Host version: `2.2.0`
+- Protocol version: `11`
 - Schema version: `2`
 - Max scene depth: `16`
 - Max scene nodes: `256`
@@ -54,6 +54,7 @@
 - `design-tokens`
 - `style-presets`
 - `host-components`
+- `ui-modules`
 
 ## Window
 
@@ -125,6 +126,8 @@ Transport: stdin/stdout JSON lines; launch --run <scene> --control
 | `setTick` | Set a canvas tick rate by node ID. |
 | `setTabs` | Replace the tab list on a tabs node by node ID. |
 | `setChrome` | Update button style, icon, active state, text color, or font size by node ID. |
+| `moduleState` | Report a UI module node's generation and exported JSON state. |
+| `moduleReload` | Load the next UI module generation from its source path; the window stays open. |
 | `setIcon` | Replace the live window, taskbar, and alt-tab icon from a base64 Windows ICO; the host owns the materialized cache. |
 | `setMenu` | Replace a menu node's popup items, including checked and enabled state. |
 | `getBounds` | Return a node's global rectangle. |

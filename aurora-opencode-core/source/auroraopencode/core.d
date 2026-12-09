@@ -786,6 +786,11 @@ public struct ChatMessage
     // session so a continued or replayed conversation still reaches the model
     // as a vision request instead of silently degrading to text.
     ChatImageAttachment[] images;
+    // Pro-client metadata for the queued file/text attachments on a user turn.
+    // It lets "Edit & resend" restore the original attachment chips so they can
+    // be removed or replaced. The model never sees this field; image bytes stay
+    // in `images` above.
+    string attachmentsJson;
     // Successful completed answers can retire image pixels from later requests.
     // The answer is the retained analysis; the original image stays in history.
     string[] retiredImages;

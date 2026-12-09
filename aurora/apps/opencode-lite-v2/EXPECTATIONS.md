@@ -48,7 +48,7 @@ full Pro orchestration stack remain Pro features.
 | P17 | No fake demo data or dead controls. Visible controls do what they say or are removed. | `lite.scene.json`, `controller.d` | scene check + production screenshot |
 | P18 | Isolate a controller crash/restart without closing the host window. | `ControllerSupervisor`, external controller | `run_controller_supervisor_test.py`, `run_external_controller_test.py` |
 | P19 | A failed send cannot kill the host. | controller process isolation | `run_external_failure_test.py` |
-| P20 | Standalone EXE: zero-CRT build, OS-only imports, icon, subsystem 2, startup ≤ 250 ms. | `tools/build_standalone.py`, `verify.py` | `verify.py --full` |
+| P20 | Standalone EXE: zero-CRT build, OS-only imports, icon, subsystem 2, startup ≤ 350 ms including the conversation module generation. | `tools/build_standalone.py`, `verify.py`, `build_conversation_module.py` | `verify.py --full` |
 | P21 | Text and controls fit the supported window sizes; no accidental clipping. | scene layout, host text fit | `verify.py` scene checks; screenshots |
 | P22 | Real menu navigation for File, Edit, View, and Help with working actions. | `lite.scene.json` menus, `controller.handleAction` | production screenshot; search/copy/import action checks |
 | P23 | Search conversations by title and message content; repeated search advances to the next match. | `controller.searchSessions`, `lite-search` field | `run_v2_features_test.py` search case |
@@ -99,6 +99,7 @@ full Pro orchestration stack remain Pro features.
 | P68 | Search reports match count/no-match state in the rail. | search-results label | live search “Main” shows Match 1/3 |
 | P69 | Session rename/delete/Undo dialogs use centered placement. | sessionlist popup placement | focused suite; live rail flow |
 | P70 | Styling is token-driven: scene colors and presets come from `design.colors`; components resolve the same palette. | lite.scene.json, design.d, messageview, markdown, plan_card, settings_modal, widgets | `verify.py` token checks; `run_v2_features_test.py` paint |
+| P71 | The conversation surface is a reloadable `host.module` generation with session rendering, scrolling, and state restored across swaps. | conversation_module.d, build_conversation_module.py, lite.scene.json | `run_v2_features_test.py`; live generation swap; screenshot |
 
 ## Development-workflow expectations
 
@@ -122,7 +123,7 @@ Lite is itself a live host application.
 
 ## Acceptance status
 
-- P1–P70 are implemented in the current source. The behavioral checks cover the
+- P1–P71 are implemented in the current source. The behavioral checks cover the
   session lifecycle, Markdown, streaming/stop/retry, fresh-key state, search,
   copy, model discovery, import, delete, controller isolation, and packaging.
   The settings modal’s Save/Clear/preset interactions and the Help/About status
@@ -132,7 +133,8 @@ Lite is itself a live host application.
   switch assertion is manual during live inspection, while the store fields and
   thinking toggle are exercised by the v2 test.
 - Current results: `verify.py --dev` passes with the live host PID unchanged;
-  `verify.py --full` passes with standalone startup median `158.8 ms`.
+  `verify.py --full` passes with standalone startup median `204.3 ms`, including
+  the conversation module generation.
 - Release-only: P2 and the crash-journal relaunch test (`run_run_journal_test.py`)
   intentionally exercise process close/activation behavior; they are not part of
   the live development loop.

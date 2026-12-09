@@ -8,12 +8,12 @@ import auroraopencode.verification : verificationCheck;
 import auroraopencode.inputcontract : inputRequestStep;
 import auroraopencode.workevidence : observedResultKey, observedSourceKeys;
 import std.algorithm : canFind, min;
-import std.array : appender;
+import std.array : appender, join;
 import std.conv : to;
 import std.digest : toHexString;
 import std.digest.sha : sha256Of;
 import std.json : JSONValue, JSONType, parseJSON;
-import std.string : strip, startsWith, toLower;
+import std.string : split, strip, startsWith, toLower;
 import std.regex : matchFirst;
 
 bool taskInstruction(const ref ChatSession session, const ref ChatMessage message)
@@ -433,14 +433,36 @@ void acceptTaskRequest(ref ChatSession session, string text, string messageId, b
     const approval = actionApprovalRequest(text);
     const pausedOwner = session.goalStatus == "paused" && session.contract.goal == session.goal && session.goal.length;
     const amendment = taskAmendmentRequest(text) && !pausedOwner;
+    // A follow-up that points at the work in flight continues it. Archiving the
+    // task for a repeated request, an additive amendment or a progress
+    // complaint cleared the live checklist, so the plan card vanished and later
+    // returned when the agent recorded a replacement plan; the model also lost
+    // the stable outcome IDs it had just written (its next plan update failed
+    // with "unknown stable step ID").
+    const requestText = text.toLower.split().join(" ").strip;
+    const previousText = previousUserRequest(session).toLower.split().join(" ").strip;
+    const objectiveText = session.objective.toLower.split().join(" ").strip;
+    const repeated = requestText.length > 0 &&
+        (requestText == previousText || requestText == objectiveText);
+    const progressComplaint = corrective || disputed || inactionComplaint(text);
+    const retry = retryWorkRequest(text) && session.taskStatus != "completed";
+    const continuesWork = !explicitlyNewTask(text) &&
+        (amendment || repeated || progressComplaint || retry);
     const fresh = session.objective.length == 0 ||
         (intent != RequestIntent.continuation && !approval && !suppliedFact && !steering &&
-         ((session.taskStatus == "completed" && session.goalStatus != "active" && !amendment) || explicitlyNewTask(text) ||
-          (intent == RequestIntent.implementation && session.goalStatus != "active" && !amendment)));
+         !continuesWork &&
+         ((session.taskStatus == "completed" && session.goalStatus != "active") || explicitlyNewTask(text) ||
+          (intent == RequestIntent.implementation && session.goalStatus != "active")));
     if (fresh)
     {
         if (session.objective.length)
         {
+            // Keep the replaced plan in the conversation's plan history: the
+            // card's history strip reads that list, and a task that merely
+            // moved on should not erase the plan the user was watching.
+            if (session.taskSteps.length || session.nestedPlans.length)
+                recordPlanHistory(session, "task_replaced",
+                    "A new request replaced the task; the previous plan remains in history.");
             session.taskArchive ~= activeTaskStateJson(session);
         }
         if (explicitlyNewTask(text) && session.goalStatus == "active")
@@ -1474,6 +1496,20 @@ string planUpdateError(const ref ChatSession session, string arguments, const(Ta
     if (root.type != JSONType.object) return "Error: update_plan requires an object.";
     const shapeError = planShapeError(root);
     if (shapeError.length) return shapeError;
+    // A full snapshot or explicit replacement is the model's whole plan. An
+    // empty one would erase the checklist the user is watching with no outcome
+    // to show; refuse it while a plan exists. Clearing a plan is a user-facing
+    // task/goal change, not a plan update.
+    const snapshotRequest = ("replace_entire_plan" in root.object &&
+        root["replace_entire_plan"].type == JSONType.true_) ||
+        ("plan_mode" in root.object && root["plan_mode"].type == JSONType.string &&
+         root["plan_mode"].str == "full");
+    if (snapshotRequest && previous.length)
+        if (auto rows = "plan" in root.object)
+            if (rows.type == JSONType.array && rows.array.length == 0)
+                return "Error: an empty snapshot cannot clear the existing " ~
+                    to!string(previous.length) ~ "-outcome plan. Update the outcomes " ~
+                    "in place, or submit the replacement outcomes explicitly.";
     // A row that only names an id and status updates that recorded outcome, so
     // the id must exist. Rows that carry their own text may still add work.
     if (auto rows = "plan" in root.object)

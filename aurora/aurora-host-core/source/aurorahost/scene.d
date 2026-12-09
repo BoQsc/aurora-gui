@@ -16,6 +16,7 @@ import aurorahost.host_ui : ChromeButton, ChromeStyle, ContextTextArea,
     iconForName, parseChromeStyle;
 import aurorahost.image_widget : ImageWidget;
 import aurorahost.surface : SurfaceInfo, SurfaceSpec, SurfaceWidget;
+import aurorahost.ui_module : ModuleWidget;
 import aurorahost.protocol : MaxSceneDepth, MaxSceneNodes, NodeTypes,
     MaxCanvasCommands, MaxInputEvents, MaxSurfacePixels, SchemaVersion;
 import aurorahost.scene_icon : decodeSceneIcon, sceneIconPath;
@@ -270,6 +271,40 @@ class NodeRegistry
     {
         auto found = id in _widgets;
         return found is null ? null : *found;
+    }
+
+    ModuleWidget moduleWidget(string id)
+    {
+        return cast(ModuleWidget) widget(id);
+    }
+
+    bool isModule(string id)
+    {
+        return moduleWidget(id) !is null;
+    }
+
+    string moduleState(string id)
+    {
+        auto uiModule = moduleWidget(id);
+        return uiModule is null ? "" : uiModule.state();
+    }
+
+    long moduleGeneration(string id)
+    {
+        auto uiModule = moduleWidget(id);
+        return uiModule is null ? 0 : uiModule.generation();
+    }
+
+    bool reloadModule(string id)
+    {
+        auto uiModule = moduleWidget(id);
+        return uiModule is null ? false : uiModule.reload();
+    }
+
+    string moduleError(string id)
+    {
+        auto uiModule = moduleWidget(id);
+        return uiModule is null ? "" : uiModule.lastError();
     }
 
     string[] order()

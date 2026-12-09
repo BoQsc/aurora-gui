@@ -303,6 +303,7 @@ public OpenCodeToolDef[] screenCaptureTools()
         "Capture the relevant window/title or app without moving the pointer, typing, activating windows or changing focus. " ~
         "A named window that is minimized is restored without activation so it has pixels to show. " ~
         "Default: one current window. `full_screen:true` captures the whole desktop; `list_windows:true` lists the visible windows - filter list_windows by window/title or app to narrow them, or leave it unfiltered. " ~
+        "This is the sanctioned screenshot route: never create or run a PowerShell, Python or other screenshot script. " ~
         "A disabled setting is not a capture failure. Images are evidence of appearance, not proof that an edit or test passed.",
         `{"type":"object","additionalProperties":false,"properties":{"window":{"type":"string"},"title":{"type":"string"},"app":{"type":"string"},"full_screen":{"type":"boolean"},"list_windows":{"type":"boolean"},"region":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"w":{"type":"integer"},"h":{"type":"integer"}},"required":["x","y","w","h"]}}}`)];
 }
@@ -2701,7 +2702,8 @@ version (Windows)
     {
         if (!experimentalScreenCaptureEnabled() || computerUseAbortActive() || computerUseCancelled())
             return failedResult("Error: screen capture was disabled or stopped before capture.");
-        if ((fullScreen || view.window is null) && !_threadComputerContext.desktop.fullDesktop)
+        if ((fullScreen || view.window is null) && !_threadComputerContext.desktop.fullDesktop &&
+            !_threadComputerContext.desktop.capture)
             return failedResult(desktopPolicyRefusalPrefix ~ "No scoped window is available; do not fall back to the whole desktop.");
         auto capture = captureFrameView(view, fullScreen, rx, ry, rw, rh);
         if (!capture.ok) return failedResult(capture.error);
@@ -3760,7 +3762,8 @@ version (Windows)
                 // The default is a suggestion, not a constraint: show every
                 // candidate once here, where the model decides what to look at.
                 if (!fullScreen && !windowTitle.length && !appName.length &&
-                    rw == 0 && rh == 0 && _threadComputerContext.desktop.fullDesktop)
+                    rw == 0 && rh == 0 && (_threadComputerContext.desktop.fullDesktop ||
+                        _threadComputerContext.desktop.capture))
                     result.output ~= " " ~ windowListText(view.window);
                 return result;
             }

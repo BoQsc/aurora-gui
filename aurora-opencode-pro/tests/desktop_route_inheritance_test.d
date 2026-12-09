@@ -70,7 +70,10 @@ void main()
     const unrelatedRoute = desktopRoute(unrelated);
     assert(!unrelatedRoute.observe && !unrelatedRoute.input,
         "an unrelated task inherited a desktop grant");
-    assert(offered(unrelated).length == 0, "unrelated tools: " ~ offered(unrelated));
+    // The capture opt-in is explicit and read-only, so the screen tool stays
+    // available; input never inherits across an unrelated task.
+    assert(offered(unrelated).canFind("screen") && !offered(unrelated).canFind("computer"),
+        "unrelated tools: " ~ offered(unrelated));
 
     writeln("PASS: follow-up keeps the task route, a desktop diagnosis keeps observation only, an unrelated task inherits nothing");
 }
