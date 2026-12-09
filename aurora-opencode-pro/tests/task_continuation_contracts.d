@@ -99,10 +99,12 @@ int main()
     TurnPolicy doublePolicy;
     doublePolicy.toolsEnabled = true;
     const doubleDecision = decideTurn(doubleReply, doublePolicy);
-    // An open outcome no longer starts another round by itself: the reply is
-    // delivered, the task stays active, and completion remains refused.
-    assert(!doubleDecision.continues() && doubleDecision.taskStatus == "active",
-        "An open outcome restarted the turn instead of settling as active");
+    // An open outcome now gets the bounded plan continuation instead of
+    // settling on a stale checklist; completion remains refused.
+    assert(doubleDecision.action == TurnAction.request &&
+        doubleDecision.guidance.indexOf("Plan continuation: unfinished steps") == 0 &&
+        doubleDecision.taskStatus == "active",
+        "An open outcome settled instead of continuing its recorded plan");
     assert(doubleDecision.supersedeReply == false,
         "A settling turn reported a reply to supersede");
     assert(dropSupersededReply(doubleReply) == 1 && doubleReply.messages.length == 1,

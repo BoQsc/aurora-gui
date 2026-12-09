@@ -159,19 +159,45 @@ string planReplacementError(const ref ChatSession session,
     catch(Exception){}
     const error = planUpdateError(session, arguments, session.taskSteps);
     if (error.length) return error;
-    return "";
-    const root = parseJSON(arguments);
-    const replacement = "replace_entire_plan" in root.object && root["replace_entire_plan"].type == JSONType.true_;
-    const(TaskStep)[] steps = "plan" in root.object ? normalizedPlan(session, root["plan"], session.taskSteps, !replacement, incrementalPlan(root)) : session.taskSteps;
-    foreach (nested; session.nestedPlans)
+    // A bare merge that submits only rows the parent plan does not contain is
+    // a replacement attempt wearing merge clothes. A short phase plan must not
+    // silently add/replace a long checklist; the model has to use patch mode
+    // with existing outcome IDs, or ask for an explicit replacement.
+    JSONValue root;
+    try root = parseJSON(arguments);
+    catch(Exception) return "";
+    if (root.type == JSONType.object &&
+        !("parent_id" in root.object) && !incrementalPlan(root))
     {
-        const parent = nestedPlanParentIndex(nested,session.taskSteps);
-        if (parent != size_t.max)
-            foreach (step; steps)
-                if ((step.id == session.taskSteps[parent].id ||
-                    step.text == session.taskSteps[parent].text) && step.status == "completed")
-                    foreach (child; nested.steps)
-                        if (child.status != "completed") return "Error: finish the outstanding substeps before completing their parent.";
+        const replacement = "replace_entire_plan" in root.object &&
+            root["replace_entire_plan"].type == JSONType.true_;
+        auto plan = "plan" in root.object;
+        if (!replacement && plan !is null && plan.type == JSONType.array &&
+            plan.array.length && session.taskSteps.length > plan.array.length)
+        {
+            size_t represented;
+            foreach (row; plan.array)
+            {
+                if (row.type != JSONType.object) continue;
+                const id = "id" in row.object ? row["id"].str : "";
+                const text = "step" in row.object ? row["step"].str.strip : "";
+                foreach (old; session.taskSteps)
+                    if ((id.length && old.id == id) ||
+                        (!id.length && text.length && old.text == text))
+                    {
+                        ++represented;
+                        break;
+                    }
+            }
+            if (represented == 0)
+                return "Error: this " ~ to!string(plan.array.length) ~
+                    "-step plan would replace the existing " ~
+                    to!string(session.taskSteps.length) ~
+                    "-step plan without preserving its outcomes. Use " ~
+                    "plan_mode=patch with existing outcome IDs, or " ~
+                    "replace_entire_plan=true after the user explicitly asks " ~
+                    "to replace the plan.";
+        }
     }
     return "";
 }

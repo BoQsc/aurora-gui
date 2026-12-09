@@ -9,20 +9,24 @@ import aurora.widgets.button : Button;
 import aurora.widgets.label : Label;
 import aurora.widgets.popup : PopupOverlay, PopupPlacement, showPopup;
 import aurorahost.component : ComponentContext, ComponentFactory;
+import opencodelite.design : LitePalette;
 import std.json : JSONValue;
 
 final class PlanPanel : VBox
 {
-    this()
+    private LitePalette _palette;
+
+    this(LitePalette palette)
     {
         super(6, Insets(10));
+        _palette = palette;
     }
 
     protected override void onPaint(ref Canvas canvas)
     {
         canvas.fillRoundedRect(
             Rect(0, 0, bounds().width, bounds().height), 9,
-            Color.rgba(20, 25, 34, 255));
+            _palette.planBg);
         super.onPaint(canvas);
     }
 }
@@ -45,7 +49,8 @@ final class PlanCardHost : Widget
         if (_shown || bounds().width <= 0 || bounds().height <= 0)
             return;
         _shown = true;
-        auto panel = new PlanPanel();
+        auto palette = LitePalette.fromContext(_context);
+        auto panel = new PlanPanel(palette);
         panel.layoutHints().preferredWidth = 320;
         panel.layoutHints().preferredHeight = 258;
         auto title = panel.add(new Label("PLAN · Review workspace"));
@@ -57,13 +62,13 @@ final class PlanCardHost : Widget
         line2.setScale(1);
         auto step1 = panel.add(new Label("[x] Capture workspace state"));
         step1.setScale(1);
-        step1.setColor(Color.rgba(146, 168, 196, 255));
+        step1.setColor(palette.planText);
         auto step2 = panel.add(new Label("[x] Apply planned changes"));
         step2.setScale(1);
-        step2.setColor(Color.rgba(146, 168, 196, 255));
+        step2.setColor(palette.planText);
         auto step3 = panel.add(new Label("[ ] Verify visible result"));
         step3.setScale(1);
-        step3.setColor(Color.rgba(186, 156, 232, 255));
+        step3.setColor(palette.planAccent);
         PopupOverlay popup;
         auto open = panel.add(new Button("Open details"));
         open.onClick = delegate()

@@ -16,6 +16,17 @@ may depend on `aurora-host-core` for the standard GUI, but must not depend on
 the `aurora-host` CLI package. Application domain policy stays in the app and
 updates scenes through the host APIs; it does not get copied into core.
 
+## Design system
+
+Scenes can use semantic `$tokens` for theme colors, a named metric scale, style
+presets (`"preset": "card"`), and the portable `host.card`, `host.badge`,
+`host.stat`, and `host.divider` components. Custom components receive the
+effective theme and token/metric lookups through `ComponentContext`.
+
+See [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md) for the contract, presets, precedence,
+component props, and the custom-component API. The showcase scene is
+`aurora-host/samples/design.scene.json`.
+
 Build:
 
 ```bat

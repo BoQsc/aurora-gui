@@ -2186,6 +2186,61 @@ int main(string[] args)
             "Composer did not shrink back after clearing attachments");
         writeln("Large paste becomes a text attachment; chips remove cleanly");
 
+        // Queued attachments belong to the conversation they were added to.
+        // Switching away must not drop them or leak them into another chat.
+        const secondPath = buildPath(stateDir, "second-note.txt");
+        write(secondPath, "second chat attachment body\n");
+        assert(root.addFileAttachmentForTesting(droppedPath),
+            "Could not queue an attachment for the switch check");
+        const firstChat = root.currentSessionForTesting();
+        root.newChatForTesting();
+        assert(root.pendingAttachmentCountForTesting() == 0,
+            "A new chat inherited the previous chat's attachments");
+        const secondChat = root.currentSessionForTesting();
+        assert(root.addFileAttachmentForTesting(secondPath),
+            "Could not queue the second chat's attachment");
+
+        root.selectSessionForTesting(firstChat);
+        assert(root.pendingAttachmentCountForTesting() == 1,
+            "Switching back dropped the conversation's queued attachment");
+        assert(root.pendingAttachmentNamesForTesting() == "dropped-note.txt",
+            "Switching back restored another chat's attachment: " ~
+            root.pendingAttachmentNamesForTesting());
+
+        root.selectSessionForTesting(secondChat);
+        assert(root.pendingAttachmentCountForTesting() == 1,
+            "The second conversation lost its own queued attachment");
+        assert(root.pendingAttachmentNamesForTesting() == "second-note.txt",
+            "The second conversation showed another chat's attachment: " ~
+            root.pendingAttachmentNamesForTesting());
+
+        // Leave the smoke flow on the conversation it started this block with,
+        // and with an empty composer, exactly as the attachment checks above
+        // did. Later steps depend on that transcript still being current.
+        while (root.pendingAttachmentCountForTesting() > 0)
+        {
+            assert(paintProjection(root, driver), "Attachment layout did not refresh");
+            driver.click(globalCenter(requireWidget!Button(root,
+                "oc-attachment")));
+            root.tickTree(0.02);
+        }
+        root.selectSessionForTesting(firstChat);
+        while (root.pendingAttachmentCountForTesting() > 0)
+        {
+            assert(paintProjection(root, driver), "Attachment layout did not refresh");
+            driver.click(globalCenter(requireWidget!Button(root,
+                "oc-attachment")));
+            root.tickTree(0.02);
+        }
+        assert(root.currentSessionForTesting() == firstChat,
+            "Attachment switch check did not restore the original conversation");
+        // Drop the throwaway conversation so later steps see the original
+        // session set (the ordering check below depends on its indices).
+        root.deleteSessionForTesting(secondChat);
+        assert(root.sessionCountForTesting() > 0,
+            "Deleting the attachment switch chat removed every conversation");
+        writeln("Queued attachments stay with their conversation across switches");
+
     }
 
     // Regenerate still works after an edit.

@@ -38,6 +38,16 @@ The standard GUI belongs to `aurora-host-core`, not this app:
 - the app controller owns only chat/session/settings/network policy and updates
   host scene nodes by id.
 
+### Design tokens
+
+Lite styling is token-driven. `assets/lite.scene.json` declares the palette in
+`design.colors` and reuses it through `design.styles` (`page`, `panel`, `rail`,
+`title`, `muted`, `faint`, and the other presets). Custom components resolve the
+same palette through `LitePalette.fromContext` in
+`source/opencodelite/design.d`; message, Markdown, plan, settings, and universal
+widgets no longer hard-code palette colors. `verify.py` rejects raw `#` scene
+colors and missing tokens, so new UI should add a token and use it.
+
 The final product is one zero-CRT EXE with an embedded default scene. On first
 launch it materializes that scene at
 `%LOCALAPPDATA%\AuroraOpenCodeLiteV2\lite.scene.json` and watches it, so the

@@ -1139,6 +1139,17 @@ TaskStep[] normalizedPlan(const ref ChatSession session, JSONValue value, const(
                     old.done, old.evidence.dup, old.blocker);
         }
         steps = updated;
+        // Completed rows are history, not current work: lift them above the
+        // open rows even when the submission only updated known outcomes. A
+        // reopened plan kept its finished final row below four reopened rows,
+        // so the card read active -> pending -> done instead of done -> active.
+        TaskStep[] doneRows, openRows;
+        foreach (step; steps)
+        {
+            if (step.status == "completed") doneRows ~= step;
+            else openRows ~= step;
+        }
+        if (doneRows.length && openRows.length) steps = doneRows ~ openRows;
     }
     if (retainCompleted && previous.length)
     {

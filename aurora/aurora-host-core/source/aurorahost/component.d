@@ -1,6 +1,6 @@
 module aurorahost.component;
 
-import aurora : GuiWindow, RgbaImage, Widget;
+import aurora : Color, GuiWindow, RgbaImage, Theme, Widget;
 import std.json : JSONValue;
 
 /**
@@ -9,6 +9,10 @@ import std.json : JSONValue;
  * Components receive only the window, asset root, and action channel. They do
  * not reach into the scene parser or registry, so an application-specific
  * control can be added without teaching the scene engine a new node type.
+ *
+ * The active theme and design token/metric lookups are provided so a custom
+ * component can follow the same semantic palette as the rest of the scene
+ * instead of hard-coding colors and spacing.
  */
 struct ComponentContext
 {
@@ -16,6 +20,11 @@ struct ComponentContext
     string assetBase;
     void delegate(string action) dispatchAction;
     RgbaImage icon;
+    Theme theme;
+    /** Resolve a `$token` or theme role to a color; throws when unknown. */
+    Color delegate(string value) color;
+    /** Resolve a named design metric; -1 when the metric is absent. */
+    int delegate(string value) metric;
 }
 
 alias ComponentFactory = Widget delegate(ComponentContext context,

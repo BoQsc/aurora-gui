@@ -6,6 +6,7 @@ import ctypes
 from ctypes import wintypes
 import json
 import os
+import re
 import statistics
 import struct
 import subprocess
@@ -202,6 +203,20 @@ def main() -> int:
                      "approve-write", "deny-write"):
         if required not in scene_text:
             raise RuntimeError(f"host scene is missing {required}")
+
+    design_colors = scene.get("design", {}).get("colors", {})
+    required_tokens = {
+        "canvas", "panel", "panelRaised", "rail", "text", "muted", "faint",
+        "accent", "danger", "success", "userBubble", "codePanel", "planBg",
+        "widgetBg",
+    }
+    missing_tokens = sorted(required_tokens - set(design_colors))
+    if missing_tokens:
+        raise RuntimeError(
+            "Lite design tokens are missing: " + ", ".join(missing_tokens))
+    if re.search(r'"(?:background|border|textColor)"\s*:\s*"#', scene_text):
+        raise RuntimeError(
+            "Lite scene still contains raw #colors; use design tokens")
 
     live = "--live" in sys.argv
     dev = "--dev" in sys.argv

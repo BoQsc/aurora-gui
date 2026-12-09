@@ -7,6 +7,8 @@ import aurorahost.app_icon : applicationIconPath;
 import aurorahost.caption : StandardCaptionBar;
 import aurorahost.component : ComponentContext, ComponentRegistry;
 import aurorahost.components : registerBuiltinComponents;
+import aurorahost.design : DesignStyle, SceneDesign, baseSceneDesign,
+    copySceneDesign, designToken, metricValue, parseSceneDesign;
 import aurorahost.events : HostEvent;
 import aurorahost.host_editor : HostTextArea, HostTextEditor;
 import aurorahost.host_ui : ChromeButton, ChromeStyle, ContextTextArea,
@@ -69,6 +71,18 @@ struct SceneNode
     Color border;
     int radius;
     string style;
+    string preset;
+    string backgroundToken;
+    string borderToken;
+    string textColorToken;
+    bool hasSpacing;
+    bool hasScale;
+    bool hasRadius;
+    bool hasFontSize;
+    bool hasWidth;
+    bool hasHeight;
+    bool hasFlex;
+    bool hasAlign;
     string icon;
     string orientation = "horizontal";
     bool active;
@@ -138,6 +152,8 @@ class NodeRegistry
 
     string assetBase;
     GuiWindow window;
+    Theme palette;
+    SceneDesign design;
     bool decorated = true;
     string iconPath;
     RgbaImage iconImage;
@@ -147,6 +163,16 @@ class NodeRegistry
     {
         components = new ComponentRegistry();
         registerBuiltinComponents(components);
+    }
+
+    Color designColor(string value)
+    {
+        return designToken(design, value, "component");
+    }
+
+    int designMetric(string value, int fallback = -1)
+    {
+        return metricValue(design, value, fallback);
     }
 
     void delegate(string) onActivate;
@@ -516,7 +542,9 @@ class NodeRegistry
         }
         if (textColor.length > 0)
         {
-            const color = parseCanvasColor(textColor, "textColor");
+            const color = textColor[0] == '$'
+                ? designToken(design, textColor, "textColor")
+                : parseCanvasColor(textColor, "textColor");
             if (auto label = cast(Label) *widget)
             {
                 label.setColor(color);
@@ -673,6 +701,7 @@ struct Scene
     string assetBase;
     SceneWindow window;
     SceneThemeOverrides themeOverrides;
+    SceneDesign design;
     SceneNode root;
 }
 
@@ -696,6 +725,7 @@ private bool isCommonNodeField(string name)
         case "border":
         case "radius":
         case "style":
+        case "preset":
         case "icon":
         case "active":
         case "fontSize":
@@ -759,6 +789,7 @@ private bool isSceneField(string name)
         case "schemaVersion":
         case "window":
         case "themeOverrides":
+        case "design":
         case "root":
             return true;
         default:
@@ -1250,6 +1281,7 @@ private SceneNode parseNode(JSONValue value, ref int count, int depth,
         case "column":
         case "row":
             node.spacing = readInt(value, "spacing", 8, label);
+            node.hasSpacing = hasField(value, "spacing");
             enforce(node.spacing >= 0 && node.spacing <= 64,
                 format("%s.spacing must be between 0 and 64", label));
             node.children = parseChildren(value, count, depth, label, node.id,
@@ -1259,6 +1291,7 @@ private SceneNode parseNode(JSONValue value, ref int count, int depth,
             requireNoChildren(value, label);
             node.text = readString(value, "text", "", label);
             node.scale = readInt(value, "scale", 2, label);
+            node.hasScale = hasField(value, "scale");
             enforce(node.scale >= 1 && node.scale <= 8,
                 format("%s.scale must be between 1 and 8", label));
             break;
@@ -1348,30 +1381,56 @@ private SceneNode parseNode(JSONValue value, ref int count, int depth,
     }
 
     if (auto width = "width" in value.object)
+    {
         node.width = readRange(value, "width", 0, 0, 10000, label);
+        node.hasWidth = true;
+    }
     if (auto height = "height" in value.object)
+    {
         node.height = readRange(value, "height", 0, 0, 10000, label);
+        node.hasHeight = true;
+    }
     if (auto flex = "flex" in value.object)
+    {
         node.flex = readRange(value, "flex", 0, 0, 1000, label);
+        node.hasFlex = true;
+    }
     if (auto padding = "padding" in value.object)
     {
         node.padding = readRange(value, "padding", 0, 0, 64, label);
         node.hasPadding = true;
     }
     if (auto background = "background" in value.object)
+    {
+        enforce((*background).type == JSONType.string,
+            label ~ ".background must be a color string or $token");
         node.hasBackground = true;
-    parseBackground(value, label, node.hasBackground, node.background);
+        const text = (*background).str;
+        if (text.length > 0 && text[0] == '$')
+            node.backgroundToken = text;
+        else
+            node.background = parseCanvasColor(text, label ~ ".background");
+    }
     if (auto border = "border" in value.object)
     {
         enforce((*border).type == JSONType.string,
-            label ~ ".border must be a color string");
-        node.border = parseCanvasColor((*border).str, label ~ ".border");
+            label ~ ".border must be a color string or $token");
         node.hasBorder = true;
+        const text = (*border).str;
+        if (text.length > 0 && text[0] == '$')
+            node.borderToken = text;
+        else
+            node.border = parseCanvasColor(text, label ~ ".border");
     }
     if (auto radius = "radius" in value.object)
+    {
         node.radius = readRange(value, "radius", 0, 0, 64, label);
+        node.hasRadius = true;
+    }
     if (auto style = "style" in value.object)
         node.style = readString(value, "style", "", label);
+    if (auto preset = "preset" in value.object)
+        node.preset = readString(value, "preset", "", label);
     if (auto icon = "icon" in value.object)
         node.icon = readString(value, "icon", "", label);
     if (auto active = "active" in value.object)
@@ -1379,17 +1438,24 @@ private SceneNode parseNode(JSONValue value, ref int count, int depth,
     if (auto allowClip = "allowTextClip" in value.object)
         node.allowTextClip = readBool(value, "allowTextClip", false, label);
     if (auto fontSize = "fontSize" in value.object)
+    {
         node.fontSize = readRange(value, "fontSize", 0, 8, 96, label);
+        node.hasFontSize = true;
+    }
     if (auto textColor = "textColor" in value.object)
     {
         enforce((*textColor).type == JSONType.string,
-            label ~ ".textColor must be a color string");
-        node.textColor = parseCanvasColor((*textColor).str,
-            label ~ ".textColor");
+            label ~ ".textColor must be a color string or $token");
         node.hasTextColor = true;
+        const text = (*textColor).str;
+        if (text.length > 0 && text[0] == '$')
+            node.textColorToken = text;
+        else
+            node.textColor = parseCanvasColor(text, label ~ ".textColor");
     }
     if (auto alignValue = "align" in value.object)
     {
+        node.hasAlign = true;
         node.textAlign = readString(value, "align", "left", label);
         enforce(node.textAlign == "left" || node.textAlign == "center" ||
             node.textAlign == "right",
@@ -1458,11 +1524,17 @@ Scene loadScene(string path)
         parseThemeOverrides(*themeOverrides, "scene.themeOverrides",
             scene.themeOverrides);
 
+    auto palette = themeWithOverrides(scene);
+    scene.design = baseSceneDesign(palette);
+    if (auto design = "design" in document.object)
+        scene.design = parseSceneDesign(*design, "scene.design", palette);
+
     auto rootValue = "root" in document.object;
     enforce(rootValue !is null, "scene is missing field 'root'");
     int count;
     scene.root = parseNode(*rootValue, count, 0, "scene.root", "root",
         scene.assetBase);
+    applySceneDesign(scene);
     bool[string] ids;
     validateUniqueIds(scene.root, ids);
     return scene;
@@ -1598,6 +1670,107 @@ private void applyPanelChrome(Widget widget, const SceneNode node)
         panel.setBackground(node.background);
     if (node.hasBorder)
         panel.setBorder(node.border, node.radius);
+}
+
+private void applyDesignStyle(ref SceneNode node, const DesignStyle style)
+{
+    if (!node.hasBackground && style.hasBackground)
+    {
+        node.background = style.background;
+        node.hasBackground = true;
+    }
+    if (!node.hasBorder && style.hasBorder)
+    {
+        node.border = style.border;
+        node.hasBorder = true;
+    }
+    if (!node.hasTextColor && style.hasTextColor)
+    {
+        node.textColor = style.textColor;
+        node.hasTextColor = true;
+    }
+    if (!node.hasRadius && style.hasRadius)
+    {
+        node.radius = style.radius;
+        node.hasRadius = true;
+    }
+    if (!node.hasPadding && style.hasPadding)
+    {
+        node.padding = style.padding;
+        node.hasPadding = true;
+    }
+    if (!node.hasSpacing && style.hasSpacing)
+    {
+        node.spacing = style.spacing;
+        node.hasSpacing = true;
+    }
+    if (!node.hasFontSize && style.hasFontSize)
+    {
+        node.fontSize = style.fontSize;
+        node.hasFontSize = true;
+    }
+    if (!node.hasScale && style.hasScale)
+    {
+        node.scale = style.scale;
+        node.hasScale = true;
+    }
+    if (!node.hasWidth && style.hasWidth)
+    {
+        node.width = style.width;
+        node.hasWidth = true;
+    }
+    if (!node.hasHeight && style.hasHeight)
+    {
+        node.height = style.height;
+        node.hasHeight = true;
+    }
+    if (!node.hasFlex && style.hasFlex)
+    {
+        node.flex = style.flex;
+        node.hasFlex = true;
+    }
+    if (!node.hasAlign && style.hasAlign)
+    {
+        node.textAlign = style.alignment;
+        node.hasAlign = true;
+    }
+}
+
+private void applyDesignToNode(ref SceneNode node, const SceneDesign design)
+{
+    if (node.preset.length > 0)
+    {
+        auto style = node.preset in design.styles;
+        enforce(style !is null,
+            format("node '%s' references unknown style preset '%s'",
+                node.id, node.preset));
+        applyDesignStyle(node, *style);
+    }
+    if (node.backgroundToken.length > 0)
+    {
+        node.background = designToken(design, node.backgroundToken,
+            format("node '%s' background", node.id));
+        node.backgroundToken = null;
+    }
+    if (node.borderToken.length > 0)
+    {
+        node.border = designToken(design, node.borderToken,
+            format("node '%s' border", node.id));
+        node.borderToken = null;
+    }
+    if (node.textColorToken.length > 0)
+    {
+        node.textColor = designToken(design, node.textColorToken,
+            format("node '%s' textColor", node.id));
+        node.textColorToken = null;
+    }
+    foreach (ref child; node.children)
+        applyDesignToNode(child, design);
+}
+
+private void applySceneDesign(ref Scene scene)
+{
+    applyDesignToNode(scene.root, scene.design);
 }
 
 private void delegate() menuAction(NodeRegistry registry, string nodeId,
@@ -1881,7 +2054,15 @@ Widget buildWidget(const SceneNode node, NodeRegistry registry)
                     delegate(string action)
                     {
                         registry.dispatchAction(node.id, action);
-                    }, registry.iconImage), node.props);
+                    }, registry.iconImage, registry.palette,
+                    delegate Color(string value)
+                    {
+                        return registry.designColor(value);
+                    },
+                    delegate int(string value)
+                    {
+                        return registry.designMetric(value);
+                    }), node.props);
             applyHints(widget, node);
             registry.registerNode(node.id, node.type, widget, node.text);
             return widget;
@@ -1984,6 +2165,8 @@ void applyScene(GuiWindow window, const Scene scene, NodeRegistry registry)
     registry.window = window;
     registry.reset();
     registry.assetBase = scene.assetBase;
+    registry.palette = themeWithOverrides(scene);
+    registry.design = copySceneDesign(scene.design);
     registry.decorated = scene.window.decorated;
     registry.iconImage = cast(RgbaImage) scene.window.iconImage;
     auto iconPath = sceneIconPath(scene.window.iconData);

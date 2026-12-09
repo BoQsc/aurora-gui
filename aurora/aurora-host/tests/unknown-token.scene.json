@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 2,
+  "window": {
+    "title": "Unknown token fixture",
+    "width": 320,
+    "height": 200,
+    "theme": "dark"
+  },
+  "root": {
+    "id": "root",
+    "type": "column",
+    "background": "$missing",
+    "children": [
+      {
+        "id": "label",
+        "type": "label",
+        "text": "This scene must be rejected."
+      }
+    ]
+  }
+}

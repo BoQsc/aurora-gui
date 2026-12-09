@@ -11,6 +11,7 @@ import aurora.widgets.popup : PopupOverlay, PopupPlacement, showPopup;
 import aurora.widgets.scrollview : ScrollView;
 import aurora.widgets.texteditor : TextField;
 import aurorahost.component : ComponentContext, ComponentFactory;
+import opencodelite.design : LitePalette;
 import opencodelite.settings : LiteSettings, loadSettings, openAiBaseUrl,
     openAiModel, openCodeBaseUrl, openCodeModel, isOpenAiBaseUrl,
     isOpenCodeBaseUrl, saveSettings;
@@ -55,6 +56,7 @@ ComponentFactory settingsButtonFactory()
 {
     return delegate(ComponentContext context, JSONValue props)
     {
+        auto palette = LitePalette.fromContext(context);
         auto button = new Button("Settings");
         button.setIcon(IconKind.settings);
         button.onClick = delegate()
@@ -67,7 +69,7 @@ ComponentFactory settingsButtonFactory()
             {
                 auto heading = panel.add(new Label(text));
                 heading.setScale(1);
-                heading.setColor(Color.fromHex(0x8b94a7));
+                heading.setColor(palette.muted);
             }
             Label dirtyLabel;
             Button save;
@@ -201,7 +203,7 @@ ComponentFactory settingsButtonFactory()
             {
                 auto recentLabel = panel.add(new Label("Recent workspaces"));
                 recentLabel.setScale(1);
-                recentLabel.setColor(Color.fromHex(0x8b94a7));
+                recentLabel.setColor(palette.muted);
                 auto recentRow = panel.add(new HBox(6));
                 recentRow.layoutHints().preferredHeight = 30;
                 foreach (path; settings.recentWorkspaces.splitLines)

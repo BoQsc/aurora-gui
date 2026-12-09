@@ -14982,6 +14982,10 @@ public final class OpenCodeRoot : VBox
     // experimental: attachments - pending dropped files / large pastes and the
     // chip row that shows them. See source/auroraopencode/attachments.d.
     private Attachment[] _pendingAttachments;
+    // Queued attachments belong to the conversation they were added to, exactly
+    // like its text draft. Keyed by the stable session id so reordering or
+    // deleting another chat cannot move a chip into the wrong composer.
+    private Attachment[][string] _draftAttachments;
     private AttachmentStrip _attachmentStrip;
     private CenteredColumn _composerCenter;
     // Optional floating mini chat overlay (see source/auroraopencode/minichat.d).
@@ -20553,6 +20557,9 @@ private string _suggestExcludeId;
         _sessions ~= session;
         _current = cast(int) _sessions.length - 1;
         loadRuntime(_current);
+        // A new conversation starts with an empty chip row; the outgoing
+        // conversation keeps its own attachments.
+        showComposerAttachments(null);
         // Tool-loop repetition state belongs to the conversation that produced
         // it. A new chat starts with a fresh repeat budget so an earlier loop
         // cannot stop its first legitimate repeated call.
@@ -20603,6 +20610,8 @@ private string _suggestExcludeId;
         // conversation it belongs to.
         syncComposerDraft();
         _current = index;
+        auto queuedAttachments = _sessions[index].id in _draftAttachments;
+        showComposerAttachments(queuedAttachments is null ? null : *queuedAttachments);
         // Opening a conversation is NOT activity: merely looking at a chat must
         // not move it in a recency-ordered list. Only real turn activity does.
         loadRuntime(index);
@@ -25000,6 +25009,19 @@ private void pollButtonSuggestionRequest()
             return;
         }
 
+        // The tool-free final-answer handoff is advisory. If the model instead
+        // asks to act, restore tools and continue the turn instead of stopping
+        // it or asking the user to press Continue.
+        if (_finalAnswerRequested)
+        {
+            _finalAnswerRequested = false;
+            session.taskStatus = "active";
+            session.turnStatus = "running";
+            publishThreadUpdated(*session);
+            markDirty();
+            updateStatus("Tools restored for the requested action.");
+        }
+
         message.toolCalls = calls.dup;
         // The tool request ends this assistant reply (reasoning phase included)
         // but the user turn continues, so `finishAssistantMessage` never runs
@@ -25035,6 +25057,29 @@ private void pollButtonSuggestionRequest()
             _streamBubble = null;
         }
         markDirty();
+
+        // Identical batches are guidance first, then a hard stop. The request
+        // that repeated the batch is already recorded above, so a stop can leave
+        // a valid tool transcript and settle without paying for another round.
+        const batchSignature = toolCallSignature(calls);
+        if (batchSignature.length)
+        {
+            _lastToolRepeatCount = batchSignature == _lastToolSignature
+                ? _lastToolRepeatCount + 1 : 1;
+            _lastToolSignature = batchSignature;
+            const repeat = toolProgressPolicy.toolRepeatDecision(_lastToolRepeatCount);
+            if (repeat.action == toolProgressPolicy.ToolRepeatAction.stop)
+            {
+                stopRepeatedToolBatch(*session, calls, repeat.consecutive);
+                return;
+            }
+            if (repeat.action == toolProgressPolicy.ToolRepeatAction.guide)
+                _pendingProgressGuidance = "Progress guidance: this identical tool batch has run " ~
+                    to!string(_lastToolRepeatCount) ~ " consecutive times. The newest result is " ~
+                    "already recorded above. Inspect it and change the approach instead of " ~
+                    "repeating the same request; another identical batch would spend a provider " ~
+                    "round without establishing a new fact.";
+        }
 
         ++_toolRounds;
 
@@ -25153,6 +25198,13 @@ private void pollButtonSuggestionRequest()
         appendMessage(session, note);
         session.turnStatus = "completed";
         if (session.taskStatus == "running") session.taskStatus = "active";
+        // The batch never entered the live state, so release any stale slot a
+        // previous round left behind. Otherwise the stopped turn stays "busy".
+        _pendingToolCalls.length = 0;
+        _liveToolCalls.length = 0;
+        _preparingToolCalls.length = 0;
+        _pendingToolResults = 0;
+        _liveToolOutputs = null;
         _pendingProgressGuidance = "";
         _execution.toolContinuationPending = false;
         publishThreadUpdated(session);
@@ -25334,6 +25386,31 @@ private void pollButtonSuggestionRequest()
         auto toolMessage = settlement.message;
         const toolFailed = toolMessage.failed;
         const toolText = toolMessage.content;
+        // A model can also get stuck retrying the same failing command with
+        // slightly different arguments, so identical-call detection never sees
+        // it. Track the failure signature and guide after the third repeat.
+        // Every result stays real; guidance is appended at the batch boundary.
+        if (toolFailed)
+        {
+            import std.string : strip;
+            const signature = event.toolName ~ "|" ~ strip(firstLineOf(toolText));
+            _lastFailureRepeatCount = signature == _lastFailureSignature
+                ? _lastFailureRepeatCount + 1 : 1;
+            _lastFailureSignature = signature;
+            if (_lastFailureRepeatCount == toolProgressPolicy.toolRepeatGuideAt)
+                _pendingProgressGuidance = "Progress guidance: " ~
+                    (event.toolName.length ? event.toolName : "The tool") ~
+                    " failed with the same result " ~
+                    to!string(_lastFailureRepeatCount) ~ " times in a row. The " ~
+                    "repeated results are real, not skipped. Change the approach " ~
+                    "(different arguments or tool) or report the blocker instead " ~
+                    "of repeating this failure.";
+        }
+        else
+        {
+            _lastFailureSignature = "";
+            _lastFailureRepeatCount = 0;
+        }
         const acceptedVerification = settlement.acceptedVerification;
         _execution.pendingRouting.accept(settlement.routing);
         appendMessage(*session, toolMessage);
@@ -25469,6 +25546,21 @@ private void pollButtonSuggestionRequest()
                     appendMessage(*session, reminder);
                 }
                 _execution.toolContinuationPending = true;
+            }
+            // Guidance belongs to the completed batch, not to the next request:
+            // append it even when continuation is paused for inspection, so the
+            // model sees the note on whichever round resumes the turn.
+            if (_pendingProgressGuidance.length)
+            {
+                ChatMessage guidance;
+                guidance.role = "user";
+                guidance.internal = true;
+                guidance.time = currentTimestamp();
+                guidance.content = _pendingProgressGuidance;
+                appendMessage(*session, guidance);
+                _pendingProgressGuidance = "";
+                _toolTranscriptDirty = true;
+                if (!_batchingToolResults) flushToolTranscriptChanges();
             }
         }
         noteActivity("applyToolResult done tool=" ~ event.toolName);
@@ -26770,12 +26862,37 @@ private void pollButtonSuggestionRequest()
 
     private void syncAttachments()
     {
+        rememberComposerAttachments();
         if (_attachmentStrip !is null)
             _attachmentStrip.setAttachments(_pendingAttachments);
         syncComposerHeight();
         if (_composer !is null) _composer.invalidate();
         updateSendButton();
         markDirty();
+    }
+
+    /// Mirror the live chip set into the active conversation's saved draft.
+    /// Called on every composer mutation so switching away and back restores
+    /// exactly the attachments that belonged to that chat.
+    private void rememberComposerAttachments()
+    {
+        if (_current < 0 || _current >= cast(int) _sessions.length) return;
+        const id = _sessions[_current].id;
+        if (id.length == 0) return;
+        if (_pendingAttachments.length == 0) _draftAttachments.remove(id);
+        else _draftAttachments[id] = _pendingAttachments.dup;
+    }
+
+    /// Show a conversation's queued attachments without recording a new draft.
+    /// Used by the switch itself, which already persists the outgoing composer.
+    private void showComposerAttachments(const(Attachment)[] attachments)
+    {
+        _pendingAttachments = attachments.dup;
+        if (_attachmentStrip !is null)
+            _attachmentStrip.setAttachments(_pendingAttachments);
+        syncComposerHeight();
+        if (_composer !is null) _composer.invalidate();
+        updateSendButton();
     }
 
     private void clearAttachments()
@@ -33370,6 +33487,7 @@ private void pollButtonSuggestionRequest()
         publishRuntimeEvent(AgentEventKind.threadDeleted, removed);
         _sessions = _sessions[0 .. sessionIndex] ~
             _sessions[sessionIndex + 1 .. $];
+        _draftAttachments.remove(removedId);
         if (removedRuntime !is null)
         {
             (*removedRuntime).close();
@@ -33381,6 +33499,12 @@ private void pollButtonSuggestionRequest()
                 : -1;
         else if (_current > sessionIndex)
             --_current;
+        if (removedCurrent)
+        {
+            auto queuedAttachments = _current >= 0
+                ? _sessions[_current].id in _draftAttachments : null;
+            showComposerAttachments(queuedAttachments is null ? null : *queuedAttachments);
+        }
         foreach (rt; _conversationRuntimes)
             rt.remapSessionRemoval(sessionIndex);
         foreach (slot; [&_interruptSendSession, &_resumeTarget])

@@ -11,8 +11,9 @@ import aurora.widgets.label : Label;
 import aurora.widgets.scrollview : ScrollView;
 import aurora.widgets.texteditor : TextArea;
 import aurorahost.component : ComponentContext, ComponentFactory;
+import opencodelite.design : LitePalette;
 import opencodelite.markdown : MdComposition, composeMarkdownInto, parseMarkdown,
-    paintMarkdown;
+    paintMarkdown, setMarkdownPalette;
 import opencodelite.settings : defaultSettingsPath, loadSettings;
 import opencodelite.store : LiteMessage, activeSessionId, loadStore,
     sessionsPath;
@@ -21,12 +22,6 @@ import std.file : exists, timeLastModified;
 import std.json : JSONValue;
 import std.string : indexOf, lastIndexOf, splitLines, startsWith, strip;
 import std.utf : toUTF32;
-
-private enum Color userBg = Color.fromHex(0x171d27);
-private enum Color userAccent = Color.fromHex(0x4f8cff);
-private enum Color muted = Color.fromHex(0x8b94a7);
-private enum Color errorRed = Color.fromHex(0xe87e7e);
-private enum Color streamingGreen = Color.fromHex(0x69d2a8);
 
 private string shortStamp(string value)
 {
@@ -53,6 +48,7 @@ private final class MessageBubble : Widget
     private int _height;
     private Button _thinkingButton;
     private bool _showThinking;
+    private LitePalette _palette;
 
     private void copyValue(string value)
     {
@@ -81,9 +77,10 @@ private final class MessageBubble : Widget
         return result;
     }
 
-    this(LiteMessage message)
+    this(LiteMessage message, LitePalette palette)
     {
         _message = message;
+        _palette = palette;
         _version = 1;
         _thinkingButton = add(new Button("Thinking"));
         _thinkingButton.onClick = delegate()
@@ -209,11 +206,12 @@ private final class MessageBubble : Widget
 
         if (_message.role == "user")
         {
-            canvas.fillRoundedRect(Rect(0, 0, width, height), 10, userBg);
-            canvas.fillRect(Rect(0, 0, 3, height), userAccent);
+            canvas.fillRoundedRect(Rect(0, 0, width, height), 10,
+                _palette.userBubble);
+            canvas.fillRect(Rect(0, 0, 3, height), _palette.accent);
         }
         else if (_message.status == "failed")
-            canvas.fillRect(Rect(0, 0, 3, height), errorRed);
+            canvas.fillRect(Rect(0, 0, 3, height), _palette.danger);
 
         string role = _message.role == "user" ? "You" :
             _message.role == "system" ? "System" : "Aurora";
@@ -222,8 +220,8 @@ private final class MessageBubble : Widget
             role ~= "  ·  " ~ stamp;
         if (_message.status == "streaming")
             role ~= "  ·  streaming";
-        Color roleColor = _message.status == "streaming" ? streamingGreen :
-            muted;
+        Color roleColor = _message.status == "streaming" ? _palette.success :
+            _palette.muted;
         int reserved = _message.reasoning.length > 0 ? 100 : 0;
         canvas.drawTextInRect(Rect(pad, pad - 4,
             maxInt(1, width - pad * 2 - reserved),
@@ -235,10 +233,10 @@ private final class MessageBubble : Widget
         {
             canvas.fillRoundedRect(Rect(pad - 2, y, width - pad * 2 + 4,
                 cast(int) _thinking.height + 24), 6,
-                Color.fromHex(0x141b22));
+                _palette.codePanel);
             canvas.drawTextInRect(Rect(pad + 4, y + 2,
                 maxInt(1, width - pad * 2 - 8), 18), toUTF32("Thinking"),
-                streamingGreen, 1, HorizontalAlign.left, VerticalAlign.top,
+                _palette.success, 1, HorizontalAlign.left, VerticalAlign.top,
                 true);
             paintMarkdown(canvas, _thinking, pad + 8, y + 22);
             y += cast(int) _thinking.height + 26;
@@ -251,7 +249,7 @@ private final class MessageBubble : Widget
         else if (_message.status == "streaming")
         {
             canvas.drawTextInRect(Rect(pad, y, maxInt(1, width - pad * 2), 22),
-                "Thinking…", streamingGreen, 1, HorizontalAlign.left,
+                "Thinking…", _palette.success, 1, HorizontalAlign.left,
                 VerticalAlign.middle, true);
             y += 22;
         }
@@ -259,7 +257,8 @@ private final class MessageBubble : Widget
         {
             canvas.drawTextInRect(Rect(pad, y + 2,
                 maxInt(1, width - pad * 2), 18),
-                toUTF32(_message.error), errorRed, 1, HorizontalAlign.left,
+                toUTF32(_message.error), _palette.danger, 1,
+                HorizontalAlign.left,
                 VerticalAlign.top, true);
         }
     }
@@ -271,23 +270,25 @@ private final class ConversationColumn : VBox
     private LiteMessage[] _shown;
     private VBox _empty;
     private Label _planNote;
+    private LitePalette _palette;
 
-    this()
+    this(LitePalette palette)
     {
         super(14, Insets(22, 24));
+        _palette = palette;
         _empty = new VBox(4, Insets(0, 0));
         auto heading = new Label("Start a conversation");
         heading.setScale(2);
-        heading.setColor(muted);
+        heading.setColor(_palette.muted);
         auto hint = new Label(
             "Ask a question, or choose a starter above.");
-        hint.setColor(muted);
+        hint.setColor(_palette.muted);
         auto examples = new Label(
             "Starters draft a prompt in the composer for you to edit.");
-        examples.setColor(muted);
+        examples.setColor(_palette.muted);
         _planNote = new Label(
             "Plan mode outlines the steps before acting.");
-        _planNote.setColor(muted);
+        _planNote.setColor(_palette.muted);
         _planNote.setVisible(false);
         _empty.add(heading);
         _empty.add(hint);
@@ -343,7 +344,7 @@ private final class ConversationColumn : VBox
         }
         foreach (message; messages)
         {
-            auto bubble = new MessageBubble(message);
+            auto bubble = new MessageBubble(message, _palette);
             _bubbles ~= bubble;
             add(bubble);
         }
@@ -360,10 +361,13 @@ final class MessageListView : ScrollView
     private bool _follow = true;
     private Button _latestButton;
     private SysTime _settingsStamp;
+    private LitePalette _palette;
 
-    this()
+    this(LitePalette palette)
     {
-        _conversation = new ConversationColumn();
+        _palette = palette;
+        setMarkdownPalette(palette.markdown());
+        _conversation = new ConversationColumn(palette);
         _conversation.setPlanMode(loadSettings().planOn);
         _conversation.layoutHints().preferredWidth = 720;
         setContent(_conversation);
@@ -482,6 +486,6 @@ ComponentFactory messageListFactory()
 {
     return delegate(ComponentContext context, JSONValue props)
     {
-        return new MessageListView();
+        return new MessageListView(LitePalette.fromContext(context));
     };
 }

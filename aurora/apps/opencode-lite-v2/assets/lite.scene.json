@@ -9,9 +9,69 @@
     "theme": "dark",
     "decorated": false
   },
+  "design": {
+    "colors": {
+      "canvas": "#0f1117",
+      "menubar": "#0b0d12",
+      "panel": "#12151d",
+      "panelRaised": "#151b25",
+      "rail": "#10141c",
+      "text": "#e8ecf4",
+      "muted": "#8b94a7",
+      "faint": "#5f6878",
+      "accent": "#4f8cff",
+      "danger": "#e87e7e",
+      "success": "#69d2a8",
+      "userBubble": "#171d27",
+      "codeText": "#9fe8c8",
+      "codeBg": "#1e2a24",
+      "codePanel": "#1a1a20",
+      "link": "#8b7cf6",
+      "quote": "#9a9aa5",
+      "rule": "#33333d",
+      "tableBorder": "#3a3a45",
+      "tableHeaderBg": "#23232b",
+      "white": "#ffffff",
+      "softText": "#b8b8c4",
+      "boldText": "#f4f4f8",
+      "planBg": "#141922",
+      "planText": "#92a8c4",
+      "planAccent": "#ba9ce8",
+      "widgetAccent": "#69d2a8",
+      "widgetBg": "#151f29",
+      "widgetBorder": "#2b3a48",
+      "widgetText": "#e6edf5",
+      "widgetMuted": "#7d8ea3"
+    },
+    "styles": {
+      "page": {
+        "background": "$canvas"
+      },
+      "menubar": {
+        "background": "$menubar"
+      },
+      "panel": {
+        "background": "$panel"
+      },
+      "rail": {
+        "background": "$rail"
+      },
+      "raised": {
+        "background": "$panelRaised"
+      },
+      "title": {
+        "textColor": "$text"
+      },
+      "muted": {
+        "textColor": "$muted"
+      },
+      "faint": {
+        "textColor": "$faint"
+      }
+    }
+  },
   "root": {
     "type": "column",
-    "background": "#0f1117",
     "padding": 0,
     "spacing": 0,
     "children": [
@@ -27,7 +87,6 @@
         "height": 30,
         "padding": 2,
         "spacing": 0,
-        "background": "#0b0d12",
         "children": [
           {
             "id": "file-menu",
@@ -35,9 +94,18 @@
             "text": "File",
             "height": 26,
             "items": [
-              {"label": "New conversation", "action": "session-new"},
-              {"label": "Import conversation...", "action": "import"},
-              {"label": "Export transcript", "action": "export"}
+              {
+                "label": "New conversation",
+                "action": "session-new"
+              },
+              {
+                "label": "Import conversation...",
+                "action": "import"
+              },
+              {
+                "label": "Export transcript",
+                "action": "export"
+              }
             ]
           },
           {
@@ -46,9 +114,17 @@
             "text": "Edit",
             "height": 26,
             "items": [
-              {"label": "Copy transcript", "action": "copy-transcript"},
-              {"separator": true},
-              {"label": "Retry last prompt", "action": "retry"}
+              {
+                "label": "Copy transcript",
+                "action": "copy-transcript"
+              },
+              {
+                "separator": true
+              },
+              {
+                "label": "Retry last prompt",
+                "action": "retry"
+              }
             ]
           },
           {
@@ -57,9 +133,18 @@
             "text": "View",
             "height": 26,
             "items": [
-              {"label": "Connection settings", "action": "settings-open"},
-              {"label": "Test connection", "action": "test-connection"},
-              {"label": "Refresh model list", "action": "refresh-models"}
+              {
+                "label": "Connection settings",
+                "action": "settings-open"
+              },
+              {
+                "label": "Test connection",
+                "action": "test-connection"
+              },
+              {
+                "label": "Refresh model list",
+                "action": "refresh-models"
+              }
             ]
           },
           {
@@ -68,18 +153,24 @@
             "text": "Help",
             "height": 26,
             "items": [
-              {"label": "Keyboard hints", "action": "help"},
-              {"label": "About Aurora OpenCode Lite", "action": "about"}
+              {
+                "label": "Keyboard hints",
+                "action": "help"
+              },
+              {
+                "label": "About Aurora OpenCode Lite",
+                "action": "about"
+              }
             ]
           }
-        ]
+        ],
+        "preset": "menubar"
       },
       {
         "type": "row",
         "height": 54,
         "padding": 10,
         "spacing": 8,
-        "background": "#12151d",
         "children": [
           {
             "id": "app-status",
@@ -88,8 +179,8 @@
             "flex": 1,
             "height": 24,
             "scale": 1,
-            "textColor": "#8b94a7",
-            "allowTextClip": true
+            "allowTextClip": true,
+            "preset": "muted"
           },
           {
             "id": "status-kind",
@@ -98,7 +189,7 @@
             "width": 0,
             "height": 0,
             "scale": 1,
-            "textColor": "#5f6878"
+            "preset": "faint"
           },
           {
             "id": "footer-model",
@@ -107,8 +198,8 @@
             "width": 0,
             "height": 0,
             "scale": 1,
-            "textColor": "#5f6878",
-            "allowTextClip": true
+            "allowTextClip": true,
+            "preset": "faint"
           },
           {
             "id": "model-menu",
@@ -119,7 +210,10 @@
             "height": 32,
             "fontSize": 12,
             "items": [
-              {"label": "Refresh model list", "action": "refresh-models"}
+              {
+                "label": "Refresh model list",
+                "action": "refresh-models"
+              }
             ]
           },
           {
@@ -151,7 +245,8 @@
             "height": 34,
             "props": {}
           }
-        ]
+        ],
+        "preset": "panel"
       },
       {
         "id": "session-bar",
@@ -159,7 +254,6 @@
         "height": 38,
         "padding": 8,
         "spacing": 8,
-        "background": "#10141c",
         "children": [
           {
             "id": "session-controls-label",
@@ -168,7 +262,7 @@
             "width": 116,
             "height": 24,
             "scale": 1,
-            "textColor": "#8b94a7"
+            "preset": "muted"
           },
           {
             "id": "thinking-toggle",
@@ -214,28 +308,27 @@
             "type": "spacer",
             "flex": 1
           }
-        ]
+        ],
+        "preset": "rail"
       },
       {
         "type": "row",
         "flex": 1,
         "padding": 0,
         "spacing": 0,
-        "background": "#0f1117",
         "children": [
           {
             "type": "column",
             "width": 300,
             "padding": 12,
             "spacing": 8,
-            "background": "#12151d",
             "children": [
               {
                 "type": "label",
                 "text": "Conversations",
                 "scale": 2,
                 "height": 26,
-                "textColor": "#e8ecf4"
+                "preset": "title"
               },
               {
                 "id": "session-count",
@@ -243,14 +336,14 @@
                 "text": "1 conversation",
                 "height": 18,
                 "scale": 1,
-                "textColor": "#8b94a7"
+                "preset": "muted"
               },
               {
                 "type": "label",
                 "text": "Search",
                 "height": 16,
                 "scale": 1,
-                "textColor": "#5f6878"
+                "preset": "faint"
               },
               {
                 "type": "row",
@@ -286,8 +379,8 @@
                 "text": "",
                 "height": 14,
                 "scale": 1,
-                "textColor": "#8b94a7",
-                "allowTextClip": true
+                "allowTextClip": true,
+                "preset": "muted"
               },
               {
                 "id": "session-list",
@@ -304,7 +397,6 @@
                 "padding": 8,
                 "spacing": 4,
                 "radius": 6,
-                "background": "#151b25",
                 "children": [
                   {
                     "type": "row",
@@ -318,8 +410,8 @@
                         "flex": 1,
                         "height": 20,
                         "scale": 2,
-                        "textColor": "#e8ecf4",
-                        "allowTextClip": true
+                        "allowTextClip": true,
+                        "preset": "title"
                       },
                       {
                         "id": "connection-details",
@@ -339,8 +431,8 @@
                     "text": "Add an API key to start.",
                     "height": 18,
                     "scale": 1,
-                    "textColor": "#8b94a7",
-                    "allowTextClip": true
+                    "allowTextClip": true,
+                    "preset": "muted"
                   },
                   {
                     "id": "workspace-label",
@@ -348,8 +440,8 @@
                     "text": "No workspace",
                     "height": 16,
                     "scale": 1,
-                    "textColor": "#5f6878",
-                    "allowTextClip": true
+                    "allowTextClip": true,
+                    "preset": "faint"
                   },
                   {
                     "id": "tools-hint",
@@ -357,8 +449,8 @@
                     "text": "Tools off — enable for workspace files",
                     "height": 16,
                     "scale": 1,
-                    "textColor": "#5f6878",
-                    "allowTextClip": true
+                    "allowTextClip": true,
+                    "preset": "faint"
                   },
                   {
                     "id": "workspace-action",
@@ -398,14 +490,13 @@
                       }
                     ]
                   },
-
                   {
                     "id": "model-filter-label",
                     "type": "label",
                     "text": "Filter models",
                     "height": 14,
                     "scale": 1,
-                    "textColor": "#5f6878"
+                    "preset": "faint"
                   },
                   {
                     "id": "model-filter",
@@ -423,8 +514,8 @@
                     "text": "No model list yet",
                     "height": 14,
                     "scale": 1,
-                    "textColor": "#5f6878",
-                    "allowTextClip": true
+                    "allowTextClip": true,
+                    "preset": "faint"
                   },
                   {
                     "id": "connection-test",
@@ -442,30 +533,30 @@
                     "text": "—",
                     "height": 14,
                     "scale": 1,
-                    "textColor": "#5f6878",
-                    "allowTextClip": true
+                    "allowTextClip": true,
+                    "preset": "faint"
                   }
-                ]
+                ],
+                "preset": "raised"
               },
               {
                 "type": "separator",
                 "orientation": "horizontal"
               }
-            ]
+            ],
+            "preset": "panel"
           },
           {
             "type": "column",
             "flex": 1,
             "padding": 0,
             "spacing": 0,
-            "background": "#0f1117",
             "children": [
               {
                 "type": "column",
                 "height": 62,
                 "padding": 16,
                 "spacing": 2,
-                "background": "#0f1117",
                 "children": [
                   {
                     "id": "session-title",
@@ -473,8 +564,8 @@
                     "text": "New chat",
                     "scale": 2,
                     "height": 28,
-                    "textColor": "#e8ecf4",
-                    "allowTextClip": true
+                    "allowTextClip": true,
+                    "preset": "title"
                   },
                   {
                     "id": "session-meta",
@@ -482,8 +573,8 @@
                     "text": "No conversation yet",
                     "scale": 1,
                     "height": 22,
-                    "textColor": "#8b94a7",
-                    "allowTextClip": true
+                    "allowTextClip": true,
+                    "preset": "muted"
                   },
                   {
                     "id": "tool-activity",
@@ -491,10 +582,11 @@
                     "text": "",
                     "scale": 1,
                     "height": 18,
-                    "textColor": "#8b94a7",
-                    "allowTextClip": true
+                    "allowTextClip": true,
+                    "preset": "muted"
                   }
-                ]
+                ],
+                "preset": "page"
               },
               {
                 "id": "empty-starters",
@@ -502,7 +594,6 @@
                 "height": 80,
                 "padding": 6,
                 "spacing": 8,
-                "background": "#12151d",
                 "children": [
                   {
                     "type": "column",
@@ -525,8 +616,8 @@
                         "align": "center",
                         "height": 18,
                         "scale": 1,
-                        "textColor": "#8b94a7",
-                        "allowTextClip": true
+                        "allowTextClip": true,
+                        "preset": "muted"
                       }
                     ]
                   },
@@ -551,8 +642,8 @@
                         "align": "center",
                         "height": 18,
                         "scale": 1,
-                        "textColor": "#8b94a7",
-                        "allowTextClip": true
+                        "allowTextClip": true,
+                        "preset": "muted"
                       }
                     ]
                   },
@@ -578,12 +669,13 @@
                         "align": "center",
                         "height": 18,
                         "scale": 1,
-                        "textColor": "#8b94a7",
-                        "allowTextClip": true
+                        "allowTextClip": true,
+                        "preset": "muted"
                       }
                     ]
                   }
-                ]
+                ],
+                "preset": "panel"
               },
               {
                 "id": "conversation-widget",
@@ -598,7 +690,6 @@
                 "height": 184,
                 "padding": 10,
                 "spacing": 6,
-                "background": "#12151d",
                 "children": [
                   {
                     "id": "approval-row",
@@ -613,8 +704,8 @@
                         "flex": 1,
                         "height": 22,
                         "scale": 1,
-                        "textColor": "#8b94a7",
-                        "allowTextClip": true
+                        "allowTextClip": true,
+                        "preset": "muted"
                       },
                       {
                         "id": "approve-write",
@@ -647,7 +738,10 @@
                     "placeholder": "Message Aurora…",
                     "submitAction": "send",
                     "menu": [
-                      {"label": "Send", "action": "send"}
+                      {
+                        "label": "Send",
+                        "action": "send"
+                      }
                     ]
                   },
                   {
@@ -663,8 +757,8 @@
                         "flex": 1,
                         "height": 22,
                         "scale": 1,
-                        "textColor": "#8b94a7",
-                        "allowTextClip": true
+                        "allowTextClip": true,
+                        "preset": "muted"
                       },
                       {
                         "id": "composer-retry",
@@ -685,7 +779,10 @@
                         "height": 30,
                         "fontSize": 12,
                         "items": [
-                          {"label": "Export transcript", "action": "export"}
+                          {
+                            "label": "Export transcript",
+                            "action": "export"
+                          }
                         ]
                       },
                       {
@@ -719,12 +816,16 @@
                       }
                     ]
                   }
-                ]
+                ],
+                "preset": "panel"
               }
-            ]
+            ],
+            "preset": "page"
           }
-        ]
+        ],
+        "preset": "page"
       }
-    ]
+    ],
+    "preset": "page"
   }
 }

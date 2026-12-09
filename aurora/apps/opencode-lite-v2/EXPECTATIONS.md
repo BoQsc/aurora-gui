@@ -98,6 +98,7 @@ full Pro orchestration stack remain Pro features.
 | P67 | Session deletion offers an Undo that restores the prior store. | sessionlist Undo popup | live delete/Undo; 5 sessions restored |
 | P68 | Search reports match count/no-match state in the rail. | search-results label | live search “Main” shows Match 1/3 |
 | P69 | Session rename/delete/Undo dialogs use centered placement. | sessionlist popup placement | focused suite; live rail flow |
+| P70 | Styling is token-driven: scene colors and presets come from `design.colors`; components resolve the same palette. | lite.scene.json, design.d, messageview, markdown, plan_card, settings_modal, widgets | `verify.py` token checks; `run_v2_features_test.py` paint |
 
 ## Development-workflow expectations
 
@@ -121,7 +122,7 @@ Lite is itself a live host application.
 
 ## Acceptance status
 
-- P1–P69 are implemented in the current source. The behavioral checks cover the
+- P1–P70 are implemented in the current source. The behavioral checks cover the
   session lifecycle, Markdown, streaming/stop/retry, fresh-key state, search,
   copy, model discovery, import, delete, controller isolation, and packaging.
   The settings modal’s Save/Clear/preset interactions and the Help/About status

@@ -114,18 +114,42 @@ struct MdComposition
     double trailingGap = 0;
 }
 
-private immutable Color mdText = Color.fromHex(0xe8e8ec);
-private immutable Color mdHeading = Color.fromHex(0xffffff);
-private immutable Color mdBold = Color.fromHex(0xf4f4f8);
-private immutable Color mdItalic = Color.fromHex(0xb8b8c4);
-private immutable Color mdCodeText = Color.fromHex(0x9fe8c8);
-private immutable Color mdCodeBg = Color.fromHex(0x1e2a24);
-private immutable Color mdPanelBg = Color.fromHex(0x1a1a20);
-private immutable Color mdLink = Color.fromHex(0x8b7cf6);
-private immutable Color mdQuote = Color.fromHex(0x9a9aa5);
-private immutable Color mdRule = Color.fromHex(0x33333d);
-private immutable Color mdTableBorder = Color.fromHex(0x3a3a45);
-private immutable Color mdTableHeaderBg = Color.fromHex(0x23232b);
+/** Semantic colors used by the Markdown composer and painter. */
+struct MdPalette
+{
+    Color text;
+    Color heading;
+    Color bold;
+    Color italic;
+    Color codeText;
+    Color codeBg;
+    Color panelBg;
+    Color link;
+    Color quote;
+    Color rule;
+    Color tableBorder;
+    Color tableHeaderBg;
+}
+
+private MdPalette _mdPalette = MdPalette(
+    text: Color.fromHex(0xe8e8ec),
+    heading: Color.fromHex(0xffffff),
+    bold: Color.fromHex(0xf4f4f8),
+    italic: Color.fromHex(0xb8b8c4),
+    codeText: Color.fromHex(0x9fe8c8),
+    codeBg: Color.fromHex(0x1e2a24),
+    panelBg: Color.fromHex(0x1a1a20),
+    link: Color.fromHex(0x8b7cf6),
+    quote: Color.fromHex(0x9a9aa5),
+    rule: Color.fromHex(0x33333d),
+    tableBorder: Color.fromHex(0x3a3a45),
+    tableHeaderBg: Color.fromHex(0x23232b));
+
+/** Retheme Markdown without touching parsing or composition code. */
+void setMarkdownPalette(const MdPalette palette)
+{
+    _mdPalette = palette;
+}
 
 private immutable double boldLetterSpacing = 1.0;
 
@@ -1226,13 +1250,13 @@ private Color styleColor(InlineStyle style, Color baseColor)
     {
         case InlineStyle.bold:
         case InlineStyle.boldItalic:
-            return mdBold;
+            return _mdPalette.bold;
         case InlineStyle.italic:
-            return mdItalic;
+            return _mdPalette.italic;
         case InlineStyle.code:
-            return mdCodeText;
+            return _mdPalette.codeText;
         case InlineStyle.link:
-            return mdLink;
+            return _mdPalette.link;
         case InlineStyle.text:
         default:
             return baseColor;
@@ -1270,7 +1294,7 @@ private void addTextItem(ref MdComposition c, PendingText p, double lineTop,
     item.x = p.x;
     item.w = p.w;
     item.y = lineTop + lineAscent - p.ascent;
-    item.color = styleColor(p.style, mdText);
+    item.color = styleColor(p.style, _mdPalette.text);
     item.underline = p.style == InlineStyle.link;
     item.strike = p.strike;
     item.codePill = p.style == InlineStyle.code;
@@ -1495,14 +1519,14 @@ void composeMarkdownInto(ref MdComposition c, MarkdownBlock[] blocks,
         {
             case BlockType.paragraph:
                 y += composeRuns(c, block.flowPieces, lineWidth, y,
-                    mdText, bodyPx, 0);
+                    _mdPalette.text, bodyPx, 0);
                 if (isLast) trailingGap = blockGap(bodyPx);
                 else y += blockGap(bodyPx);
                 break;
             case BlockType.heading:
                 const px = block.level <= 2 ? opencodeFontTitle : bodyPx;
                 y += composeRuns(c, block.flowPieces, lineWidth, y,
-                    mdHeading, px, 0);
+                    _mdPalette.heading, px, 0);
                 if (isLast) trailingGap = blockGap(bodyPx);
                 else y += blockGap(bodyPx);
                 break;
@@ -1540,7 +1564,7 @@ void composeMarkdownInto(ref MdComposition c, MarkdownBlock[] blocks,
                     text.y = y + pad + codeHeight;
                     text.w = visibleWidth;
                     text.h = layout.lines[0].height;
-                    text.color = mdCodeText;
+                    text.color = _mdPalette.codeText;
                     text.clipText = true;
                     text.clipX = pad;
                     text.clipW = inner;
@@ -1622,7 +1646,7 @@ void composeMarkdownInto(ref MdComposition c, MarkdownBlock[] blocks,
                 panel.y = y;
                 panel.w = lineWidth;
                 panel.h = panelH;
-                panel.color = mdPanelBg;
+                panel.color = _mdPalette.panelBg;
                 foreach (index, codeLine; block.codeLines)
                 {
                     if (index > 0) panel.codeText ~= '\n';
@@ -1665,7 +1689,7 @@ void composeMarkdownInto(ref MdComposition c, MarkdownBlock[] blocks,
                         markerText = "- "d;
                     auto marker = shapeOne(markerText, bodyPx, false, false);
                     const itemHeight = composeRuns(c, block.itemFlowPieces[index],
-                        lineWidth, itemTop, mdText, bodyPx, indent);
+                        lineWidth, itemTop, _mdPalette.text, bodyPx, indent);
                     if (marker !is null && marker.lines.length > 0)
                     {
                         MdItem markerItem;
@@ -1674,7 +1698,7 @@ void composeMarkdownInto(ref MdComposition c, MarkdownBlock[] blocks,
                         markerItem.x = markerX;
                         markerItem.y = itemTop;
                         markerItem.w = marker.lines[0].width;
-                        markerItem.color = mdText;
+                        markerItem.color = _mdPalette.text;
                         markerItem.h = marker.lines[0].height;
                         c.items.insertInPlace(startIndex, markerItem);
                     }
@@ -1710,7 +1734,7 @@ void composeMarkdownInto(ref MdComposition c, MarkdownBlock[] blocks,
                             {
                                 const height = composeRuns(c, label,
                                     maxInt(1, lineWidth - cast(int) cellPad),
-                                    y + cellPadV, mdHeading, bodyPx, cellPad);
+                                    y + cellPadV, _mdPalette.heading, bodyPx, cellPad);
                                 y += max(height, cast(double) bodyPx) + cellPadV;
                             }
                             if (row > 0)
@@ -1721,7 +1745,7 @@ void composeMarkdownInto(ref MdComposition c, MarkdownBlock[] blocks,
                                 {
                                     const height = composeRuns(c, value,
                                         maxInt(1, lineWidth - cast(int) cellPad),
-                                        y, mdText, bodyPx, cellPad);
+                                        y, _mdPalette.text, bodyPx, cellPad);
                                     y += max(height, cast(double) bodyPx) +
                                         cellPadV;
                                 }
@@ -1734,7 +1758,7 @@ void composeMarkdownInto(ref MdComposition c, MarkdownBlock[] blocks,
                         divider.y = y - 1;
                         divider.w = lineWidth;
                         divider.h = 1;
-                        divider.color = mdTableBorder;
+                        divider.color = _mdPalette.tableBorder;
                         c.items ~= divider;
                         if (y <= rowTop) y = rowTop + bodyPx;
                     }
@@ -1783,7 +1807,7 @@ void composeMarkdownInto(ref MdComposition c, MarkdownBlock[] blocks,
                 {
                     rowTops ~= y;
                     const header = row == 0;
-                    const textColor = header ? mdHeading : mdText;
+                    const textColor = header ? _mdPalette.heading : _mdPalette.text;
                     double rowHeight = 0;
                     foreach (column; 0 .. cols)
                     {
@@ -1820,7 +1844,7 @@ void composeMarkdownInto(ref MdComposition c, MarkdownBlock[] blocks,
                         background.y = y;
                         background.w = tableWidth;
                         background.h = recordHeight;
-                        background.color = mdTableHeaderBg;
+                        background.color = _mdPalette.tableHeaderBg;
                         c.items ~= background;
                     }
                     y += recordHeight;
@@ -1838,7 +1862,7 @@ void composeMarkdownInto(ref MdComposition c, MarkdownBlock[] blocks,
                     line.y = rowTops[row] - (row == 0 ? 0 : 1);
                     line.w = tableWidth;
                     line.h = 1;
-                    line.color = mdTableBorder;
+                    line.color = _mdPalette.tableBorder;
                     c.items ~= line;
                 }
                 double boundary = 0;
@@ -1850,7 +1874,7 @@ void composeMarkdownInto(ref MdComposition c, MarkdownBlock[] blocks,
                     line.y = tableTop;
                     line.w = 1;
                     line.h = tableHeight;
-                    line.color = mdTableBorder;
+                    line.color = _mdPalette.tableBorder;
                     c.items ~= line;
                     boundary += columnWidth[column];
                 }
@@ -1860,7 +1884,7 @@ void composeMarkdownInto(ref MdComposition c, MarkdownBlock[] blocks,
                 rightEdge.y = tableTop;
                 rightEdge.w = 1;
                 rightEdge.h = tableHeight;
-                rightEdge.color = mdTableBorder;
+                rightEdge.color = _mdPalette.tableBorder;
                 c.items ~= rightEdge;
 
                 if (isLast) trailingGap = blockGap(bodyPx);
@@ -1873,14 +1897,14 @@ void composeMarkdownInto(ref MdComposition c, MarkdownBlock[] blocks,
                 const startIndex = c.items.length;
                 const quoteTop = y;
                 const quoteHeight = composeRuns(c, block.flowPieces, lineWidth,
-                    quoteTop, mdQuote, bodyPx, indent);
+                    quoteTop, _mdPalette.quote, bodyPx, indent);
                 MdItem bar;
                 bar.kind = MdItemKind.quoteBar;
                 bar.x = 0;
                 bar.y = quoteTop;
                 bar.w = 3;
                 bar.h = quoteHeight;
-                bar.color = mdLink;
+                bar.color = _mdPalette.link;
                 c.items.insertInPlace(startIndex, bar);
                 y = quoteTop + quoteHeight;
                 if (isLast) trailingGap = blockGap(bodyPx);
@@ -1895,7 +1919,7 @@ void composeMarkdownInto(ref MdComposition c, MarkdownBlock[] blocks,
                 item.y = y + 4;
                 item.w = lineWidth;
                 item.h = 1;
-                item.color = mdRule;
+                item.color = _mdPalette.rule;
                 c.items ~= item;
                 if (isLast) trailingGap = bodyPx;
                 else y += bodyPx;
@@ -2129,7 +2153,7 @@ void paintMarkdownBackgrounds(ref Canvas canvas, ref MdComposition c, int dx,
                 {
                     canvas.fillRoundedRect(Rect(cast(int)(dx + item.x) - 3,
                         cast(int)(dy + item.y), cast(int)(item.w + 6),
-                        cast(int) item.h), 4, mdCodeBg);
+                        cast(int) item.h), 4, _mdPalette.codeBg);
                 }
                 break;
             case MdItemKind.panel:

@@ -104,7 +104,10 @@ int main()
     assert(satisfiesEvidence(verificationCoverage(s), requiredEvidence(s)));
     auto complete = parseJSON(`{"plan":[{"id":"tests","step":"Verify tests","status":"completed","evidence":["call-tests"]}]}`);
     auto completed = normalizedPlan(s, complete["plan"], s.taskSteps);
-    const checked = completed[$ - 1];
+    // Completed rows sit above the open rows, so the row is found by its stable
+    // id rather than by position.
+    TaskStep checked;
+    foreach (step; completed) if (step.id == "tests") checked = step;
     assert(checked.status == "completed" && supportedStep(s, checked));
     receipt(s, "failed-render", "", true);
     assert(!satisfiesEvidence(verificationCoverage(s), requiredEvidence(s)));

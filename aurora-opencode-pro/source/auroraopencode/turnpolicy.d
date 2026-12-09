@@ -2,6 +2,7 @@ module auroraopencode.turnpolicy;
 
 import auroraopencode.core : ChatSession, activeMessagePath;
 import auroraopencode.planmode : planModeProposalPending;
+import auroraopencode.planreminder : planContinuationDue, planContinuationText;
 
 import auroraopencode.executioncontrol : executionState, executionShouldContinue;
 import auroraopencode.taskcontinuation : taskAwaitingInput;
@@ -309,9 +310,8 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
         }
         // The same safe-boundary rule applies to a turn that has not produced
         // its answer yet: settling it would consume a queued follow-up before
-        // the model has replied. A delivered reply is the turn boundary even
-        // when advisory plan rows remain (the task stays active and offers
-        // Continue), and a paused or completed goal is never restarted here.
+        // the model has replied. A paused or completed goal is never restarted
+        // here.
         const goalSuspended = session.goal.length && !goalActive(session);
         if (!ownsGoal && !goalSuspended && policy.toolsEnabled && !sawReply)
         {
@@ -330,6 +330,22 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
                 result.status = "Unfinished work remains; send a message or press Continue.";
             }
         }
+    }
+
+    // A delivered reply must not walk away from the plan it recorded for this
+    // request. Spend the bounded continuation rounds finishing the open steps
+    // or reconciling the checklist; otherwise the turn ended with a stale plan
+    // and the next request inherited unfinished rows. planContinuationDue
+    // already exempts direct questions, explain-only restrictions and a
+    // completed plan, and its marker bounds the repeats.
+    if (usable && !ownsGoal && planContinuationDue(session))
+    {
+        result.action = TurnAction.request;
+        result.turnStatus = "running";
+        result.taskStatus = "active";
+        result.guidance = planContinuationText(session);
+        result.status = "Continuing the recorded plan…";
+        return result;
     }
 
     result.action = TurnAction.settle;

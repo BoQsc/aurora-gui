@@ -85,8 +85,8 @@ python tools/module_contract_test.py
 python tools/icon_test.py --host aurora-host.exe
 python tools/scene_icon_test.py --host aurora-host.exe
 python tools/reload_test.py --host aurora-host.exe --scene samples/workspace.scene.json
-python -B tools/package_host.py --out build/package/aurora-host-2.0.0-win64
-python -B tools/verify_package.py --package build/package/aurora-host-2.0.0-win64.zip
+python -B tools/package_host.py --out build/package/aurora-host-2.1.0-win64
+python -B tools/verify_package.py --package build/package/aurora-host-2.1.0-win64.zip
 
 dmd -I../aurora-d/source -Isource -i -mscrtlib=msvcrt -run tools/icon_author.d --kind host --out assets/aurora-host.ico
 dub run --config=host -- samples/hello.scene.json
@@ -146,6 +146,19 @@ and opens the host-owned scene source panel. No Python or external IDE is
 required. Live is on by default: edits apply after a short pause, and the Live
 button pauses or resumes automatic application. See
 [LIVE-BUILDING.md](LIVE-BUILDING.md).
+
+The panel has two modes. **Source** edits the scene JSON. **Styles** inspects
+the design system through three tabs:
+
+- **Presets** edits background, border, text color, radius, padding, spacing,
+  font size, scale, width, height, flex, and alignment fields.
+- **Colors** edits custom `design.colors` tokens.
+- **Metrics** edits named `design.metrics` integers.
+
+Type a name and **Load** it, or **Add** a new entry. **Apply** rewrites the
+scene source and reloads it live; a blank preset field removes that property,
+and colors accept `#hex` or `$tokens`. **Delete** asks for a second click before
+removing an entry. Reset restores fields from the current source.
 
 Double-clicking `aurora-host.exe` does the same thing: no arguments means
 `--dev` with the embedded starter in the current folder. The host has no

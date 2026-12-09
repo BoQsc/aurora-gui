@@ -2,8 +2,8 @@
 
 **Generated from `protocol/aurora-host.api.json`.** Do not edit manually.
 
-- Host version: `2.0.0`
-- Protocol version: `9`
+- Host version: `2.1.0`
+- Protocol version: `10`
 - Schema version: `2`
 - Max scene depth: `16`
 - Max scene nodes: `256`
@@ -51,6 +51,9 @@
 - `tooltips`
 - `scene-icon`
 - `live-icon-control`
+- `design-tokens`
+- `style-presets`
+- `host-components`
 
 ## Window
 
@@ -87,6 +90,7 @@
 
 - `id`: optional unique string; derived from the node path when omitted
 - `action`: optional button action name; emits an action event instead of the default activation event
+- `preset`: optional named style from scene.design.styles; fills only properties the node leaves unset
 - `events`: optional canvas/surface events (pointer, key, tick) or editor events (change, cursor)
 - `tickHz`: optional canvas tick rate from 1 to 240; defaults to 0 (disabled)
 - `tooltip`: optional plain-text hover hint; shown after a short dwell and hidden by popups or pointer exit

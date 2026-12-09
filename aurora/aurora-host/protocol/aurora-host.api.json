@@ -1,7 +1,7 @@
 {
   "name": "aurora-host",
-  "hostVersion": "2.0.0",
-  "protocolVersion": 9,
+  "hostVersion": "2.1.0",
+  "protocolVersion": 10,
   "schemaVersion": 2,
   "description": "A small retained-scene host for Aurora.",
   "capabilities": [
@@ -42,7 +42,10 @@
     "ui-test-driver",
     "tooltips",
     "scene-icon",
-    "live-icon-control"
+    "live-icon-control",
+    "design-tokens",
+    "style-presets",
+    "host-components"
   ],
   "limits": {
     "maxSceneDepth": 16,
@@ -54,6 +57,7 @@
   "common": {
     "id": "optional unique string; derived from the node path when omitted",
     "action": "optional button action name; emits an action event instead of the default activation event",
+    "preset": "optional named style from scene.design.styles; fills only properties the node leaves unset",
     "events": "optional canvas/surface events (pointer, key, tick) or editor events (change, cursor)",
     "tickHz": "optional canvas tick rate from 1 to 240; defaults to 0 (disabled)",
     "tooltip": "optional plain-text hover hint; shown after a short dwell and hidden by popups or pointer exit"
@@ -85,7 +89,7 @@
       "scale": true,
       "spacing": false,
       "fontSize": "optional pixel size override",
-      "textColor": "optional #RRGGBB color",
+      "textColor": "optional #RRGGBB color or $token",
       "align": "left|center|right"
     },
     "button": {
@@ -97,7 +101,7 @@
       "icon": "portable icon name",
       "active": "optional selected state",
       "fontSize": "optional pixel size override",
-      "textColor": "optional #RRGGBB color"
+      "textColor": "optional #RRGGBB color or $token"
     },
     "menu": {
       "children": false,
@@ -132,7 +136,7 @@
       "text": false,
       "scale": false,
       "spacing": false,
-      "component": "registered host component name",
+      "component": "registered host component name; host.card, host.badge, host.stat, and host.divider ship with every host",
       "props": "component-specific object"
     },
     "textArea": {
@@ -197,9 +201,11 @@
     }
   },
   "styling": {
-    "common": "id, width, height, flex, padding, background, border, radius, style, icon, active, fontSize, textColor, align, and tooltip apply to the node types that support them",
+    "common": "id, width, height, flex, padding, background, border, radius, style, preset, icon, active, fontSize, textColor, align, and tooltip apply to the node types that support them",
     "themeOverrides": "optional scene object overriding palette colors, cornerRadius, borderWidth, controlHeight, fontScale, and spacing",
     "themeColors": "windowBackground, panelBackground, panelElevated, text, textMuted, border, accent, accentHover, accentPressed, selection, selectionText, fieldBackground, buttonBackground, buttonHover, buttonPressed, disabled, danger, taskbar, taskbarHover, shadow",
+    "design": "optional scene.design object with colors, metrics, and styles; color values accept #RRGGBB, #RRGGBBAA, or $token; theme roles are always available as tokens",
+    "presets": "scene.design.styles names reusable background, border, textColor, radius, padding, spacing, fontSize, scale, width, height, flex, and align values; a node applies one with preset",
     "contextMenu": "textArea and textField accept a menu item array used as their right-click context menu"
   },
   "surface": {

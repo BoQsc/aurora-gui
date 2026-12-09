@@ -99,6 +99,28 @@ def verify_ppm(path: pathlib.Path) -> None:
         )
 
 
+def verify_ppm_colors(path: pathlib.Path, expected: list[bytes],
+                      minimum: int = 100) -> None:
+    data = path.read_bytes()
+    match = re.match(rb"P6\s+(\d+)\s+(\d+)\s+(\d+)\s", data)
+    if not match:
+        raise VerificationError("render output has no valid P6 header")
+    pixels = data[match.end():]
+    counts = {color: 0 for color in expected}
+    for index in range(0, len(pixels), 3):
+        color = pixels[index:index + 3]
+        if color in counts:
+            counts[color] += 1
+    missing = [
+        color.hex() for color, count in counts.items() if count < minimum
+    ]
+    if missing:
+        raise VerificationError(
+            "design colors are missing from the render: "
+            + ", ".join(missing)
+        )
+
+
 def verify_ui_reference() -> None:
     source = ROOT / "samples" / "ui-depth-reference.png"
     reference = ROOT / "samples" / "ui-depth-ref1x.png"
@@ -165,7 +187,10 @@ def main() -> int:
                     or "shared-surface" not in capabilities
                     or "tooltips" not in capabilities
                     or "scene-icon" not in capabilities
-                    or "live-icon-control" not in capabilities):
+                    or "live-icon-control" not in capabilities
+                    or "design-tokens" not in capabilities
+                    or "style-presets" not in capabilities
+                    or "host-components" not in capabilities):
                 raise VerificationError("capabilities output is incomplete\n" + capabilities)
 
             checked = run([str(headless), "--check", "samples/hello.scene.json"]).stdout
@@ -243,6 +268,14 @@ def main() -> int:
                     "animation scene was not accepted\n" + animation_checked
                 )
 
+            design_checked = run(
+                [str(headless), "--check", "samples/design.scene.json"]
+            ).stdout
+            if "scene OK" not in design_checked:
+                raise VerificationError(
+                    "design scene was not accepted\n" + design_checked
+                )
+
             invalid = run(
                 [str(headless), "--check", "tests/invalid.scene.json"],
                 expect=1,
@@ -255,6 +288,9 @@ def main() -> int:
                 ("tests/duplicate-id.scene.json", "duplicate node id: same"),
                 ("tests/unknown-field.scene.json", "unknown field 'actionn'"),
                 ("tests/tick-without-rate.scene.json", "tickHz"),
+                ("tests/unknown-token.scene.json", "unknown color token"),
+                ("tests/unknown-preset.scene.json", "unknown style preset"),
+                ("tests/token-cycle.scene.json", "color token cycle"),
             ):
                 rejected = run(
                     [str(headless), "--check", fixture],
@@ -282,6 +318,30 @@ def main() -> int:
                 raise VerificationError("render output is missing or too small")
             verify_ppm(image)
 
+            design_image = temp / "design.ppm"
+            design_rendered = run(
+                [
+                    str(headless),
+                    "--render",
+                    "samples/design.scene.json",
+                    "--out",
+                    str(design_image),
+                ]
+            ).stdout
+            if "rendered:" not in design_rendered:
+                raise VerificationError(
+                    "design render did not report success\n" + design_rendered
+                )
+            verify_ppm(design_image)
+            verify_ppm_colors(
+                design_image,
+                [
+                    bytes((0x4F, 0x8C, 0xFF)),  # $accent badge/value
+                    bytes((0x2A, 0x32, 0x3D)),  # $panelElevated card
+                    bytes((0x17, 0x1B, 0x21)),  # $windowBackground page
+                ],
+            )
+
             control_image = temp / "control.ppm"
             control_png = temp / "control.png"
             control_env = os.environ.copy()
@@ -302,6 +362,22 @@ def main() -> int:
                     "control demo did not report success\n" + control.stdout
                 )
             verify_ppm(control_image)
+
+            inspector = run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(ROOT / "tools" / "dev_inspector_test.py"),
+                    "--exe",
+                    str(gui),
+                ],
+                env=control_env,
+            )
+            if "dev inspector test passed" not in inspector.stdout:
+                raise VerificationError(
+                    "dev style inspector test did not report success\n"
+                    + inspector.stdout
+                )
 
             layout = run(
                 [
@@ -468,7 +544,9 @@ def main() -> int:
     print("version/capabilities: verified")
     print("scene check: valid accepted, invalid rejected")
     print("headless render: binary PPM produced")
+    print("design system: tokens, presets, and portable components verified")
     print("control demo: click, tree update, and live screenshot verified")
+    print("dev design inspector: presets, colors, and metrics edit live")
     print("editor control: text, state, selection, events, wrap, action, and screenshot verified")
     print("UI depth: menus, cascade submenu, tabs, toolbar, context menu, and pixels verified")
     print("text weight: approved natural hinting C; minimum ink 0.039")

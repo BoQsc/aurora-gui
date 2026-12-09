@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "window": {
+    "title": "Token cycle fixture",
+    "width": 320,
+    "height": 200,
+    "theme": "dark"
+  },
+  "design": {
+    "colors": {
+      "first": "$second",
+      "second": "$first"
+    }
+  },
+  "root": {
+    "id": "root",
+    "type": "column",
+    "background": "$first",
+    "children": [
+      {
+        "id": "label",
+        "type": "label",
+        "text": "This scene must be rejected."
+      }
+    ]
+  }
+}

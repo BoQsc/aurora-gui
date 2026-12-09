@@ -5,8 +5,8 @@ module aurorahost.protocol;
  * Do not edit manually; run tools/generate_reference.py.
  */
 
-enum HostVersion = "2.0.0";
-enum ProtocolVersion = 9;
+enum HostVersion = "2.1.0";
+enum ProtocolVersion = 10;
 enum SchemaVersion = 2;
 
 immutable string[] Capabilities = [
@@ -48,6 +48,9 @@ immutable string[] Capabilities = [
     "tooltips",
     "scene-icon",
     "live-icon-control",
+    "design-tokens",
+    "style-presets",
+    "host-components",
 ];
 
 immutable string[] NodeTypes = [

@@ -88,8 +88,13 @@ void dispute(ref ChatSession s, string text)
     TurnPolicy tp; tp.toolsEnabled = true;
     const disputed = decideTurn(s, tp);
     assert(s.verificationStatus == "required" && !taskHasActionEvidence(s) &&
-        !disputed.continues() && disputed.taskStatus != "completed",
+        disputed.taskStatus != "completed",
         "A revised checklist or repeated final answer completed disputed work");
+    // The checklist is still open, so the disputed turn must continue it
+    // instead of settling and leaving the stale plan behind.
+    assert(disputed.action == TurnAction.request &&
+        disputed.guidance.canFind("Plan continuation: unfinished steps"),
+        "A disputed final answer did not continue its open plan");
 }
 
 int main(string[] args)

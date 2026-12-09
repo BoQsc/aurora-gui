@@ -2,6 +2,7 @@ module opencodelite.widgets;
 
 import aurora;
 import aurorahost.component : ComponentContext, ComponentFactory;
+import opencodelite.design : LitePalette;
 import std.conv : to;
 import std.json : JSONType, JSONValue;
 import std.utf : toUTF32;
@@ -31,17 +32,17 @@ final class UniversalWidget : Widget
     private bool _accentBar;
     private string _mode;
 
-    this(JSONValue props)
+    this(JSONValue props, LitePalette palette)
     {
         validateProps(props);
         _kicker = toUTF32(readString(props, "kicker", ""));
         _title = toUTF32(readString(props, "title", ""));
         _subtitle = toUTF32(readString(props, "subtitle", ""));
-        _accent = readColor(props, "accent", Color.rgb(0x69, 0xd2, 0xa8));
-        _background = readColor(props, "background", Color.rgb(0x15, 0x1f, 0x29));
-        _border = readColor(props, "border", Color.rgb(0x2b, 0x3a, 0x48));
-        _textColor = readColor(props, "textColor", Color.rgb(0xe6, 0xed, 0xf5));
-        _mutedColor = readColor(props, "mutedColor", Color.rgb(0x7d, 0x8e, 0xa3));
+        _accent = readColor(props, "accent", palette.widgetAccent);
+        _background = readColor(props, "background", palette.widgetBg);
+        _border = readColor(props, "border", palette.widgetBorder);
+        _textColor = readColor(props, "textColor", palette.widgetText);
+        _mutedColor = readColor(props, "mutedColor", palette.widgetMuted);
         _radius = readInt(props, "radius", 8, 0, 32);
         _padding = readInt(props, "padding", 12, 2, 40);
         _shadow = readBool(props, "shadow", true);
@@ -184,7 +185,7 @@ ComponentFactory universalWidgetFactory()
 {
     return delegate(ComponentContext context, JSONValue props)
     {
-        return new UniversalWidget(props);
+        return new UniversalWidget(props, LitePalette.fromContext(context));
     };
 }
 

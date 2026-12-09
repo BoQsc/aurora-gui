@@ -3,7 +3,8 @@ module auroraopencode.planreminder;
 import auroraopencode.core : ChatSession, ChatMessage, activeMessagePath;
 import auroraopencode.requestintent : answerOnlyRequest, workRestrictionRequest;
 import auroraopencode.toolprogresspolicy : isMutatingTool;
-import std.string : startsWith;
+import std.algorithm : canFind;
+import std.string : startsWith, toLower;
 
 enum planReminderMarker = "Planning reminder: ";
 // A recorded plan is the model's own commitment for this request. Ending the
@@ -73,7 +74,8 @@ PlanTurnState planTurnState(const ref ChatSession session)
         }
         if (message.role != "tool") continue;
         ++result.toolResults;
-        if (!message.failed && message.toolName == "update_plan")
+        if (!message.failed &&
+            (message.toolName == "update_plan" || message.toolName == "update_subplan"))
         {
             result.planRecorded = true;
             result.toolResultsSincePlan = 0;
@@ -133,8 +135,11 @@ int planContinuationsThisTurn(const ref ChatSession session)
     return count;
 }
 
-/// True while the reply must not settle on a plan it recorded in this turn.
-/// A direct question still gets its answer, and a completed plan never gates.
+/// True while the reply must not settle on a plan for this task that still has
+/// open steps. The plan may have been recorded in an earlier turn; it is the
+/// same task's checklist, so the bounded continuation keeps it from being
+/// abandoned. A direct question still gets its answer, and a completed plan
+/// never gates.
 bool planContinuationDue(const ref ChatSession session)
 {
     if (!planHasIncompleteWork(session)) return false;
@@ -158,11 +163,36 @@ string planContinuationText(const ref ChatSession session)
     {
         if (steps.length < 900) steps ~= "- " ~ step ~ "\n";
     }
+    string request;
+    foreach (index; activeMessagePath(session))
+    {
+        const ref message = session.messages[index];
+        if (message.role == "user" && !message.internal) request = message.content;
+    }
+    // A scope change leaves outcomes from the earlier scope behind. The model
+    // must remove them deliberately (update_plan requires an explanation) or it
+    // will carry an obsolete Pro step beside the new work.
+    const narrowed = request.length && scopeNarrowedRequest(request);
     return planContinuationMarker ~
         "The reply is settling while its recorded plan still has open steps:\n" ~ steps ~
-        "Finish them, or call update_plan to reconcile the plan with what is actually done. " ~
+        (narrowed ? "The current request narrows the scope: remove outcomes that no longer belong " ~
+            "(update_plan requires an explanation for dropping an unfinished outcome) and mark the actual outcomes done. " : "") ~
+        "Finish them, or call update_plan to mark what is actually done and record a concrete blocker for what is not. " ~
         "Do not drop a step that is still required and do not describe the task as complete. " ~
         "The plan is a tool: keep it current rather than adding bookkeeping steps.";
+}
+
+/// The user changed or narrowed the task's scope. The phrase list is a hint for
+/// reconciliation, never a gate: an ordinary request still follows the same
+/// bounded continuation.
+private bool scopeNarrowedRequest(string text)
+{
+    const value = " " ~ text.toLower ~ " ";
+    foreach (phrase; [" leave ", " alone ", " untouched ", " out of scope ",
+            " don't touch ", " dont touch ", " do not touch ", " without touching ",
+            " only ", " exclude ", " excluding ", " no changes to ", " keep it as is "])
+        if (value.canFind(phrase)) return true;
+    return false;
 }
 
 /// Remind after the initial investigation, after the first change when no plan

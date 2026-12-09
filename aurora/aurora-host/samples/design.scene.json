@@ -1,0 +1,198 @@
+{
+  "schemaVersion": 2,
+  "window": {
+    "title": "Aurora Design System",
+    "width": 1100,
+    "height": 760,
+    "minWidth": 900,
+    "minHeight": 640,
+    "theme": "dark"
+  },
+  "design": {
+    "colors": {
+      "canvas": "$windowBackground",
+      "surface": "$panelBackground",
+      "surfaceAlt": "$panelElevated",
+      "ink": "$text",
+      "quiet": "$textMuted",
+      "line": "$border",
+      "brand": "$accent",
+      "brandSoft": "#24324d"
+    },
+    "metrics": {
+      "space": 12,
+      "space-lg": 24,
+      "radius": 12
+    },
+    "styles": {
+      "page": {
+        "background": "$canvas",
+        "padding": "$space-lg",
+        "spacing": "$space-lg"
+      },
+      "card": {
+        "background": "$surface",
+        "border": "$line",
+        "radius": "$radius",
+        "padding": "$space",
+        "spacing": "$space"
+      },
+      "display": {
+        "textColor": "$ink",
+        "fontSize": 40
+      },
+      "subtitle": {
+        "textColor": "$quiet",
+        "fontSize": 16
+      },
+      "caption": {
+        "textColor": "$quiet",
+        "fontSize": 12
+      }
+    }
+  },
+  "root": {
+    "id": "root",
+    "type": "column",
+    "preset": "page",
+    "children": [
+      {
+        "id": "title",
+        "type": "label",
+        "text": "Aurora design system",
+        "preset": "display"
+      },
+      {
+        "id": "subtitle",
+        "type": "label",
+        "text": "Semantic tokens, reusable presets, and a portable component kit share one host binary and library.",
+        "preset": "subtitle"
+      },
+      {
+        "type": "separator",
+        "orientation": "horizontal"
+      },
+      {
+        "type": "row",
+        "spacing": 16,
+        "height": 210,
+        "children": [
+          {
+            "id": "card-tokens",
+            "type": "component",
+            "component": "host.card",
+            "width": 310,
+            "props": {
+              "kicker": "TOKENS",
+              "title": "Theme aware",
+              "body": "Every color resolves from light/dark roles or a scene token, so a design follows the window theme."
+            }
+          },
+          {
+            "id": "card-kit",
+            "type": "component",
+            "component": "host.card",
+            "width": 310,
+            "props": {
+              "kicker": "COMPONENTS",
+              "title": "Composable",
+              "body": "Cards, badges, stats, and dividers are registered factories any scene can use without new node types."
+            }
+          },
+          {
+            "id": "card-presets",
+            "type": "column",
+            "preset": "card",
+            "flex": 1,
+            "children": [
+              {
+                "type": "label",
+                "text": "PRESETS",
+                "preset": "caption"
+              },
+              {
+                "type": "component",
+                "component": "host.stat",
+                "props": {
+                  "value": "12",
+                  "label": "design tokens",
+                  "tone": "accent"
+                }
+              },
+              {
+                "type": "component",
+                "component": "host.stat",
+                "props": {
+                  "value": "4",
+                  "label": "portable components"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "spacing": 8,
+        "height": 44,
+        "children": [
+          {
+            "type": "component",
+            "component": "host.badge",
+            "props": {
+              "text": "TOKENS"
+            }
+          },
+          {
+            "type": "component",
+            "component": "host.badge",
+            "props": {
+              "text": "PRESETS",
+              "tone": "muted"
+            }
+          },
+          {
+            "type": "component",
+            "component": "host.badge",
+            "props": {
+              "text": "COMPONENTS",
+              "tone": "danger"
+            }
+          },
+          {
+            "type": "spacer",
+            "flex": 1
+          },
+          {
+            "type": "button",
+            "text": "Primary action",
+            "width": 150
+          },
+          {
+            "type": "button",
+            "text": "Secondary",
+            "style": "flat"
+          }
+        ]
+      },
+      {
+        "type": "component",
+        "component": "host.divider"
+      },
+      {
+        "type": "label",
+        "text": "A preset fills only the properties a node leaves unset, so explicit scene values always win.",
+        "preset": "subtitle"
+      },
+      {
+        "type": "spacer",
+        "flex": 1
+      },
+      {
+        "type": "label",
+        "text": "Aurora Host · one binary, one library, live scenes",
+        "preset": "caption"
+      }
+    ]
+  }
+}

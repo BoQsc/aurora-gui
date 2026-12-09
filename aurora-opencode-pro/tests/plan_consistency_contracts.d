@@ -129,16 +129,44 @@ int main()
         switched[3].id == "list-videos" && switched[3].status == "pending",
         "A retained active row kept a second plan position");
 
+    // Reopening an existing plan: every submitted row keeps its recorded id, so
+    // the update applies in place. The finished delivery row must not stay below
+    // the reopened open rows (the card read active -> pending -> done).
+    s.taskSteps = [
+        TaskStep("Trace the turn-settle path", "in_progress", "repro"),
+        TaskStep("Wire the plan continuation", "pending", "fix"),
+        TaskStep("Add a behavioral fixture", "pending", "verify"),
+        TaskStep("Rebuild and relaunch", "pending", "rebuild"),
+        TaskStep("Assess delivery coverage", "completed", "deliver")];
+    const reopenedPlan = parseJSON(`{"plan":[
+        {"id":"repro","step":"Trace the turn-settle path","status":"in_progress"},
+        {"id":"fix","step":"Wire the plan continuation","status":"pending"},
+        {"id":"verify","step":"Add a behavioral fixture","status":"pending"},
+        {"id":"rebuild","step":"Rebuild and relaunch","status":"pending"}]}`);
+    auto reopened = normalizedPlan(s, reopenedPlan["plan"], s.taskSteps,
+        true, incrementalPlan(reopenedPlan));
+    string[] reopenedOrder;
+    foreach (step; reopened) reopenedOrder ~= step.id;
+    assert(reopenedOrder == ["deliver", "repro", "fix", "verify", "rebuild"],
+        "A completed outcome stayed below the reopened open rows");
+
     // A row that names only an id and status updates that outcome and keeps
     // its recorded text, so a terse progress update needs no repetition.
     auto terse = parseJSON(`{"plan":[{"id":"settings","status":"completed"}]}`);
     assert(!planUpdateError(s, terse.toString(), regroupedSteps).length);
     auto terseSteps = normalizedPlan(s, terse["plan"], regroupedSteps,
         true, incrementalPlan(terse));
-    assert(terseSteps.length == 6 && terseSteps[3].id == "settings" &&
-        terseSteps[3].status == "completed" &&
-        terseSteps[3].text == "Add a persisted computer-use thinking setting",
-        "An id-only progress row lost its recorded outcome");
+    bool terseRow;
+    foreach (step; terseSteps)
+        if (step.id == "settings")
+        {
+            terseRow = true;
+            assert(step.status == "completed" &&
+                step.text == "Add a persisted computer-use thinking setting",
+                "An id-only progress row lost its recorded outcome");
+        }
+    assert(terseSteps.length == 6 && terseRow,
+        "An id-only progress update dropped a row");
 
     // An explicit replacement may use the requested order.
     auto replacementOrder = normalizedPlan(s, inserted["plan"], s.taskSteps, false);

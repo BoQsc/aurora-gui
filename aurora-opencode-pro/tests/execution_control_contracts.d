@@ -22,12 +22,12 @@ void append(ref ChatSession s, string role, string text, bool internal = false, 
     m.role = role; m.content = text; m.internal = internal; m.toolName = tool; m.failed = failed;
     s.messages ~= m; s.activeLeafId = m.id;
 }
-ChatSession pending()
+ChatSession pending(bool openPlan = true)
 {
     ChatSession s;
     append(s, "user", "Fix the recorder's incorrect window selection.");
     acceptTaskRequest(s, s.messages[$-1].content, s.activeLeafId);
-    s.taskSteps = [TaskStep("Correct selection", "in_progress")];
+    s.taskSteps = [TaskStep("Correct selection", openPlan ? "in_progress" : "completed")];
     s.verificationStatus = "required";
     return s;
 }
@@ -41,10 +41,14 @@ int main()
     {
         append(s, "assistant", "Everything is now fixed " ~ to!string(attempt));
         auto d = decideTurn(s,p);
-        // A reworded completion settles with the outcome still open; it never
-        // restarts the turn and never closes the ledger.
-        assert(d.action == TurnAction.settle && d.taskStatus != "completed",
+        // A reworded completion does not close the open outcome: the turn gets
+        // the bounded plan-continuation rounds instead of settling on a stale
+        // checklist.
+        assert(d.action == TurnAction.request &&
+            d.guidance.indexOf("Plan continuation: unfinished steps") == 0 &&
+            d.taskStatus != "completed",
             "A reworded completion closed an unresolved outcome");
+        append(s, "user", d.guidance, true);
         // New files, successful reads, edits and changed prose do not resolve
         // the selection outcome or erase the recovery interval.
         append(s,"tool","Different source " ~ to!string(attempt),false,"read");
@@ -71,7 +75,7 @@ int main()
 
     // A transient host fault must not turn a delivered answer into a failed
     // turn: the environment interrupted the turn, and the recorded work stays.
-    s = pending();
+    s = pending(false);
     foreach (attempt; 0 .. 2)
     {
         append(s, "assistant", "Delivered the requested correction " ~ to!string(attempt));
@@ -91,7 +95,7 @@ int main()
     // was recorded as the obstacle, then the next execution of the same tool
     // succeeded. The stale obstacle must not consume the recovery budget and
     // turn the delivered answer into a failed turn.
-    s = pending();
+    s = pending(false);
     append(s, "assistant", "Checking the published build");
     auto recovering = decideTurn(s, p);
     assert(recovering.action == TurnAction.settle);
@@ -109,7 +113,7 @@ int main()
     writeln("PASS a malformed command resolved by the next execution does not fail the turn");
 
     // A success of an unrelated tool must not erase a failed execution.
-    s = pending();
+    s = pending(false);
     append(s, "tool", "Error: the target could not be written", false, "write", true);
     append(s, "tool", "Target contents", false, "read");
     assert(executionState(s).failure.indexOf("could not be written") >= 0,
@@ -124,7 +128,7 @@ int main()
 
     // A new accepted check is real progress: attempts from an earlier streak
     // must not make the next answer terminal when the fingerprint recurs.
-    s = pending();
+    s = pending(false);
     append(s, "assistant", "First delivery");
     auto first = decideTurn(s, p);
     assert(first.action == TurnAction.settle && first.taskStatus != "completed");
