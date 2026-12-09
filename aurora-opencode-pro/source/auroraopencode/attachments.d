@@ -7,8 +7,10 @@ module auroraopencode.attachments;
 // Explorer (or any shell that publishes CF_HDROP) onto the window and have
 // them appear as chips above the prompt, and it diverts a large clipboard
 // paste out of the text box and into a text attachment so the prompt stays
-// readable. Every attachment is delivered to the model inline with the next
-// message (the transcript keeps the typed text plus a one-line summary).
+// readable. A dropped local file travels as a path reference by default; the
+// user can opt into an inline contents snapshot for small text files. Images
+// travel inline. The transcript keeps the typed text plus an attachment
+// summary.
 //
 // The entire feature lives in this file plus a few deliberately tiny,
 // greppable hooks elsewhere (all tagged `experimental: attachments`):
@@ -40,10 +42,10 @@ import std.conv : to;
 import std.digest : toHexString;
 import std.digest.sha : sha256Of;
 import std.file : exists, getSize, isFile, read, readText;
-import std.path : baseName, extension, buildPath;
+import std.path : baseName, extension, buildPath, isAbsolute, relativePath;
 import std.process : environment;
 import std.stdio : File;
-import std.string : splitLines, strip, toLower;
+import std.string : indexOf, splitLines, startsWith, strip, toLower;
 import std.utf : toUTF32;
 
 /// Env switch. Anything other than the values below leaves the feature enabled,
@@ -153,6 +155,15 @@ public struct Attachment
     // `image_url` part instead of `body` text.
     bool isImage;
     ChatImageAttachment image;
+    // Local-file identity. `sourcePath` is the dropped path; `displayPath` is
+    // workspace-relative when the file lives inside the conversation's
+    // workspace, otherwise the absolute path.
+    string sourcePath;
+    string displayPath;
+    // A small text file is a path reference by default. The user may opt in to
+    // sending a contents snapshot; images and pastes never use this toggle.
+    bool contentsEligible;
+    bool includeContents;
 }
 
 /// The text a paste inserted, derived without the clipboard API: the bytes that
@@ -202,12 +213,78 @@ public Attachment attachmentForText(string text)
     return attachment;
 }
 
+/// The path shown on the chip and in the visible transcript. A file inside the
+/// conversation workspace is relative; anything else keeps its absolute path
+/// so the user can see it is external.
+public string attachmentDisplayPath(string path, string workspace)
+{
+    if (path.length == 0 || workspace.length == 0 || workspace == ".") return path;
+    try
+    {
+        const relative = relativePath(path, workspace);
+        if (relative.length > 0 && relative != "." &&
+            !isAbsolute(relative) && !relative.startsWith(".."))
+            return relative;
+    }
+    catch (Exception) {}
+    return path;
+}
+
+/// Whether a local file is small and readable enough to offer a contents
+/// snapshot. The file is read once here so an invalid UTF-8/binary payload is
+/// never advertised as text.
+public bool attachmentTextContentsEligible(string path, long bytes = -1)
+{
+    try
+    {
+        if (bytes < 0)
+        {
+            if (!exists(path) || !isFile(path)) return false;
+            bytes = cast(long) getSize(path);
+        }
+        if (bytes < 0 || bytes > attachmentFileMaxBytes) return false;
+        return readText(path).indexOf('\0') < 0;
+    }
+    catch (Exception) { return false; }
+}
+
+/// Switch a small text file between a path reference and an inline contents
+/// snapshot. Returns a user-facing error ("" on success). The snapshot is read
+/// at the moment the toggle is enabled, not silently at drop time.
+public string attachmentSetContents(ref Attachment attachment, bool include)
+{
+    if (!attachment.isFile || attachment.isImage)
+        return "Only local text files can include their contents.";
+    if (include)
+    {
+        if (!attachment.contentsEligible)
+            return "This file is too large or not readable as text; it stays a path reference.";
+        try
+        {
+            attachment.body = readText(attachment.sourcePath);
+            attachment.includeContents = true;
+        }
+        catch (Exception error)
+        {
+            attachment.body = "";
+            attachment.includeContents = false;
+            return "Could not read " ~ attachment.name ~ ": " ~ error.msg;
+        }
+        return "";
+    }
+    attachment.body = "";
+    attachment.includeContents = false;
+    return "";
+}
+
 /// Build a file attachment from a dropped path. Never throws: an unreadable or
 /// oversized file is described by name instead of failing the drop.
-public Attachment attachmentForFile(string path)
+public Attachment attachmentForFile(string path, string workspace = "")
 {
     Attachment attachment;
     attachment.isFile = true;
+    attachment.sourcePath = path;
+    attachment.displayPath = attachmentDisplayPath(path, workspace);
     attachment.name = baseName(path);
     if (attachment.name.length == 0) attachment.name = path;
     try
@@ -252,7 +329,11 @@ public Attachment attachmentForFile(string path)
                 "needed for this request.";
             return attachment;
         }
-        attachment.body = readText(path);
+        // A dropped file is a reference, not a paste. The user can opt in to a
+        // contents snapshot from the chip; otherwise the model receives the
+        // path and reads it with the file tools.
+        attachment.contentsEligible = attachmentTextContentsEligible(path,
+            cast(long) size);
     }
     catch (Exception error)
     {
@@ -460,15 +541,36 @@ public string attachmentSizeSummary(const Attachment attachment)
     return to!string((attachment.bytes + 524288) / 1048576) ~ " MB";
 }
 
-/// The chip label: a truncated name plus the size.
+private string clipAttachmentLabel(string text, size_t limit)
+{
+    if (text.length <= limit) return text;
+    if (limit <= 1) return "…";
+    return "…" ~ text[$ - (limit - 1) .. $];
+}
+
+private string attachmentModeLabel(const Attachment attachment)
+{
+    if (!attachment.isFile) return "";
+    if (attachment.includeContents) return "contents included";
+    return attachment.contentsEligible ? "read on demand" : "reference";
+}
+
+/// The chip label: the path identity, size and delivery mode. A dropped file
+/// shows its workspace-relative path (or absolute path when external), so two
+/// files with the same basename stay distinguishable.
 public string attachmentChipLabel(const Attachment attachment)
 {
-    string name = attachment.name;
-    if (name.length > 28) name = name[0 .. 28] ~ "…";
+    string label;
+    if (attachment.isImage) label = "image: " ~ attachment.name;
+    else if (attachment.isFile && attachment.displayPath.length)
+        label = attachment.displayPath;
+    else label = attachment.name;
+    label = clipAttachmentLabel(label, 48);
     const size = attachmentSizeSummary(attachment);
-    const prefix = attachment.isImage ? "image: " : "";
-    const label = prefix ~ name;
-    return size.length == 0 ? label : label ~ "  " ~ size;
+    if (size.length) label ~= "  " ~ size;
+    const mode = attachmentModeLabel(attachment);
+    if (mode.length) label ~= "  · " ~ mode;
+    return label;
 }
 
 /// The one-line note for an attachment that travels as inline image parts
@@ -492,8 +594,13 @@ public string attachmentVisibleSummary(const(Attachment)[] attachments)
         if (attachment.isImage) continue;
         if (builder.data.length == 0) builder.put("Attached:\n");
         const size = attachmentSizeSummary(attachment);
-        builder.put("- " ~ attachment.name ~
-            (size.length == 0 ? "" : " (" ~ size ~ ")") ~ "\n");
+        const label = attachment.isFile && attachment.displayPath.length
+            ? attachment.displayPath : attachment.name;
+        builder.put("- " ~ label ~
+            (size.length == 0 ? "" : " (" ~ size ~ ")"));
+        const mode = attachmentModeLabel(attachment);
+        if (mode.length) builder.put(" — " ~ mode);
+        builder.put("\n");
     }
     return strip(builder.data);
 }
@@ -504,8 +611,7 @@ public string attachmentContextBlock(const(Attachment)[] attachments)
 {
     if (attachments.length == 0) return "";
     auto builder = appender!string();
-    builder.put("Attached content (drag-and-drop files or a large paste, " ~
-        "provided inline because it was not typed):\n");
+    builder.put("Attached content and local file references:\n");
     foreach (index, attachment; attachments)
     {
         if (attachment.isImage)
@@ -515,6 +621,40 @@ public string attachmentContextBlock(const(Attachment)[] attachments)
             builder.put("The image itself is attached to this message as an " ~
                 "inline " ~ attachment.image.mimeType ~
                 " image; describe what you see in it.\n");
+            continue;
+        }
+        if (attachment.isFile)
+        {
+            const label = attachment.displayPath.length
+                ? attachment.displayPath : attachment.name;
+            const size = attachmentSizeSummary(attachment);
+            builder.put("\n--- attachment " ~ to!string(index + 1) ~ ": " ~
+                label ~ " ---\n");
+            if (attachment.includeContents)
+            {
+                builder.put("Contents snapshot of the local file" ~
+                    (size.length == 0 ? "" : " (" ~ size ~ ")") ~
+                    ", captured when the user chose to include them. If the " ~
+                    "file changed after the drop, read it with the file tools " ~
+                    "instead of assuming this snapshot is current.\n\n");
+                builder.put(attachment.body);
+                if (attachment.body.length == 0 ||
+                    attachment.body[$ - 1] != '\n') builder.put("\n");
+                continue;
+            }
+            builder.put("Local file reference. Workspace path: " ~ label ~ "\n");
+            if (attachment.sourcePath.length &&
+                attachment.sourcePath != label)
+                builder.put("Absolute path: " ~ attachment.sourcePath ~ "\n");
+            if (size.length) builder.put("Size: " ~ size ~ "\n");
+            builder.put("This file was attached by path, not copied into the " ~
+                "message. Read it with the file tools before relying on its " ~
+                "contents; it may change between the drop and the read.\n");
+            if (attachment.body.length)
+            {
+                builder.put(attachment.body);
+                if (attachment.body[$ - 1] != '\n') builder.put("\n");
+            }
             continue;
         }
         builder.put("\n--- attachment " ~ to!string(index + 1) ~ ": " ~
@@ -528,6 +668,8 @@ public string attachmentContextBlock(const(Attachment)[] attachments)
 
 /// Called with the index of a chip the user clicked to remove.
 public alias AttachmentRemoveHandler = void delegate(size_t index);
+/// Called with the index of a chip whose contents toggle was pressed.
+public alias AttachmentContentsHandler = void delegate(size_t index, bool include);
 
 /// A compact row of removable attachment chips shown above the prompt. It is an
 /// HBox of buttons; each click removes that attachment. Kept a plain widget so
@@ -537,6 +679,7 @@ public final class AttachmentStrip : HBox
     private Attachment[] _items;
     private bool _removable;
     public AttachmentRemoveHandler onRemove;
+    public AttachmentContentsHandler onContents;
 
     public this(bool removable = true)
     {
@@ -561,6 +704,18 @@ public final class AttachmentStrip : HBox
             chip.layoutHints().minHeight = 26;
             if (_removable) chip.onClick = makeRemove(index);
             add(chip);
+            if (_removable && attachment.isFile && !attachment.isImage &&
+                attachment.contentsEligible)
+            {
+                auto toggle = new Button(attachment.includeContents
+                    ? "included" : "include");
+                toggle.setId("oc-attachment-contents");
+                toggle.layoutHints().preferredHeight = 26;
+                toggle.layoutHints().minHeight = 26;
+                toggle.onClick = makeToggleContents(index,
+                    !attachment.includeContents);
+                add(toggle);
+            }
         }
         setVisible(attachments.length != 0);
         invalidate();
@@ -569,6 +724,16 @@ public final class AttachmentStrip : HBox
     public size_t countForTesting() const
     {
         return _items.length;
+    }
+
+    public string labelForTesting(size_t index) const
+    {
+        return index < _items.length ? attachmentChipLabel(_items[index]) : "";
+    }
+
+    public bool includesContentsForTesting(size_t index) const
+    {
+        return index < _items.length && _items[index].includeContents;
     }
 
     // A factory frame per chip so each closure captures its own index (a loop
@@ -582,6 +747,15 @@ public final class AttachmentStrip : HBox
         };
     }
 
+    private void delegate() makeToggleContents(size_t index, bool include)
+    {
+        const captured = index;
+        return delegate()
+        {
+            if (onContents !is null) onContents(captured, include);
+        };
+    }
+
     private bool sameAttachments(const(Attachment)[] attachments)
     {
         if (attachments.length != _items.length) return false;
@@ -591,7 +765,11 @@ public final class AttachmentStrip : HBox
             if (attachment.isFile != current.isFile ||
                 attachment.isImage != current.isImage ||
                 attachment.name != current.name ||
-                attachment.body != current.body)
+                attachment.body != current.body ||
+                attachment.sourcePath != current.sourcePath ||
+                attachment.displayPath != current.displayPath ||
+                attachment.contentsEligible != current.contentsEligible ||
+                attachment.includeContents != current.includeContents)
                 return false;
         }
         return true;

@@ -2124,11 +2124,13 @@ int main(string[] args)
         writeln("Ctrl+C copies transcript selection and Ctrl+V pastes into composer");
     }
 
-    // experimental: attachments - a dropped file becomes a removable chip above
-    // the prompt, and its body rides along as inline context; a large paste is
-    // diverted out of the text box and into a text chip.
+    // experimental: attachments - a dropped file becomes a path-aware chip
+    // above the prompt and is read on demand; the user can opt into a contents
+    // snapshot. A large paste is diverted into a text chip.
     {
-        const droppedPath = buildPath(stateDir, "dropped-note.txt");
+        const workspaceRoot = root.activeProjectPathForTesting();
+        mkdirRecurse(workspaceRoot);
+        const droppedPath = buildPath(workspaceRoot, "dropped-note.txt");
         write(droppedPath, "dropped attachment body\nsecond line\n");
         auto composerInput = requireWidget!TextArea(root, "oc-input");
         composerInput.setText("");
@@ -2141,9 +2143,22 @@ int main(string[] args)
         assert(root.pendingAttachmentNamesForTesting() == "dropped-note.txt",
             "Attachment kept the wrong name: " ~
             root.pendingAttachmentNamesForTesting());
+        assert(root.pendingAttachmentDisplayPathForTesting(0)
+            .indexOf("dropped-note.txt") >= 0,
+            "Attachment chip lost the file path: " ~
+            root.pendingAttachmentDisplayPathForTesting(0));
+        assert(root.pendingAttachmentLabelForTesting(0)
+            .indexOf("read on demand") >= 0,
+            "Attachment chip did not advertise path-first delivery: " ~
+            root.pendingAttachmentLabelForTesting(0));
+        assert(root.pendingAttachmentContentsEligibleForTesting(0),
+            "A small text file did not offer a contents snapshot");
         assert(root.pendingAttachmentContextForTesting()
-            .indexOf("dropped attachment body") >= 0,
-            "Attachment context did not carry the file body");
+            .indexOf("Local file reference") >= 0,
+            "Attachment context did not describe a file reference");
+        assert(root.pendingAttachmentContextForTesting()
+            .indexOf("dropped attachment body") < 0,
+            "Dropped file contents were copied before the user opted in");
         // Layout runs on the next frame (invalidate marks the base dirty), so
         // paint once before reading the chip row's geometry.
         assert(paintProjection(root, driver), "Attachment chip row did not repaint");
@@ -2153,6 +2168,31 @@ int main(string[] args)
         assert(root.composerHeightForTesting() > opencodeComposerHeight,
             "Composer did not grow to make room for the chip row");
         writeln("Dropped file becomes a removable attachment chip");
+
+        // The chip offers an explicit contents snapshot; the default remains a
+        // live path reference, and the toggle is reversible.
+        driver.click(globalCenter(requireWidget!Button(root,
+            "oc-attachment-contents")));
+        root.tickTree(0.02);
+        assert(root.pendingAttachmentIncludesContentsForTesting(0),
+            "Include-contents toggle did not enable a snapshot");
+        assert(root.pendingAttachmentContextForTesting()
+            .indexOf("dropped attachment body") >= 0,
+            "Contents snapshot did not carry the file body");
+        assert(root.pendingAttachmentLabelForTesting(0)
+            .indexOf("contents included") >= 0,
+            "Chip did not show the contents-snapshot mode: " ~
+            root.pendingAttachmentLabelForTesting(0));
+        assert(paintProjection(root, driver), "Contents toggle did not repaint");
+        driver.click(globalCenter(requireWidget!Button(root,
+            "oc-attachment-contents")));
+        root.tickTree(0.02);
+        assert(!root.pendingAttachmentIncludesContentsForTesting(0),
+            "Include-contents toggle did not return to a path reference");
+        assert(root.pendingAttachmentContextForTesting()
+            .indexOf("dropped attachment body") < 0,
+            "Path reference still carried the file body");
+        writeln("File chip offers an opt-in contents snapshot");
 
         // A large paste becomes a text attachment instead of flooding the box.
         string bigPaste;
@@ -2188,7 +2228,7 @@ int main(string[] args)
 
         // Queued attachments belong to the conversation they were added to.
         // Switching away must not drop them or leak them into another chat.
-        const secondPath = buildPath(stateDir, "second-note.txt");
+        const secondPath = buildPath(workspaceRoot, "second-note.txt");
         write(secondPath, "second chat attachment body\n");
         assert(root.addFileAttachmentForTesting(droppedPath),
             "Could not queue an attachment for the switch check");

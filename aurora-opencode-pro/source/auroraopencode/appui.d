@@ -170,9 +170,10 @@ import auroraopencode.filecontext : FileContextStore, fileReferenceSpans,
 // experimental: attachments - drop a file or large paste as an attachment.
 import auroraopencode.attachments :
     Attachment, AttachmentStrip, ImagePreviewStrip, attachmentContextBlock, attachmentForFile,
-    attachmentForText, attachmentImageForInlineData, attachmentImageMaxBytes, attachmentImageInputMaxBytes,
+    attachmentChipLabel, attachmentForText, attachmentImageForInlineData,
+    attachmentImageMaxBytes, attachmentImageInputMaxBytes,
     attachmentImages, attachmentInsertedText, attachmentIsLargePaste,
-    attachmentStripHeight, attachmentVisibleSummary, imagePreviewHeight,
+    attachmentSetContents, attachmentStripHeight, attachmentVisibleSummary, imagePreviewHeight,
     attachmentsContainImage, experimentalAttachmentsEnabled,
     setImagePreviewContextMenuHandler, setImagePreviewOpenHandler;
 import auroraopencode.imagenormalization : ImageCrop;
@@ -19354,6 +19355,9 @@ private string _suggestExcludeId;
         _attachmentStrip.onRemove = delegate(size_t index) {
             removeAttachment(index);
         };
+        _attachmentStrip.onContents = delegate(size_t index, bool include) {
+            toggleAttachmentContents(index, include);
+        };
         auto composer = new ChatComposer(_input, _sendButton, composerControls,
             _attachmentStrip, _suggestionButton);
         composer.setId("oc-composer");
@@ -26906,10 +26910,11 @@ private void pollButtonSuggestionRequest()
     private bool addFileAttachments(const(string)[] paths)
     {
         size_t added;
+        const workspace = workspaceForSession(_current);
         foreach (path; paths)
         {
             if (path.length == 0) continue;
-            _pendingAttachments ~= attachmentForFile(path);
+            _pendingAttachments ~= attachmentForFile(path, workspace);
             ++added;
         }
         if (added == 0) return false;
@@ -26917,6 +26922,24 @@ private void pollButtonSuggestionRequest()
         updateStatus("Attached " ~ to!string(added) ~
             (added == 1 ? " file" : " files") ~ " to the next message.");
         return true;
+    }
+
+    /// Opt a small text file into (or back out of) a contents snapshot. The
+    /// path reference remains the default, so a file that changes after the
+    /// drop is read live unless the user explicitly asked for a snapshot.
+    private void toggleAttachmentContents(size_t index, bool include)
+    {
+        if (index >= _pendingAttachments.length) return;
+        const error = attachmentSetContents(_pendingAttachments[index], include);
+        syncAttachments();
+        if (error.length)
+        {
+            updateStatus(error);
+            return;
+        }
+        updateStatus(include
+            ? "File contents will be included as a snapshot with this message."
+            : "File will be sent as a path reference and read on demand.");
     }
 
     private void addTextAttachment(string text)
@@ -36728,6 +36751,31 @@ private void pollButtonSuggestionRequest()
             names ~= attachment.name;
         }
         return names;
+    }
+
+    /// Test-only: the path-aware chip label at `index`.
+    public string pendingAttachmentLabelForTesting(size_t index) const
+    {
+        return index < _pendingAttachments.length
+            ? attachmentChipLabel(_pendingAttachments[index]) : "";
+    }
+
+    public string pendingAttachmentDisplayPathForTesting(size_t index) const
+    {
+        return index < _pendingAttachments.length
+            ? _pendingAttachments[index].displayPath : "";
+    }
+
+    public bool pendingAttachmentContentsEligibleForTesting(size_t index) const
+    {
+        return index < _pendingAttachments.length &&
+            _pendingAttachments[index].contentsEligible;
+    }
+
+    public bool pendingAttachmentIncludesContentsForTesting(size_t index) const
+    {
+        return index < _pendingAttachments.length &&
+            _pendingAttachments[index].includeContents;
     }
 
     /// Test-only: run the same large-paste path a Ctrl+V would, from an empty
