@@ -153,8 +153,9 @@ import auroraopencode.buttonsuggest : ButtonSuggestion,
     suggestionsForPaths,
     suggestButtonsFromRecentConversations, suggestionInstruction;
 import auroraopencode.composersuggestion : cleanComposerSuggestion,
-    composerSuggestionCanRequest, composerSuggestionInstruction,
-    composerSuggestionTriggerReady;
+    clipSuggestionText, composerSuggestionCanRequest,
+    composerSuggestionInstruction, composerSuggestionTriggerReady,
+    toolActivityLine;
 import auroraopencode.slashtemplate : TemplateEntry, filterTemplates,
     slashTokenAt, slashTokenEnd;
 import auroraopencode.followups : cleanFollowUps, followUpInstruction,
@@ -27328,8 +27329,12 @@ private void pollButtonSuggestionRequest()
     // the user's next message after a reply settles. It never touches the live
     // turn: no tools, no reasoning, one short prompt.
 
-    private static immutable size_t composerSuggestionExcerptChars = 2400;
+    private static immutable size_t composerSuggestionExcerptChars = 2600;
     private static immutable size_t composerSuggestionMaxChars = 140;
+    // Tool activity is what turns "fixed it" into a concrete next step. Keep it
+    // bounded so one chatty command cannot crowd out the conversation.
+    private static immutable size_t composerSuggestionActivityChars = 800;
+    private static immutable size_t composerSuggestionActivityLines = 10;
     // A chat with no messages has nothing of its own to read. One bounded
     // digest of recent conversations is enough context for a single guess
     // without reading or sending whole logs.
@@ -27349,42 +27354,126 @@ private void pollButtonSuggestionRequest()
         return "";
     }
 
-    /// The newest turns of the active path, clipped so the request stays tiny.
+    /// The newest prose plus the tool activity that produced it. Tool rows are
+    /// what make a guess concrete: an assistant reply that only says "fixed
+    /// it" is useless unless the brief also names the file and the command
+    /// result. Long prose keeps both ends - the subject at the start and the
+    /// conclusion or remaining question at the end.
     private static string composerSuggestionExcerpt(const ref ChatSession session)
     {
-        string[] lines;
-        foreach (index; activeMessagePath(session))
+        string[] prose;     // newest first
+        string[] activity;  // newest first
+        // Prose is cheap to read, but building a tool subtitle parses JSON and
+        // a diff. Only the newest rows can fit the activity budget, so older
+        // tool rows are skipped while prose is still collected for context.
+        enum maxScannedMessages = 120;
+        size_t scanned;
+        foreach_reverse (index; activeMessagePath(session))
         {
+            ++scanned;
             const ref message = session.messages[index];
             if (message.internal) continue;
-            if (message.role != "user" && message.role != "assistant") continue;
-            auto text = message.content.strip();
-            if (text.length == 0) continue;
-            if (text.length > 700) text = text[0 .. 700];
-            lines ~= (message.role == "user" ? "User: " : "Assistant: ") ~ text;
+            if (message.role == "user" || message.role == "assistant")
+            {
+                auto text = message.content.strip();
+                if (text.length == 0) continue;
+                if (text.length > 700) text = clipSuggestionText(text, 700);
+                prose ~= (message.role == "user" ? "User: " : "Assistant: ") ~ text;
+                continue;
+            }
+            if (message.role != "tool") continue;
+            if (scanned > maxScannedMessages) continue;
+            auto detail = humanToolSubtitle(message.toolName, message.toolArgs,
+                message.toolDiff);
+            auto line = toolActivityLine(message.toolName, detail, message.content);
+            if (line.length == 0) continue;
+            line = "- " ~ line;
+            bool duplicate;
+            foreach (existing; activity)
+                if (existing == line)
+                {
+                    duplicate = true;
+                    break;
+                }
+            if (!duplicate) activity ~= line;
         }
-        string excerpt;
-        foreach_reverse (i; 0 .. lines.length)
+
+        // The newest prose wins the budget; older turns fill what remains.
+        string conversation;
+        foreach (line; prose)
         {
-            if (excerpt.length && excerpt.length + lines[i].length + 1 >
-                composerSuggestionExcerptChars)
+            if (conversation.length > 0 &&
+                conversation.length + line.length + 1 > composerSuggestionExcerptChars)
                 break;
-            excerpt = lines[i] ~ "\n" ~ excerpt;
+            conversation = line ~ "\n" ~ conversation;
         }
+
+        string recent;
+        size_t recentCount;
+        foreach (line; activity)
+        {
+            if (recentCount >= composerSuggestionActivityLines) break;
+            const addition = cast(size_t) (line.length + (recent.length > 0 ? 1 : 0));
+            if (recent.length > 0 &&
+                recent.length + addition > composerSuggestionActivityChars)
+                break;
+            recent ~= (recent.length > 0 ? "\n" : "") ~ line;
+            ++recentCount;
+        }
+
+        string excerpt;
+        if (recent.length > 0)
+            excerpt ~= "Recent tool activity (newest first):\n" ~ recent ~ "\n";
+        if (conversation.length > 0)
+            excerpt ~= "Conversation (oldest to newest):\n" ~ conversation;
         return excerpt;
     }
 
-    /// Context for a guess in this conversation: its own turns when it has any,
-    /// otherwise a small digest of recent conversations so a brand-new chat can
-    /// still offer one. Empty when nothing anywhere can be read.
+    /// Context for a guess in this conversation: its own turns and tool work
+    /// when it has any, otherwise a small digest of recent conversations so a
+    /// brand-new chat can still offer one. Empty when nothing anywhere can be
+    /// read. The goal, objective and open plan steps are included because they
+    /// say what the conversation is trying to finish.
     private string composerSuggestionContext(int sessionIndex)
     {
         if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length)
             return "";
-        auto excerpt = composerSuggestionExcerpt(_sessions[sessionIndex]);
-        if (excerpt.length > 0) return excerpt;
-        return conversationDigest(_sessions, _sessions[sessionIndex].id,
-            composerSuggestionDigestChars);
+        auto session = &_sessions[sessionIndex];
+        auto excerpt = composerSuggestionExcerpt(*session);
+        if (excerpt.length == 0)
+        {
+            auto digest = conversationDigest(_sessions, session.id,
+                composerSuggestionDigestChars);
+            if (digest.length == 0) return "";
+            string fallback;
+            const workspace = workspaceForSession(sessionIndex);
+            if (workspace.length > 0 && workspace != ".")
+                fallback ~= "Project folder: " ~ workspace ~ "\n";
+            fallback ~= "Recent conversations:\n" ~ digest;
+            return fallback;
+        }
+
+        string context;
+        const workspace = workspaceForSession(sessionIndex);
+        if (workspace.length > 0 && workspace != ".")
+            context ~= "Project folder: " ~ workspace ~ "\n";
+        if (session.goal.length > 0 && session.goalStatus == "active")
+            context ~= "User goal: " ~ clipSuggestionText(session.goal, 240) ~ "\n";
+        if (session.objective.length > 0 && session.objective != session.goal)
+            context ~= "Plan objective: " ~
+                clipSuggestionText(session.objective, 240) ~ "\n";
+        string plan;
+        size_t steps;
+        foreach (step; session.taskSteps)
+        {
+            if (step.status == "completed") continue;
+            plan ~= "- [" ~ (step.status.length > 0 ? step.status : "pending") ~
+                "] " ~ clipSuggestionText(step.text, 180) ~ "\n";
+            if (++steps >= 6) break;
+        }
+        if (plan.length > 0) context ~= "Open plan steps:\n" ~ plan;
+        context ~= "Current conversation:\n" ~ excerpt;
+        return context;
     }
 
     /// Cheap "anything to read" test for the tiny trigger's enabled state: any
@@ -27557,11 +27646,28 @@ private void pollButtonSuggestionRequest()
         runtime.suggestionClient.closeSession();
         runtime.suggestionClient = null;
         runtime.suggestionPending = false;
+        const sessionId = runtime.suggestionSessionId;
+        // A guess that just repeats a message the user already sent is not a
+        // useful continuation, so the recent requests are passed to the cleaner.
+        string[] alreadyAsked;
+        foreach (ref other; _sessions)
+            if (other.id == sessionId)
+            {
+                foreach_reverse (index; activeMessagePath(other))
+                {
+                    const ref message = other.messages[index];
+                    if (message.internal || message.role != "user") continue;
+                    auto text = message.content.strip();
+                    if (text.length == 0) continue;
+                    alreadyAsked ~= text.length > 500 ? text[0 .. 500] : text;
+                    if (alreadyAsked.length >= 3) break;
+                }
+                break;
+            }
         const candidate = succeeded
             ? cleanComposerSuggestion(runtime.suggestionOutput,
-                composerSuggestionMaxChars) : "";
+                composerSuggestionMaxChars, alreadyAsked) : "";
         runtime.suggestionOutput = "";
-        const sessionId = runtime.suggestionSessionId;
         runtime.suggestionSessionId = "";
         // Store the guess with its conversation even when the user has already
         // switched away, so returning to it still finds the answer.
@@ -37932,6 +38038,22 @@ private void pollButtonSuggestionRequest()
         markDirty();
     }
 
+    /// Test-only: append one tool result row so the suggestion brief can be
+    /// checked against the same log the user sees, without a provider request.
+    public void addToolMessageForTesting(string toolName, string toolArgs,
+        string content)
+    {
+        if (_current < 0) newChat();
+        ChatMessage message;
+        message.role = "tool";
+        message.toolName = toolName;
+        message.toolArgs = toolArgs;
+        message.content = content;
+        appendMessage(_sessions[_current], message);
+        rebuildMessageColumn();
+        markDirty();
+    }
+
     /// Test-only: stamp a completed time on the message at physical `index` so
     /// its bubble reserves the meta footer exactly like a live session.
     public void setMessageTimeForTesting(int index, string time)
@@ -37953,6 +38075,13 @@ private void pollButtonSuggestionRequest()
     public string composerSuggestionForTesting() const
     {
         return _input is null ? "" : _input.suggestion();
+    }
+
+    /// Test-only: the brief a suggestion request would send for the open
+    /// conversation (empty when there is nothing to read).
+    public string composerSuggestionContextForTesting()
+    {
+        return _current < 0 ? "" : composerSuggestionContext(_current);
     }
 
     /// Test-only: global bounds of the tiny "suggest" trigger (Rect.init while

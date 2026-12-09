@@ -14,6 +14,7 @@ import std.file : mkdirRecurse, tempDir;
 import std.path : buildPath;
 import std.conv : to;
 import std.stdio : writeln;
+import std.string : indexOf;
 
 int main()
 {
@@ -65,6 +66,16 @@ int main()
     root.addConversationForTesting(["user", "assistant"],
         ["Investigate the failing build", "The cause is the stale binary."]);
     root.tickTree(0.02);
+    // The brief a guess is based on names the work, not just the prose: tool
+    // activity and the project folder give the model something concrete to
+    // continue from.
+    root.addToolMessageForTesting("edit",
+        `{"filePath":"C:\\repo\\main.d"}`, "Success");
+    const brief = root.composerSuggestionContextForTesting();
+    assert(brief.indexOf("Recent tool activity") >= 0, brief);
+    assert(brief.indexOf("edited main.d") >= 0, brief);
+    assert(brief.indexOf("Investigate the failing build") >= 0, brief);
+    assert(brief.indexOf("Project folder:") >= 0, brief);
     assert(!root.composerSuggestionPendingForTesting(),
         "seeding a conversation must not queue a suggestion by itself");
     assert(driver.paint(), "the composer could not paint before asking");

@@ -272,6 +272,10 @@ private string _desktopInputWindow;
 // A batch may target by process name instead of a mutable title. Kept beside
 // the title so every primitive step inherits the same identity.
 private string _desktopInputApp;
+// The window a `steps` batch is scoped to, resolved once when the batch starts.
+// A browser title changes on navigation; the HWND does not, so pinning it keeps
+// later steps on the window the batch was created for.
+private void* computerUseBatchTarget;
 private bool _releasingHeldInputs;
 private bool computerUseCancelled()
 { return _threadComputerContext.cancelled !is null && _threadComputerContext.cancelled(); }
@@ -476,9 +480,12 @@ public OpenCodeToolDef[] experimentalComputerUseTools()
              "turn, so drive any multi-step desktop task with the `loop` action " ~
              "(`subagent`) rather than issuing one click per call: a single call " ~
              "covers the whole sequence and streams a sentence per frame. Plain " ~
-             "actions are for a single decisive input, a deliberate `screen` " ~
-             "crop, or a `steps` batch whose controls are already known. The " ~
-             "loop takes a `task` (optionally `window`, " ~
+            "actions are for a single decisive input, a deliberate `screen` " ~
+            "crop, or a `steps` batch whose controls are already known. A " ~
+            "`steps` batch pins the named window for the whole batch, so a " ~
+            "title change during its steps (browser navigation) does not " ~
+            "re-target later steps; a step's own `window`/`app` overrides it. The " ~
+            "loop takes a `task` (optionally `window`, " ~
             "`frame`, `reasoning`, `max_steps`, `seconds`); it is an " ~
             "experimental streaming " ~
             "sentence loop - every round attaches the current frame, the model " ~
@@ -2672,6 +2679,17 @@ version (Windows)
     /// desktop unless no window can be resolved.
     private ComputerUseResult screenshotResult(string prefix)
     {
+        // A batch's screenshot must show the window the batch was scoped to,
+        // even if its title changed during the steps.
+        if (computerUseBatchTarget !is null)
+        {
+            if (!targetUsable(computerUseBatchTarget))
+                return failedResult("Error: the batch target window closed before the screenshot.");
+            FrameView view;
+            view.window = computerUseBatchTarget;
+            view.windowLabel = windowTitleOf(computerUseBatchTarget);
+            return screenshotResult(prefix, view, false);
+        }
         FrameView view;
         string problem;
         if (!resolveFrameWindow(_desktopInputWindow, "", view, problem)) return failedResult(problem);
@@ -2882,6 +2900,21 @@ version (Windows)
                 : "explicit app \"" ~ explicitApp ~ "\"");
             why = null;
             return hwnd;
+        }
+        if (computerUseBatchTarget !is null)
+        {
+            if (!targetUsable(computerUseBatchTarget))
+            {
+                why = "the batch target window closed";
+                return null;
+            }
+            if (computerUseFocusTarget !is computerUseBatchTarget)
+            {
+                computerUseFocusTarget = computerUseBatchTarget;
+                computerUseTargetSource = "the batch target";
+            }
+            why = null;
+            return computerUseBatchTarget;
         }
         if (targetUsable(computerUseFocusTarget))
         {
@@ -3643,8 +3676,13 @@ version (Windows)
         if (!jsonString(value, "window").length && !jsonString(value, "title").length &&
             !jsonString(value, "app").length)
         {
-            if (_desktopInputWindow.length) value["window"] = _desktopInputWindow;
-            else if (_desktopInputApp.length) value["app"] = _desktopInputApp;
+            // A pinned batch target is the stable identity for this step; do
+            // not replace it with a title that may already have changed.
+            if (computerUseBatchTarget is null)
+            {
+                if (_desktopInputWindow.length) value["window"] = _desktopInputWindow;
+                else if (_desktopInputApp.length) value["app"] = _desktopInputApp;
+            }
         }
         const routeError = desktopCallError(_threadComputerContext.desktop, value,
             _desktopInputWindow, virtualPointerActive,
@@ -5765,6 +5803,19 @@ version (Windows)
             return failedResult("Error: too many computer steps (limit " ~
                 to!string(maxSteps) ~ ").");
 
+        auto previousBatchTarget = computerUseBatchTarget;
+        scope (exit) computerUseBatchTarget = previousBatchTarget;
+        computerUseBatchTarget = null;
+        // Resolve the batch's named target once. Its title may change while the
+        // steps run (a browser navigates), but the window itself is the same.
+        if (_desktopInputWindow.length || _desktopInputApp.length)
+        {
+            string why;
+            auto pinned = resolveInputTarget(_desktopInputWindow, why,
+                _desktopInputApp);
+            if (pinned !is null) computerUseBatchTarget = pinned;
+        }
+
         auto builder = appender!string();
         ComputerUseResult lastStep;
         ChatImageAttachment[] detailShots;
@@ -5787,7 +5838,18 @@ version (Windows)
                 failed = true;
                 break;
             }
-            auto one = runWindowsAction(step, false);
+            ComputerUseResult one;
+            // A composite step runs its own target and screenshots; the outer
+            // batch pin must not capture its frames.
+            if (action == "macro" || action == "loop" || action == "subagent")
+            {
+                auto savedPin = computerUseBatchTarget;
+                computerUseBatchTarget = null;
+                one = runWindowsAction(step, false);
+                computerUseBatchTarget = savedPin;
+            }
+            else
+                one = runWindowsAction(step, false);
             builder.put(label ~ " (" ~ (action.length > 0 ? action : "?") ~
                 "): " ~ one.output);
             if (builder.data.length > 0 && builder.data[$ - 1] != '\n')

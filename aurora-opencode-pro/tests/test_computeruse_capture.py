@@ -203,6 +203,10 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
         cx, cy, cw, ch = window_size(c_title)
         c_entry_x, c_entry_y = positions['C']['entry']
         c_click_x, c_click_y = c_entry_x - cx, c_entry_y - cy
+        d_title = positions['D']['title']
+        dx, dy, dw, dh = window_size(d_title)
+        d_entry_x, d_entry_y = positions['D']['entry']
+        d_click_x, d_click_y = d_entry_x - dx, d_entry_y - dy
         target_cases = [
             {'action': 'focus', 'window': c_visible, 'screenshot': False},
             {'action': 'screen', 'window': c_visible},
@@ -212,6 +216,13 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
             {'action': 'focus', 'app': 'python', 'screenshot': False},
             {'action': 'type', 'text': 'zero-width target', 'app': 'python',
              'screenshot': False},
+            # A batch must pin the window it resolved, not the title: typing
+            # into D retitles it, and the next step must still reach D.
+            {'action': 'screen', 'window': d_title},
+            {'window': d_title, 'steps': [
+                {'action': 'click', 'x': d_click_x, 'y': d_click_y},
+                {'action': 'type', 'text': 'retitled'},
+                {'action': 'type', 'text': '-still-targeted'}]},
         ]
         (directory / 'target_cases.json').write_text(
             json.dumps(target_cases), encoding='utf-8')
@@ -237,12 +248,26 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
         assert not target_rows[5]['failed'], target_rows[5]
         assert 'Input Fixture C' in target_rows[5]['output'], \
             'app-targeted typing did not reach fixture C'
+        assert not target_rows[6]['failed'], target_rows[6]
+        assert frame(target_rows[6]) == (dw, dh), (frame(target_rows[6]), (dw, dh))
+        assert not target_rows[7]['failed'], target_rows[7]
+        assert target_rows[7]['images'] == 1, \
+            'the batch screenshot did not use the pinned window'
+        assert 'step 2 (type)' in target_rows[7]['output'] and \
+            'step 3 (type)' in target_rows[7]['output'], target_rows[7]
         state = json.loads((directory / 'state.json').read_text(encoding='utf-8'))
         deadline = time.monotonic() + 3
         while state['C']['text'] != 'zero-width target' and time.monotonic() < deadline:
             time.sleep(0.05)
             state = json.loads((directory / 'state.json').read_text(encoding='utf-8'))
         assert state['C']['text'] == 'zero-width target', state
+        deadline = time.monotonic() + 3
+        while state['D']['title'] != 'retitled-still-targeted' and \
+                time.monotonic() < deadline:
+            time.sleep(0.05)
+            state = json.loads((directory / 'state.json').read_text(encoding='utf-8'))
+        assert state['D']['text'] == 'retitled-still-targeted', state['D']
+        assert state['D']['title'] == 'retitled-still-targeted', state['D']
 
         state = json.loads((directory / 'state.json').read_text(encoding='utf-8'))
         deadline = time.monotonic() + 3
@@ -255,7 +280,8 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
               'app names filter the list, a frame-relative click lands, a '
               'minimized window is restored for capture without stealing focus, '
               'focus accepts `window`, zero-width title characters are ignored, '
-              'and focus/input target an app by name')
+              'focus/input target an app by name, and a batch keeps its window '
+              'after the title changes')
 
     finally:
         (directory / 'stop').touch()

@@ -32,15 +32,27 @@ windows = {}
 # Windows window title ("Microsoft\u200b Edge"): the visible text must still be
 # matchable by title.
 titles = {'A': 'Aurora Input Fixture A', 'B': 'Aurora Input Fixture B',
-          'C': 'Aurora\u200b Input Fixture C'}
-for index, name in enumerate(('A', 'B', 'C')):
+          'C': 'Aurora\u200b Input Fixture C', 'D': 'Aurora Input Fixture D'}
+origins = {'A': (40, 160), 'B': (390, 160), 'C': (740, 160), 'D': (40, 340)}
+for name in ('A', 'B', 'C', 'D'):
     window = tk.Toplevel(root)
     window.title(titles[name])
-    window.geometry(f'300x150+{40 + index * 350}+160')
+    x, y = origins[name]
+    window.geometry(f'300x150+{x}+{y}')
     window.attributes('-topmost', True)
-    entry = tk.Entry(window)
+    state = {'window': window, 'clicks': 0}
+    if name == 'D':
+        # Typing into D retitles it, so a pinned batch target must survive the
+        # title change between steps (a browser title changes on navigation).
+        title_var = tk.StringVar(value='')
+        def retitle(*_args, window=window, title_var=title_var):
+            window.title(title_var.get() or titles['D'])
+        title_var.trace_add('write', retitle)
+        entry = tk.Entry(window, textvariable=title_var)
+    else:
+        entry = tk.Entry(window)
     entry.pack(padx=20, pady=20, fill='x')
-    state = {'window': window, 'entry': entry, 'clicks': 0}
+    state['entry'] = entry
     def clicked(state=state):
         state['clicks'] += 1
     button = tk.Button(window, text='Fixture-only button', command=clicked)
