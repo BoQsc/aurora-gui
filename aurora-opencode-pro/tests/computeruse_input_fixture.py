@@ -28,9 +28,14 @@ root.configure(background='#202020')
 root.attributes('-topmost', True)
 root.update()
 windows = {}
-for index, name in enumerate(('A', 'B')):
+# Window C carries a zero-width space, like the one Chromium puts in its
+# Windows window title ("Microsoft\u200b Edge"): the visible text must still be
+# matchable by title.
+titles = {'A': 'Aurora Input Fixture A', 'B': 'Aurora Input Fixture B',
+          'C': 'Aurora\u200b Input Fixture C'}
+for index, name in enumerate(('A', 'B', 'C')):
     window = tk.Toplevel(root)
-    window.title('Aurora Input Fixture ' + name)
+    window.title(titles[name])
     window.geometry(f'300x150+{40 + index * 350}+160')
     window.attributes('-topmost', True)
     entry = tk.Entry(window)

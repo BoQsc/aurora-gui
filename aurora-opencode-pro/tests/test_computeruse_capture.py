@@ -185,12 +185,64 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
         assert a_title in minimized_rows[1]['output'], minimized_rows[1]
         assert minimized_rows[1]['foreground_unchanged'], minimized_rows[1]
         assert minimized_rows[2]['failed'], minimized_rows[2]
-        assert 'Name the target window/title' in minimized_rows[2]['output'], \
+        assert 'focus requires' in minimized_rows[2]['output'] and \
+            '`app`' in minimized_rows[2]['output'], \
             minimized_rows[2]
         # A second capture of the now-restored window is a plain capture.
         assert not minimized_rows[3]['failed'], minimized_rows[3]
         assert frame(minimized_rows[3]) == (bw, bh), (frame(minimized_rows[3]), (bw, bh))
         assert 'restored from minimized' not in minimized_rows[3]['output'], minimized_rows[3]
+
+        # Titles carry invisible format characters (Chromium puts a zero-width
+        # space in its Windows title) and a browser's title changes when it
+        # navigates. The name a person reads must still resolve, and an app name
+        # must work for input targeting.
+        c_title = positions['C']['title']
+        c_visible = c_title.replace('\u200b', '')
+        assert c_visible != c_title, 'fixture C did not keep its zero-width space'
+        cx, cy, cw, ch = window_size(c_title)
+        c_entry_x, c_entry_y = positions['C']['entry']
+        c_click_x, c_click_y = c_entry_x - cx, c_entry_y - cy
+        target_cases = [
+            {'action': 'focus', 'window': c_visible, 'screenshot': False},
+            {'action': 'screen', 'window': c_visible},
+            {'action': 'screen', 'list_windows': True, 'title': c_visible},
+            {'action': 'click', 'window': c_visible, 'x': c_click_x,
+             'y': c_click_y, 'screenshot': False},
+            {'action': 'focus', 'app': 'python', 'screenshot': False},
+            {'action': 'type', 'text': 'zero-width target', 'app': 'python',
+             'screenshot': False},
+        ]
+        (directory / 'target_cases.json').write_text(
+            json.dumps(target_cases), encoding='utf-8')
+        run = subprocess.run([str(driver), str(directory / 'target_cases.json'),
+            str(directory)], capture_output=True, text=True, encoding='utf-8',
+            timeout=60)
+        assert run.returncode == 0, (run.returncode, run.stdout, run.stderr)
+        target_rows = [json.loads(line) for line in run.stdout.splitlines()]
+        assert len(target_rows) == len(target_cases), target_rows
+        assert not target_rows[0]['failed'], target_rows[0]
+        assert 'Input Fixture C' in target_rows[0]['output'], target_rows[0]
+        assert not target_rows[1]['failed'], target_rows[1]
+        assert frame(target_rows[1]) == (cw, ch), (frame(target_rows[1]), (cw, ch))
+        assert not target_rows[2]['failed'] and target_rows[2]['images'] == 0, \
+            target_rows[2]
+        assert 'Input Fixture C' in target_rows[2]['output'], \
+            'the title filter did not ignore the zero-width space'
+        assert not target_rows[3]['failed'], target_rows[3]
+        assert 'Input Fixture C' in target_rows[3]['output'], target_rows[3]
+        assert not target_rows[4]['failed'], target_rows[4]
+        assert 'Input Fixture C' in target_rows[4]['output'], \
+            'app focus did not resolve the foreground fixture'
+        assert not target_rows[5]['failed'], target_rows[5]
+        assert 'Input Fixture C' in target_rows[5]['output'], \
+            'app-targeted typing did not reach fixture C'
+        state = json.loads((directory / 'state.json').read_text(encoding='utf-8'))
+        deadline = time.monotonic() + 3
+        while state['C']['text'] != 'zero-width target' and time.monotonic() < deadline:
+            time.sleep(0.05)
+            state = json.loads((directory / 'state.json').read_text(encoding='utf-8'))
+        assert state['C']['text'] == 'zero-width target', state
 
         state = json.loads((directory / 'state.json').read_text(encoding='utf-8'))
         deadline = time.monotonic() + 3
@@ -202,7 +254,9 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
               'named window capture works, the window list lets the agent choose, '
               'app names filter the list, a frame-relative click lands, a '
               'minimized window is restored for capture without stealing focus, '
-              'and focus accepts `window`')
+              'focus accepts `window`, zero-width title characters are ignored, '
+              'and focus/input target an app by name')
+
     finally:
         (directory / 'stop').touch()
         try:

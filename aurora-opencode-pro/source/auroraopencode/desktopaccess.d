@@ -43,7 +43,8 @@ string desktopCallError(const ref DesktopRoute route, const JSONValue value,
     const action = field(value, "action").toLower();
     const inputMode = field(value, "input_mode").toLower();
     const target = field(value, "window").length ? field(value, "window") :
-        field(value, "title").length ? field(value, "title") : inheritedTarget;
+        field(value, "title").length ? field(value, "title") :
+        field(value, "app").length ? field(value, "app") : inheritedTarget;
     if (action == "screen")
     {
         if ("steps" in value.object) return desktopPolicyRefusalPrefix ~ "Screen observation cannot contain input steps.";
@@ -77,8 +78,10 @@ string desktopCallError(const ref DesktopRoute route, const JSONValue value,
                 {
                     const window = field(step, "window");
                     const title = field(step, "title");
+                    const app = field(step, "app");
                     if (window.length) batchTarget = window;
                     else if (title.length) batchTarget = title;
+                    else if (app.length) batchTarget = app;
                 }
             }
             return "";
@@ -97,7 +100,7 @@ string desktopCallError(const ref DesktopRoute route, const JSONValue value,
     // Keyboard input may follow a click/focus that already established a
     // non-ambient target; the committed window is that explicit evidence.
     if (!target.length && !committedTarget)
-        return desktopPolicyRefusalPrefix ~ "Name the target window/title before desktop input; do not use ambient foreground focus.";
+        return desktopPolicyRefusalPrefix ~ "Name the target window/title/app before desktop input; do not use ambient foreground focus.";
     return "";
 }
 
@@ -106,7 +109,7 @@ string desktopRoutePrompt(const ref DesktopRoute route)
     return "Desktop routing: " ~ (route.reason.length ? route.reason :
         "Use files, APIs, CLI and headless checks; this request has no established need for computer use.") ~
         " Computer use is optional, never a routine verification prerequisite. " ~
-        "When necessary, observe the relevant window, target input by window/title, and verify the application's actual response. " ~
+        "When necessary, observe the relevant window, target input by window/title/app, and verify the application's actual response. " ~
         "Native mouse and keyboard control is the primary mode; ghost mouse mode is the opt-in background-input mode and never moves the real pointer. " ~
         "Do not build scripts that bypass these rules. " ~
         "A policy refusal calls for a different route, not retries of the refused action or a request to press Continue.\n";

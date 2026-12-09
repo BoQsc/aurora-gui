@@ -97,7 +97,9 @@ int main()
     check(desktopCallError(r, parseJSON(`{"action":"type"}`), "", false, true) == "",
         "keyboard input inherits a committed click target");
     check(desktopCallError(r, parseJSON(`{"action":"type","window":"Editor","input_mode":"native"}`)) == "", "native is the default mode");
-    check(desktopCallError(r, parseJSON(`{"action":"type","window":"Editor","input_mode":"virtual"}`)).length > 0, "virtual input requires ghost mouse mode");
+    check(desktopCallError(r, parseJSON(`{"action":"type","input_mode":"virtual"}`)).length > 0, "virtual input requires ghost mouse mode");
+    check(desktopCallError(r, parseJSON(`{"action":"type","app":"editor"}`)) == "",
+        "an app name is a named input target");
     check(desktopCallError(r, parseJSON(`{"action":"screen","full_screen":true}`)) == "",
         "granted observation may capture the whole desktop");
     check(desktopCallError(r, parseJSON(`{"action":"screen","list_windows":true}`)) == "",
@@ -115,6 +117,8 @@ int main()
     check(desktopCallError(r, parseJSON(`{"window":"Editor","steps":[{"action":"type","text":"Hello"}]}`)) == "", "batch inherits named target");
     check(desktopCallError(r, parseJSON(`{"action":"steps","steps":[{"action":"focus","title":"Editor"},{"action":"key","name":"ctrl+a"}]}`)) == "",
         "a batch target named by an earlier step is inherited");
+    check(desktopCallError(r, parseJSON(`{"action":"steps","steps":[{"action":"focus","app":"editor"},{"action":"key","name":"ctrl+a"}]}`)) == "",
+        "a batch inherits a target named by app");
     check(desktopCallError(r, parseJSON(`{"action":"steps","steps":[{"action":"key","name":"ctrl+a"}]}`)).startsWith(desktopPolicyRefusalPrefix),
         "a batch still needs a target before its first input");
     check(desktopNativeInputAllowed(r, false), "native input is allowed for an authorized route");

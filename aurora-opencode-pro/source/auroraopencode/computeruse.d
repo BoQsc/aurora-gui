@@ -269,6 +269,9 @@ public struct ComputerUseContext
 }
 private ComputerUseContext _threadComputerContext;
 private string _desktopInputWindow;
+// A batch may target by process name instead of a mutable title. Kept beside
+// the title so every primitive step inherits the same identity.
+private string _desktopInputApp;
 private bool _releasingHeldInputs;
 private bool computerUseCancelled()
 { return _threadComputerContext.cancelled !is null && _threadComputerContext.cancelled(); }
@@ -429,7 +432,7 @@ public OpenCodeToolDef[] experimentalComputerUseTools()
             "Python or AutoHotkey input scripts to click, type, drag or scroll. " ~
             "Drive the local desktop like a person at the keyboard: `screen` " ~
             "suggests one window - the input target, or the one named with " ~
-            "`window`/`title` - which keeps unrelated content out of the frame. " ~
+            "`window`/`title`/`app` - which keeps unrelated content out of the frame. " ~
             "Choosing that window, a different one, or, when the task needs " ~
             "the whole desktop, `full_screen:true` is yours to decide from " ~
             "what the task needs. " ~
@@ -451,15 +454,16 @@ public OpenCodeToolDef[] experimentalComputerUseTools()
             "to `right_click`. A blocked retry returns a target crop plus an " ~
             "instruction strip; map crop pixels using the reported desktop origin. " ~
             "`focus` brings a window to the front by title " ~
-            "substring, and every action reports the window it landed in so " ~
+            "substring (invisible format characters are ignored) or `app` " ~
+            "name, and every action reports the window it landed in so " ~
             "you can tell where input actually went. INPUT IS TARGETED: every " ~
             "action that sends input resolves a target window first - an " ~
-            "explicit `window`/`title` argument, else the target you last " ~
+            "explicit `window`/`title`/`app` argument, else the target you last " ~
             "committed with `focus` or a click, else the current foreground - " ~
             "and REFUSES (does nothing, with an error) when the only candidate " ~
             "would be this app's own window or when no window can be resolved. " ~
             "So `type`/`key` never leak into the wrong app: to be sure, pass " ~
-            "`window` (or `focus` first), and a click always reports which " ~
+            "`window` (or `app`, or `focus` first), and a click always reports which " ~
             "window it hit. `macro` runs a named sequence of " ~
             "steps from computer-macros.json in the workspace - one call, no " ~
             "per-action reasoning, for learned routines; `loop` repeats a " ~
@@ -492,7 +496,7 @@ public OpenCodeToolDef[] experimentalComputerUseTools()
             "not an application response. Native mouse and keyboard control is the default. The Settings switch selects one input mode for every call; a call cannot mix native pointer actions with ghost posted input. Ghost mouse mode is available only while its Settings switch is on; it queues window messages for the target window without moving the real pointer. " ~
             "Verify progress in the latest " ~
             "screenshot; never treat an attempted action as proof of success. Windows only.",
-            `{"type":"object","properties":{"input_mode":{"type":"string","enum":["native","virtual"],"description":"Input mode for this call and its batch/nested actions. The mode is selected once in Settings: Native is the default and sends real OS mouse and keyboard input. Virtual (ghost mouse mode) queues window messages for the target window, does not move the real pointer, and is available only while ghost mouse mode is enabled in Settings. This argument may only confirm that Settings mode; a call cannot switch modes or mix native and virtual actions. Application response must be verified. Omit input_mode to use the Settings mode. Nested calls inherit the mode."},"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"],"description":"Action to perform; omit when using steps"},"x":{"type":"integer","description":"Screenshot x (click/double_click/right_click/mouse_move/drag/scroll)"},"y":{"type":"integer","description":"Screenshot y (click/double_click/right_click/mouse_move/drag/scroll)"},"x2":{"type":"integer","description":"Drag end x (screenshot pixels)"},"y2":{"type":"integer","description":"Drag end y (screenshot pixels)"},"text":{"type":"string","description":"Text to type (type); a newline presses Enter"},"name":{"type":"string","description":"Key for key/key_down/key_up (e.g. \"enter\", \"shift\", \"t\", \"ctrl+s\"; key_down key_up hold it until the matching key_up) OR the macro name for macro"},"amount":{"type":"integer","description":"Scroll wheel delta; negative scrolls down (default -120)"},"duration_ms":{"type":"integer","description":"wait: full dwell 1..10000 ms (default 1000); drag: movement duration (default 400)"},"button":{"type":"string","enum":["left","right","middle"],"description":"click/double_click/drag: mouse button (default left); right_click always uses right"},"title":{"type":"string","description":"focus: window title substring to bring to the front, e.g. \"Notepad\"; screen: same as window"},"window":{"type":"string","description":"Window title substring: input (type/key/click/drag) is focused there; screen captures that window, or filters the list_windows list by title; subagent binds the loop to it"},"app":{"type":"string","description":"screen: case-insensitive process/app name filter, e.g. notepad or chrome. With list_windows it filters the list; without it, the capture targets that app's topmost window"},"full_screen":{"type":"boolean","description":"screen: capture the whole desktop instead of one window. Window capture is only the default suggestion; choose the full screen whenever the task needs multiple windows or the desktop as a whole"},"list_windows":{"type":"boolean","description":"screen: return matching visible windows (title, app, size, minimized state) so you can choose one with window, without capturing an image; filter with app or window/title, or leave it unfiltered"},"repeat":{"type":"integer","description":"macro: how many times to run the sequence (default 1, max 64)"},"delay_ms":{"type":"integer","description":"macro: pause between repeats, in ms"},"seconds":{"type":"integer","description":"loop/subagent: time budget in seconds (loop default 10; subagent default 60)"},"task":{"type":"string","description":"subagent: the goal for the nested computer-use loop"},"max_steps":{"type":"integer","description":"subagent: how many model steps the nested loop may take (default 4, max 16)"},"frame":{"type":"string","enum":["full","half","quarter","tiny","diff"],"description":"subagent: per-step view - full/half/quarter (downscaled) or diff (only changed tiles at native scale with origins, fastest + most accurate coordinates; default half)"},"model":{"type":"string","description":"subagent: explicit model override; omission uses the selected application model"},"reasoning":{"type":"string","enum":["none","default"],"description":"subagent: per-call override - none (fast) or default (slower, better spatial judgement); omit to use the operator's Computer use Thinking level"},"region":{"type":"object","description":"screen: crop {x,y,w,h} in desktop pixels for a zoomed detail view of one area; add the reported frame offset to a point read in the crop","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"w":{"type":"integer"},"h":{"type":"integer"}}},"timeout_ms":{"type":"integer","description":"wait_for_change: how long to wait for the screen to change (default 5000)"},"interval_ms":{"type":"integer","description":"wait_for_change: how often to re-check, in ms (default 250)"},"screenshot":{"type":"boolean","description":"Return a fresh screenshot after the action(s) as an image"},"steps":{"type":"array","maxItems":32,"description":"Actions run in order in this one call, followed by a single screenshot","items":{"type":"object","properties":{"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"]},"x":{"type":"integer"},"y":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"text":{"type":"string"},"name":{"type":"string"},"amount":{"type":"integer"},"duration_ms":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"description":"Mouse button for click/double_click/drag (default left); right_click uses right"},"title":{"type":"string"},"window":{"type":"string"},"repeat":{"type":"integer"},"delay_ms":{"type":"integer"},"seconds":{"type":"integer"},"task":{"type":"string"},"max_steps":{"type":"integer"},"frame":{"type":"string"},"model":{"type":"string"},"region":{"type":"object"},"timeout_ms":{"type":"integer"},"interval_ms":{"type":"integer"}},"required":["action"]}}},"required":[]}`
+            `{"type":"object","properties":{"input_mode":{"type":"string","enum":["native","virtual"],"description":"Input mode for this call and its batch/nested actions. The mode is selected once in Settings: Native is the default and sends real OS mouse and keyboard input. Virtual (ghost mouse mode) queues window messages for the target window, does not move the real pointer, and is available only while ghost mouse mode is enabled in Settings. This argument may only confirm that Settings mode; a call cannot switch modes or mix native and virtual actions. Application response must be verified. Omit input_mode to use the Settings mode. Nested calls inherit the mode."},"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"],"description":"Action to perform; omit when using steps"},"x":{"type":"integer","description":"Screenshot x (click/double_click/right_click/mouse_move/drag/scroll)"},"y":{"type":"integer","description":"Screenshot y (click/double_click/right_click/mouse_move/drag/scroll)"},"x2":{"type":"integer","description":"Drag end x (screenshot pixels)"},"y2":{"type":"integer","description":"Drag end y (screenshot pixels)"},"text":{"type":"string","description":"Text to type (type); a newline presses Enter"},"name":{"type":"string","description":"Key for key/key_down/key_up (e.g. \"enter\", \"shift\", \"t\", \"ctrl+s\"; key_down key_up hold it until the matching key_up) OR the macro name for macro"},"amount":{"type":"integer","description":"Scroll wheel delta; negative scrolls down (default -120)"},"duration_ms":{"type":"integer","description":"wait: full dwell 1..10000 ms (default 1000); drag: movement duration (default 400)"},"button":{"type":"string","enum":["left","right","middle"],"description":"click/double_click/drag: mouse button (default left); right_click always uses right"},"title":{"type":"string","description":"focus: window title substring to bring to the front, e.g. \"Notepad\"; screen (and input actions) treat it like window; matching ignores invisible format characters and extra whitespace"},"window":{"type":"string","description":"Window title substring (case-insensitive; invisible format characters and extra whitespace are ignored): input (type/key/click/drag) targets it; screen captures that window, or filters the list_windows list by title; subagent binds the loop to it. A browser's tab title changes on navigation; name app instead when that matters"},"app":{"type":"string","description":"Case-insensitive process/app name, e.g. notepad or chrome: screen/list_windows filter or target that app's topmost window; input actions (focus/click/drag/type/key/scroll) use it when no window/title is given, and it stays valid across browser navigation"},"full_screen":{"type":"boolean","description":"screen: capture the whole desktop instead of one window. Window capture is only the default suggestion; choose the full screen whenever the task needs multiple windows or the desktop as a whole"},"list_windows":{"type":"boolean","description":"screen: return matching visible windows (title, app, size, minimized state) so you can choose one with window, without capturing an image; filter with app or window/title, or leave it unfiltered"},"repeat":{"type":"integer","description":"macro: how many times to run the sequence (default 1, max 64)"},"delay_ms":{"type":"integer","description":"macro: pause between repeats, in ms"},"seconds":{"type":"integer","description":"loop/subagent: time budget in seconds (loop default 10; subagent default 60)"},"task":{"type":"string","description":"subagent: the goal for the nested computer-use loop"},"max_steps":{"type":"integer","description":"subagent: how many model steps the nested loop may take (default 4, max 16)"},"frame":{"type":"string","enum":["full","half","quarter","tiny","diff"],"description":"subagent: per-step view - full/half/quarter (downscaled) or diff (only changed tiles at native scale with origins, fastest + most accurate coordinates; default half)"},"model":{"type":"string","description":"subagent: explicit model override; omission uses the selected application model"},"reasoning":{"type":"string","enum":["none","default"],"description":"subagent: per-call override - none (fast) or default (slower, better spatial judgement); omit to use the operator's Computer use Thinking level"},"region":{"type":"object","description":"screen: crop {x,y,w,h} in desktop pixels for a zoomed detail view of one area; add the reported frame offset to a point read in the crop","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"w":{"type":"integer"},"h":{"type":"integer"}}},"timeout_ms":{"type":"integer","description":"wait_for_change: how long to wait for the screen to change (default 5000)"},"interval_ms":{"type":"integer","description":"wait_for_change: how often to re-check, in ms (default 250)"},"screenshot":{"type":"boolean","description":"Return a fresh screenshot after the action(s) as an image"},"steps":{"type":"array","maxItems":32,"description":"Actions run in order in this one call, followed by a single screenshot","items":{"type":"object","properties":{"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"]},"x":{"type":"integer"},"y":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"text":{"type":"string"},"name":{"type":"string"},"amount":{"type":"integer"},"duration_ms":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"description":"Mouse button for click/double_click/drag (default left); right_click uses right"},"title":{"type":"string"},"window":{"type":"string"},"app":{"type":"string"},"repeat":{"type":"integer"},"delay_ms":{"type":"integer"},"seconds":{"type":"integer"},"task":{"type":"string"},"max_steps":{"type":"integer"},"frame":{"type":"string"},"model":{"type":"string"},"region":{"type":"object"},"timeout_ms":{"type":"integer"},"interval_ms":{"type":"integer"}},"required":["action"]}}},"required":[]}`
         ),
     ];
 }
@@ -653,10 +657,17 @@ private ComputerUseResult experimentalComputerUseExecuteLocked(string args,
         hasCommittedInputTarget());
     if (routeError.length) return failedResult(routeError);
     const previousTarget = _desktopInputWindow;
-    scope (exit) _desktopInputWindow = previousTarget;
+    const previousApp = _desktopInputApp;
+    scope (exit)
+    {
+        _desktopInputWindow = previousTarget;
+        _desktopInputApp = previousApp;
+    }
     auto target = jsonString(value, "window");
     if (!target.length) target = jsonString(value, "title");
     if (target.length) _desktopInputWindow = target;
+    const app = strip(toLower(jsonString(value, "app")));
+    if (app.length) _desktopInputApp = app;
 
     version (Windows)
     {
@@ -2424,15 +2435,15 @@ version (Windows)
     {
         visibleWindows.length = 0;
         EnumWindows(cast(void*) &collectVisibleWindowProc, 0);
-        const appNeedle = strip(toLower(appFilter));
-        const titleNeedle = strip(toLower(titleFilter));
+        const appNeedle = windowMatchKey(appFilter);
+        const titleNeedle = windowMatchKey(titleFilter);
         VisibleWindow[] matches;
         foreach (entry; visibleWindows)
         {
             if (appNeedle.length &&
-                indexOf(toLower(entry.app), appNeedle) < 0) continue;
+                indexOf(windowMatchKey(entry.app), appNeedle) < 0) continue;
             if (titleNeedle.length &&
-                indexOf(toLower(entry.title), titleNeedle) < 0) continue;
+                indexOf(windowMatchKey(entry.title), titleNeedle) < 0) continue;
             matches ~= entry;
         }
         if (matches.length == 0)
@@ -2474,15 +2485,16 @@ version (Windows)
     }
 
     /// Topmost visible window whose process name contains `app`
-    /// (case-insensitive). Used by an app-filtered capture.
+    /// (case-insensitive). Used by app-filtered capture and by input actions that
+    /// target an app instead of a title that changes on navigation.
     private void* findTopWindowByApp(string app)
     {
-        const needle = strip(toLower(app));
+        const needle = windowMatchKey(app);
         if (needle.length == 0) return null;
         visibleWindows.length = 0;
         EnumWindows(cast(void*) &collectVisibleWindowProc, 0);
         foreach (entry; visibleWindows)
-            if (indexOf(toLower(entry.app), needle) >= 0)
+            if (indexOf(windowMatchKey(entry.app), needle) >= 0)
                 return entry.hwnd;
         return null;
     }
@@ -2832,28 +2844,42 @@ version (Windows)
     }
 
     /// Resolve the window an input action should reach, in priority order:
-    ///   1. an explicit `window`/`title` argument, focused now;
+    ///   1. an explicit `window`/`title` argument, or `app` name, focused now;
     ///   2. the committed target (from `focus`, a prior click, or `window`);
     ///   3. the current foreground window, if it is not this app's.
+    /// A title is a moving identity in a browser; when it stops matching, the
+    /// named app is still the same target.
     /// Returns null when nothing safe can be resolved, which callers turn into a
     /// refusal rather than injecting input blindly. `why` explains the choice.
-    private void* resolveInputTarget(string explicitTitle, out string why)
+    private void* resolveInputTarget(string explicitTitle, out string why,
+        string explicitApp = "")
     {
-        if (explicitTitle.length > 0)
+        const app = strip(toLower(explicitApp));
+        if (explicitTitle.length > 0 || app.length > 0)
         {
-            auto hwnd = findTopWindow(strip(toLower(explicitTitle)));
+            void* hwnd;
+            if (explicitTitle.length > 0) hwnd = findTopWindow(explicitTitle);
+            if (hwnd is null && app.length > 0) hwnd = findTopWindowByApp(app);
             if (hwnd is null)
             {
-                why = "no visible window matches \"" ~ explicitTitle ~ "\"";
+                why = explicitTitle.length && app.length
+                    ? "no visible window matches \"" ~ explicitTitle ~
+                        "\" or belongs to app \"" ~ explicitApp ~ "\""
+                    : explicitTitle.length
+                        ? "no visible window matches \"" ~ explicitTitle ~ "\""
+                        : "no visible window belongs to app \"" ~ explicitApp ~ "\"";
                 return null;
             }
             if (!targetUsable(hwnd))
             {
-                why = "the window matching \"" ~ explicitTitle ~
+                why = "the window matching \"" ~
+                    (explicitTitle.length ? explicitTitle : explicitApp) ~
                     "\" is this app's own window";
                 return null;
             }
-            commitInputTarget(hwnd, "explicit window \"" ~ explicitTitle ~ "\"");
+            commitInputTarget(hwnd, explicitTitle.length
+                ? "explicit window \"" ~ explicitTitle ~ "\""
+                : "explicit app \"" ~ explicitApp ~ "\"");
             why = null;
             return hwnd;
         }
@@ -2966,13 +2992,20 @@ version (Windows)
     /// Returns the target, or null when none can be resolved safely - callers
     /// then refuse the action instead of typing into an arbitrary window.
     private void* ensureInputTarget(string explicitTitle = "",
-        bool showPointer = true)
+        bool showPointer = true, string explicitApp = "")
     {
         // Background keyboard input must never activate a foreground window.
         // Resolve the explicit target, then keep its posted-message route.
         string why;
-        auto hwnd = resolveInputTarget(explicitTitle, why);
-        if (hwnd is null) return null;
+        auto hwnd = resolveInputTarget(explicitTitle, why, explicitApp);
+        if (hwnd is null)
+        {
+            // Keep the reason: the generic refusal otherwise hides whether a
+            // title went stale, the app was missing, or the window was our own.
+            if (why.length && computerUseInputError.length == 0)
+                computerUseInputError = "Error: " ~ why;
+            return null;
+        }
         if (virtualPointerActive) return hwnd;
         bool activated;
         if (GetForegroundWindow() !is hwnd)
@@ -3166,12 +3199,13 @@ version (Windows)
         return vk;
     }
 
-    private ComputerUseResult runHoldKey(string keyName, bool up, string window = "")
+    private ComputerUseResult runHoldKey(string keyName, bool up, string window = "",
+        string app = "")
     {
         const vk = resolveHoldKey(keyName);
         if (vk == 0)
             return failedResult("Error: unknown key '" ~ keyName ~ "'.");
-        if (ensureInputTarget(window) is null)
+        if (ensureInputTarget(window, true, app) is null)
             return failedResult(inputTargetRefusal());
         if (!sendKeyEvent(vk, up)) return failedResult(inputTargetRefusal());
         heldKeys[vk & 0xFF] = !up;
@@ -3276,13 +3310,44 @@ version (Windows)
         return windowTitleOf(GetForegroundWindow());
     }
 
+    /// Canonical form used to compare window titles. Chromium adds a zero-width
+    /// space to its Windows title ("Microsoft\u200B Edge") and other apps use
+    /// related format characters, so a literal substring match on the visible
+    /// text fails. Ignore invisible format characters and collapse whitespace
+    /// runs before comparing; the model names what it can actually see.
+    private string windowMatchKey(string text)
+    {
+        import std.uni : isWhite;
+        import std.utf : toUTF8;
+        auto codepoints = appender!(dchar[])();
+        bool pendingSpace;
+        foreach (dchar c; toLower(text))
+        {
+            if (c == '\u200B' || c == '\u200C' || c == '\u200D' ||
+                c == '\uFEFF')
+                continue;
+            if (c == '\u00A0' || isWhite(c))
+            {
+                pendingSpace = codepoints.data.length > 0;
+                continue;
+            }
+            if (pendingSpace)
+            {
+                codepoints.put(' ');
+                pendingSpace = false;
+            }
+            codepoints.put(c);
+        }
+        return toUTF8(codepoints.data);
+    }
+
     private extern (Windows) int enumWindowsProc(void* hwnd, LPARAM)
     {
         try
         {
             if (IsWindowVisible(hwnd))
             {
-                const title = strip(toLower(windowTitleOf(hwnd)));
+                const title = windowMatchKey(windowTitleOf(hwnd));
                 if (title.length > 0 && findNeedle.length > 0 &&
                     indexOf(title, findNeedle) >= 0)
                 {
@@ -3306,10 +3371,11 @@ version (Windows)
     }
 
     /// First visible top-level window whose title contains `needle`
-    /// (case-insensitive). null when nothing matches.
+    /// (case-insensitive; invisible format characters and whitespace runs are
+    /// ignored). null when nothing matches.
     private void* findTopWindow(string needle)
     {
-        findNeedle = strip(toLower(needle));
+        findNeedle = windowMatchKey(needle);
         findResult = null;
         findExact = false;
         findTitleLength = size_t.max;
@@ -3362,9 +3428,11 @@ version (Windows)
     /// Type `text` into the resolved input target. Returns false (and injects
     /// nothing) when no safe target can be resolved, so text can never land in
     /// this app's own window or an unknown one.
-    private bool typeText(string text, string explicitWindow = "")
+    private bool typeText(string text, string explicitWindow = "",
+        string explicitApp = "")
     {
-        if (ensureInputTarget(explicitWindow) is null) return false;
+        if (ensureInputTarget(explicitWindow, true, explicitApp) is null)
+            return false;
         if (virtualPointerActive) return virtualTypeText(text);
         foreach (dchar c; text)
         {
@@ -3419,9 +3487,10 @@ version (Windows)
     /// Press a key chord in the resolved input target. Returns false (injecting
     /// nothing) when no safe target can be resolved.
     private bool pressChord(ushort[] modifiers, ushort vk,
-        string explicitWindow = "")
+        string explicitWindow = "", string explicitApp = "")
     {
-        if (ensureInputTarget(explicitWindow) is null) return false;
+        if (ensureInputTarget(explicitWindow, true, explicitApp) is null)
+            return false;
         return injectChord(modifiers, vk);
     }
 
@@ -3474,7 +3543,8 @@ version (Windows)
         }
     }
 
-    private ComputerUseResult runKey(string keyName, string window = "")
+    private ComputerUseResult runKey(string keyName, string window = "",
+        string app = "")
     {
         auto parts = keyName.toLower.split("+");
         if (parts.length == 0 || strip(parts[$ - 1]).length == 0)
@@ -3494,7 +3564,7 @@ version (Windows)
         if (vk == 0) vk = vkForToken(last);
         if (vk == 0)
             return failedResult("Error: unknown key '" ~ last ~ "'.");
-        if (!pressChord(modifiers, vk, window))
+        if (!pressChord(modifiers, vk, window, app))
             return failedResult(inputTargetRefusal());
         return succeededResult("Sent key \"" ~ keyName ~ "\"; application response is unverified.");
     }
@@ -3513,7 +3583,11 @@ version (Windows)
             return "Error: the nested loop's target window closed. Stop and report the blocker.";
         auto title = jsonString(value, "window");
         if (!title.length) title = jsonString(value, "title");
+        const app = strip(toLower(jsonString(value, "app")));
         if (title.length && findTopWindow(title) !is computerUseNestedTarget)
+            return "Error: input cannot leave the nested loop's target window.";
+        if (!title.length && app.length &&
+            findTopWindowByApp(app) !is computerUseNestedTarget)
             return "Error: input cannot leave the nested loop's target window.";
         const key = strip(toLower(jsonString(value, "name")));
         if (action == "key" || action == "key_down")
@@ -3564,8 +3638,14 @@ version (Windows)
         if (computerUseCancelled() || computerUseAbortActive()) return failedResult("Stopped before the desktop action.");
         // Loaded macros and nested model calls pass this guard too. Supply the
         // batch target explicitly so primitives never drift to ambient focus.
-        if (!jsonString(value, "window").length && !jsonString(value, "title").length && _desktopInputWindow.length)
-            value["window"] = _desktopInputWindow;
+        // An app-scoped batch keeps its process identity; a title would go
+        // stale the moment the target navigates.
+        if (!jsonString(value, "window").length && !jsonString(value, "title").length &&
+            !jsonString(value, "app").length)
+        {
+            if (_desktopInputWindow.length) value["window"] = _desktopInputWindow;
+            else if (_desktopInputApp.length) value["app"] = _desktopInputApp;
+        }
         const routeError = desktopCallError(_threadComputerContext.desktop, value,
             _desktopInputWindow, virtualPointerActive,
             targetUsable(computerUseFocusTarget));
@@ -3587,6 +3667,9 @@ version (Windows)
         // same value across actions.
         string targetWindow = jsonString(value, "window");
         if (targetWindow.length == 0) targetWindow = jsonString(value, "title");
+        // Process/app name: a stable identity across in-app navigation, where a
+        // title substring would stop matching mid-task.
+        const targetApp = strip(toLower(jsonString(value, "app")));
 
         if ((_threadComputerContext.present ? _threadComputerContext.explanationOnly : computerUseExplanationOnly) && action != "screen")
             return failedResult("Error: the latest user request asks for an explanation or diagnosis. " ~
@@ -3659,12 +3742,14 @@ version (Windows)
                 // action understood it.
                 string title = jsonString(value, "window");
                 if (title.length == 0) title = jsonString(value, "title");
-                if (title.length == 0)
-                    return failedResult("Error: focus requires `window` or `title`.");
-                auto hwnd = findTopWindow(title);
+                const app = strip(toLower(jsonString(value, "app")));
+                if (title.length == 0 && app.length == 0)
+                    return failedResult("Error: focus requires `window`, `title` or `app`.");
+                auto hwnd = title.length ? findTopWindow(title) : null;
+                if (hwnd is null && app.length) hwnd = findTopWindowByApp(app);
                 if (hwnd is null)
-                    return failedResult("Error: no visible window matches \"" ~
-                        title ~ "\".");
+                    return failedResult("Error: no visible window matches " ~
+                        (title.length ? "\"" ~ title ~ "\"" : "app \"" ~ app ~ "\"") ~ ".");
                 if (virtualPointerActive && isOwnProcessWindow(hwnd))
                     return failedResult("Error: refusing to target this " ~
                         "app's own window.");
@@ -3683,7 +3768,8 @@ version (Windows)
                 }
                 forceForeground(hwnd);
                 const pointerShown = showPointerOnWindow(hwnd);
-                commitInputTarget(hwnd, "focus \"" ~ title ~ "\"");
+                commitInputTarget(hwnd, "focus \"" ~
+                    (title.length ? title : app) ~ "\"");
                 Thread.sleep(msecs(150));
                 auto foreground = GetForegroundWindow();
                 if (foreground !is hwnd && GetAncestor(foreground, 2) !is hwnd)
@@ -3709,7 +3795,7 @@ version (Windows)
                 if (chosen == "right") { down = MOUSEEVENTF_RIGHTDOWN; up = MOUSEEVENTF_RIGHTUP; }
                 else if (chosen == "middle") { down = MOUSEEVENTF_MIDDLEDOWN; up = MOUSEEVENTF_MIDDLEUP; }
                 return clickActionResult(x, y, action == "double_click" ? 2 : 1,
-                    targetWindow, screenshot, down, up);
+                    targetWindow, screenshot, down, up, targetApp);
             }
             case "mouse_move":
                 if (!moveCursor(x, y)) return failedResult(inputTargetRefusal());
@@ -3718,27 +3804,29 @@ version (Windows)
                     to!string(x) ~ "," ~ to!string(y) ~ ".", screenshot);
             case "drag":
                 return dragActionResult(x, y, x2, y2, durationMs, button,
-                    targetWindow, screenshot);
+                    targetWindow, screenshot, targetApp);
             case "type":
                 if (text.length == 0)
                     return failedResult("Error: type requires `text`.");
-                if (!typeText(text, targetWindow))
+                if (!typeText(text, targetWindow, targetApp))
                     return failedResult(inputTargetRefusal());
                 return withOptionalScreenshot(withActiveWindow("Sent " ~
                     to!string(text.length) ~ " characters to the keyboard target; application response is unverified"), screenshot);
             case "key":
-                return keyResultAction(runKey(keyName, targetWindow), screenshot);
+                return keyResultAction(runKey(keyName, targetWindow, targetApp), screenshot);
             case "key_down":
-                return keyResultAction(runHoldKey(keyName, false, targetWindow), screenshot);
+                return keyResultAction(runHoldKey(keyName, false, targetWindow,
+                    targetApp), screenshot);
             case "key_up":
-                return keyResultAction(runHoldKey(keyName, true, targetWindow), screenshot);
+                return keyResultAction(runHoldKey(keyName, true, targetWindow,
+                    targetApp), screenshot);
             case "scroll":
                 if (virtualPointerActive)
                 {
-                    if (targetWindow.length)
+                    if (targetWindow.length || targetApp.length)
                     {
                         string why;
-                        if (resolveInputTarget(targetWindow, why) is null)
+                        if (resolveInputTarget(targetWindow, why, targetApp) is null)
                             return failedResult("Error: " ~ why);
                     }
                     else if (x != 0 || y != 0)
@@ -3759,7 +3847,7 @@ version (Windows)
                     if (target is null) return failedResult(inputTargetRefusal());
                     if (!moveCursor(x, y)) return failedResult(inputTargetRefusal());
                 }
-                if (ensureInputTarget(targetWindow) is null)
+                if (ensureInputTarget(targetWindow, true, targetApp) is null)
                     return failedResult(inputTargetRefusal());
                 if (!sendMouse(MOUSEEVENTF_WHEEL, amount))
                     return failedResult(inputTargetRefusal());
@@ -3780,16 +3868,17 @@ version (Windows)
     /// the old code clicked into Aurora and the model had no way to notice.
     private ComputerUseResult clickActionResult(int x, int y, int count,
         string targetWindow, bool screenshot,
-        DWORD down = MOUSEEVENTF_LEFTDOWN, DWORD up = MOUSEEVENTF_LEFTUP)
+        DWORD down = MOUSEEVENTF_LEFTDOWN, DWORD up = MOUSEEVENTF_LEFTUP,
+        string targetApp = "")
     {
         if (!pointInFrame(x, y))
             return failedResult(frameBoundsRefusal("click", x, y));
         void* namedTarget;
-        if (targetWindow.length > 0)
+        if (targetWindow.length > 0 || targetApp.length > 0)
         {
-            // An explicit window overrides "whatever is under the point".
+            // An explicit window/app overrides "whatever is under the point".
             string why;
-            auto hwnd = resolveInputTarget(targetWindow, why);
+            auto hwnd = resolveInputTarget(targetWindow, why, targetApp);
             if (hwnd is null)
                 return failedResult("Error: " ~ why ~
                     ". Nothing was clicked.");
@@ -3803,7 +3892,8 @@ version (Windows)
             if (root !is null && root !is hwnd && !isOwnProcessWindow(root))
                 return failedResult("Error: the point " ~ to!string(x) ~ "," ~
                     to!string(y) ~ " is in window \"" ~ windowTitleOf(root) ~
-                    "\", not the requested \"" ~ targetWindow ~
+                    "\", not the requested \"" ~
+                    (targetWindow.length ? targetWindow : targetApp) ~
                     "\". Nothing was clicked; take a fresh `screen` and retry.");
         }
         const target = WindowFromPoint2(x, y);
@@ -3897,7 +3987,8 @@ version (Windows)
     }
 
     private ComputerUseResult dragActionResult(int x, int y, int x2, int y2,
-        int durationMs, string button, string targetWindow, bool screenshot)
+        int durationMs, string button, string targetWindow, bool screenshot,
+        string targetApp = "")
     {
         if (button.length && !["left", "right", "middle"].canFind(button))
             return failedResult("Error: drag button must be left, right or middle. Nothing was dragged.");
@@ -3905,7 +3996,9 @@ version (Windows)
             return failedResult(frameBoundsRefusal("drag",
                 pointInFrame(x, y) ? x2 : x, pointInFrame(x, y) ? y2 : y));
         string why;
-        auto target = targetWindow.length ? resolveInputTarget(targetWindow, why) : noteClickTarget(x, y);
+        auto target = (targetWindow.length || targetApp.length)
+            ? resolveInputTarget(targetWindow, why, targetApp)
+            : noteClickTarget(x, y);
         if (target is null)
             return failedResult("Error: no safe target for the drag. Nothing was dragged. " ~ why);
         if (!virtualPointerActive && GetForegroundWindow() !is target)
@@ -4835,9 +4928,11 @@ version (Windows)
         string targetWhy;
         auto requestedTarget = jsonString(value, "window");
         if (!requestedTarget.length) requestedTarget = jsonString(value, "title");
-        if (requestedTarget.length)
+        const requestedApp = strip(toLower(jsonString(value, "app")));
+        if (requestedTarget.length || requestedApp.length)
         {
-            computerUseNestedTarget = resolveInputTarget(requestedTarget, targetWhy);
+            computerUseNestedTarget = resolveInputTarget(requestedTarget, targetWhy,
+                requestedApp);
             if (computerUseNestedTarget is null) return failedResult("Error: " ~ targetWhy);
         }
         else if (targetUsable(computerUseFocusTarget)) computerUseNestedTarget = computerUseFocusTarget;
