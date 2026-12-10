@@ -16,14 +16,17 @@ EXE = Path(os.environ.get("AURORA_HOST_EXE", ROOT / "aurora-host.exe"))
 
 class Host:
     def __init__(self, scene: Path, exe: Path = EXE, watch: bool = False,
-                 minimized: bool = True) -> None:
+                 minimized: bool = True, extra_args: tuple[str, ...] = (),
+                 disposable: bool = True) -> None:
         self.exe = exe
-        arguments = [str(exe), "--run", str(scene), "--control",
-                     "--allow-termination"]
+        arguments = [str(exe), "--run", str(scene), "--control"]
+        if disposable:
+            arguments.append("--allow-termination")
         if watch:
             arguments.append("--watch")
         if minimized:
-            arguments.append("--minimized")
+            arguments.extend(("--minimized", "--no-activate"))
+        arguments.extend(extra_args)
         self.process = subprocess.Popen(
             arguments,
             cwd=str(ROOT),
@@ -33,11 +36,14 @@ class Host:
             text=True,
             encoding="utf-8",
             bufsize=1,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
         self.lines: queue.Queue[str] = queue.Queue()
         self.events: list[dict] = []
         self.errors: list[str] = []
-        self.next_id = 0
+        # stdout and TCP observers share the host's response broadcast. Give
+        # this client its own JSON-safe ID range and ignore foreign responses.
+        self.next_id = int.from_bytes(os.urandom(4), "big") << 20
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._read_err, daemon=True).start()
 
@@ -81,8 +87,8 @@ class Host:
         self.process.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
         self.process.stdin.flush()
         response = self.read()
-        if response.get("id") != request_id:
-            raise RuntimeError(f"response id mismatch: {response!r}")
+        while response.get("id") != request_id:
+            response = self.read()
         if not response.get("ok"):
             raise RuntimeError(f"{command} failed: {response.get('error')}")
         return response
@@ -105,7 +111,7 @@ class Host:
             if line.startswith("EVENT "):
                 self.events.append(json.loads(line[6:]))
             elif line.startswith("RESPONSE "):
-                raise RuntimeError(f"unexpected response while waiting: {line!r}")
+                continue  # another control-channel observer's response
             elif line != "READY":
                 self.errors.append(line)
 
@@ -127,20 +133,26 @@ class Host:
             if line.startswith("EVENT "):
                 self.events.append(json.loads(line[6:]))
             elif line.startswith("RESPONSE "):
-                raise RuntimeError(f"unexpected response while waiting: {line!r}")
+                continue  # another control-channel observer's response
             elif line != "READY":
                 self.errors.append(line)
 
     def close(self) -> None:
-        try:
-            self.request("close")
-        except Exception:
-            pass
+        if self.process.poll() is None:
+            try:
+                self.request("close")
+            except Exception:
+                pass
         try:
             self.process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             self.process.terminate()
             self.process.wait(timeout=5)
+        if self.process.stdin is not None:
+            try:
+                self.process.stdin.close()
+            except OSError:
+                pass
 
 
 def read_ppm(path: Path) -> tuple[int, int, bytes]:

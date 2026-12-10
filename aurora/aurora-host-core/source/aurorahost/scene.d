@@ -144,6 +144,8 @@ class NodeRegistry
     private Widget[string] _widgets;
     private string[string] _types;
     private string[string] _texts;
+    private string[string] _sceneTexts;
+    private bool[string] _assignedTexts;
     private string[string] _tooltips;
     private string[string] _actions;
     private bool[string] _quiet;
@@ -188,6 +190,8 @@ class NodeRegistry
         _widgets = null;
         _types = null;
         _texts = null;
+        _sceneTexts = null;
+        _assignedTexts = null;
         _tooltips = null;
         _actions = null;
         _quiet = null;
@@ -203,6 +207,7 @@ class NodeRegistry
         _widgets[id] = widget;
         _types[id] = type;
         _texts[id] = text;
+        _sceneTexts[id] = text;
         _order ~= id;
         if (auto surface = cast(SurfaceWidget) widget)
             _surfaces ~= surface;
@@ -223,6 +228,7 @@ class NodeRegistry
         else
             return false;
         _texts[id] = text;
+        _assignedTexts[id] = true;
         return true;
     }
 
@@ -419,6 +425,8 @@ class NodeRegistry
         size_t anchor;
         size_t cursor;
         int scrollLine;
+        string text;
+        string authoredText;
     }
 
     EditorSnapshot[] captureEditorState()
@@ -431,7 +439,7 @@ class NodeRegistry
                 continue;
             snapshots ~= EditorSnapshot(id, editor.focused(),
                 editor.selectionAnchor(), editor.cursorIndex(),
-                editor.scrollLine());
+                editor.scrollLine(), editor.textUtf8(), _sceneTexts[id]);
         }
         return snapshots;
     }
@@ -446,14 +454,16 @@ class NodeRegistry
             auto editor = cast(HostTextEditor) *widget;
             if (editor is null)
                 continue;
+            // Unrelated scene edits preserve a user's draft. An explicit new
+            // scene value, or a controller's onAfterApply assignment, wins.
+            if ((snapshot.id in _assignedTexts) is null &&
+                _sceneTexts[snapshot.id] == snapshot.authoredText)
+                editor.setText(snapshot.text, false);
             const length = editor.textView.length;
             const anchor = snapshot.anchor > length ? length : snapshot.anchor;
             const cursor = snapshot.cursor > length ? length : snapshot.cursor;
-            if (snapshot.focused)
-            {
-                editor.requestFocus();
-                editor.setSelection(anchor, cursor);
-            }
+            editor.setSelection(anchor, cursor);
+            if (snapshot.focused) editor.requestFocus();
             editor.restoreScrollLine(snapshot.scrollLine);
         }
     }

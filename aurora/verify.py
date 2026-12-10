@@ -60,6 +60,7 @@ def main() -> int:
     run([DUB, "run", "--config=headless-test", f"--compiler={COMPILER}"], LIBRARY)
     run([DUB, "run", "--config=public-api-test", f"--compiler={COMPILER}"], LIBRARY)
     run([DUB, "run", "--config=text-system-test", f"--compiler={COMPILER}"], LIBRARY)
+    run([DUB, "run", "--config=drawlist-reuse-test", f"--compiler={COMPILER}"], LIBRARY)
 
     # ---- Aurora Designer ----
     designer_build = "build/verify"

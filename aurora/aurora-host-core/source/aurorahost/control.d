@@ -45,6 +45,7 @@ class ControlServer
     private NodeRegistry _registry;
     private string _scenePath;
     private Mutex _mutex;
+    private void delegate() _wakeService;
     private ControlCommand[] _queue;
     private Thread _reader;
     private bool _running = true;
@@ -60,6 +61,9 @@ class ControlServer
         _registry = registry;
         _scenePath = scenePath;
         _mutex = new Mutex();
+        // Acquire the native wake signal on the UI thread before either the
+        // stdin reader or concurrent TCP clients can publish commands.
+        _wakeService = window.serviceWake();
     }
 
     void start()
@@ -229,21 +233,24 @@ class ControlServer
         }
     }
 
-    private void enqueue(string line, bool wake = true)
+    private void enqueue(string line)
     {
+        bool notify;
         synchronized (_mutex)
+        {
+            notify = _queue.length == 0;
             _queue ~= ControlCommand(line);
-        if (!wake)
-            return;
-        auto wakeService = _window.serviceWake();
-        if (wakeService !is null)
-            wakeService();
+        }
+        // One wake per pending batch, shared by every transport. In particular,
+        // loopback updates must not wait for an unrelated animation/timer tick.
+        if (notify && _wakeService !is null)
+            _wakeService();
     }
 
     /** Accept a line from another transport, such as the loopback server. */
     void submit(string line)
     {
-        enqueue(line, false);
+        enqueue(line);
     }
 
     /** Mirror every response and event to another transport. */
@@ -473,6 +480,9 @@ class ControlServer
                 case "status":
                     status(requestId);
                     break;
+                case "frameStats":
+                    frameStats(requestId);
+                    break;
                 case "startFrameTrace":
                     _window.startFrameTrace();
                     respond(requestId, true);
@@ -574,6 +584,14 @@ class ControlServer
                 case "probePresentationLifecycle":
                     respond(requestId, _window.probePresentationLifecycle());
                     break;
+                case "probePresentationPause":
+                {
+                    const milliseconds = optionalInt(document, "milliseconds", 3000);
+                    enforce(milliseconds >= 1000 && milliseconds <= 10000,
+                        "milliseconds must be between 1000 and 10000");
+                    respond(requestId, _window.probePresentationPause(cast(uint) milliseconds));
+                    break;
+                }
                 case "tooltipState":
                     tooltipState(requestId);
                     break;
@@ -636,6 +654,30 @@ class ControlServer
         {
             respond(requestId, false, error.msg);
         }
+    }
+
+    private void frameStats(long id)
+    {
+        auto renderer = _window.rendererStats();
+        auto compositor = _window.compositorStats();
+        JSONValue[string] extra;
+        extra["renderer"] = JSONValue(_window.rendererName());
+        extra["fallbackReason"] = JSONValue(_window.rendererFallbackReason());
+        extra["ticks"] = JSONValue(cast(long) _window.nativeTickCount());
+        extra["frames"] = JSONValue(cast(long) renderer.frames);
+        extra["deferrals"] = JSONValue(cast(long) renderer.frameDeferrals);
+        extra["deferralReason"] = JSONValue(_window.rendererDeferralReason());
+        extra["deferralCode"] = JSONValue(_window.rendererDeferralCode());
+        extra["geometryUploads"] = JSONValue(cast(long) renderer.geometryUploads);
+        extra["geometryUploadBytes"] = JSONValue(cast(long) renderer.geometryUploadBytes);
+        extra["atlasUploads"] = JSONValue(cast(long) renderer.atlasUploads);
+        extra["baseBuilds"] = JSONValue(cast(long) compositor.baseBuilds);
+        extra["layerBuilds"] = JSONValue(cast(long) compositor.layerBuilds);
+        extra["layoutMicros"] = JSONValue(_window.lastBaseLayoutMicros());
+        extra["paintMicros"] = JSONValue(_window.lastBasePaintMicros());
+        extra["sceneMicros"] = JSONValue(_window.lastSceneMicros());
+        extra["renderMicros"] = JSONValue(_window.lastRenderMicros());
+        respond(id, true, null, extra);
     }
 
     private void status(long id)

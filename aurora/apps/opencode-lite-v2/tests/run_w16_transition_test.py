@@ -80,7 +80,9 @@ def load_references(folder: Path, report: dict) -> dict:
         sx, sy = image.width / entry["width"], image.height / entry["height"]
         # This real fixture's empty-conversation heading is a stable glyph
         # anchor. Its pixels verify crispness independently of trace assertions.
-        roi = (round(304 * sx), round(320 * sy), image.width, round((entry["height"] - 185) * sy))
+        roi = ((0, round(34 * sy), image.width, round(140 * sy))
+               if report.get("glyphAnchor") == "workspace" else
+               (round(304 * sx), round(320 * sy), image.width, round((entry["height"] - 185) * sy)))
         bright = image.crop(roi).convert("L").point(lambda value: 255 if value > 185 else 0)
         box = bright.getbbox()
         if not box:
@@ -92,11 +94,33 @@ def load_references(folder: Path, report: dict) -> dict:
     return groups
 
 
+def caption_error(image: Image.Image, reference: Image.Image, entry: dict) -> float:
+    # This fixture uses the default 46-logical-pixel caption buttons and a
+    # 34-pixel bar. Check the stable minimize/close glyphs independently: a
+    # small missing button can disappear inside a whole-window error budget.
+    # The middle glyph legitimately differs between maximize and restore.
+    sx, sy = image.width / entry["width"], image.height / entry["height"]
+    errors = []
+    for left, right in [(138, 92), (46, 0)]:
+        box = (round(image.width - left * sx), 0,
+               round(image.width - right * sx), round(34 * sy))
+        actual = image.crop(box).convert("L").point(lambda value: 255 if value > 150 else 0)
+        expected = reference.crop(box).convert("L").point(lambda value: 255 if value > 150 else 0)
+        changed = ImageChops.difference(actual, expected).histogram()[255]
+        ink = max(actual.histogram()[255], expected.histogram()[255])
+        if not ink:
+            raise RuntimeError("reference has no visible caption glyph")
+        errors.append(changed / ink)
+    return max(errors)
+
+
 def check(folder: Path) -> list[str]:
     report = json.loads((folder / "recording.json").read_text(encoding="utf-8"))
     errors = trace_checks(report)
     if any(not sample.get("uncovered", True) for sample in report["samples"]):
         errors.append("desktop fixture was occluded; capture cannot certify W16")
+    if any(not sample.get("inputOwnerMatches", True) for sample in report["samples"]):
+        errors.append("presentation window intercepted native hit-testing from the canonical owner")
     groups = load_references(folder, report)
     states = {tuple(report["before"]): "restore"}
     states.update({tuple(t["target"]): t["action"] for t in report["transitions"]})
@@ -157,16 +181,18 @@ def check(folder: Path) -> list[str]:
                     edges = [(0, 0, iw, 1), (0, 0, 1, ih), (iw - 1, 0, iw, ih), (0, ih - 1, iw, ih)]
                     edge_error = max(changed_fraction(image.crop(edge), best["image"].crop(edge)) for edge in edges)
                     entry = best["entry"]
+                    caption = caption_error(image, best["image"], entry)
                     pose = (entry["layoutWidth"], entry["layoutHeight"])
                     seen[digest] = pose
                     sequence[-1]["poses"].add(pose)
                     matches_report.append(dict(frame=index, action=action, layout=pose,
-                        glyphError=glyph_error, frameError=frame_error, edgeError=edge_error))
+                        glyphError=glyph_error, frameError=frame_error, edgeError=edge_error,
+                        captionError=caption))
                     print(f"video {index} {action} layout={pose}: glyph={glyph_error:.2%}, "
-                          f"frame={frame_error:.2%}, edge={edge_error:.2%}")
-                    if glyph_error > 0.03 or frame_error > 0.02 or edge_error > 0.02:
+                          f"frame={frame_error:.2%}, edge={edge_error:.2%}, caption={caption:.2%}")
+                    if glyph_error > 0.03 or frame_error > 0.02 or edge_error > 0.02 or caption > 0.10:
                         errors.append(f"frame {index}: stale/scaled/unfilled pixels "
-                            f"(glyph={glyph_error:.2%}, frame={frame_error:.2%}, edge={edge_error:.2%})")
+                            f"(glyph={glyph_error:.2%}, frame={frame_error:.2%}, edge={edge_error:.2%}, caption={caption:.2%})")
                         image.save(folder / f"w16-failure-{index:04d}.png")
                 else:
                     # A repeated recorded image can still belong to a new cycle.
@@ -196,6 +222,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recording", type=Path)
     parser.add_argument("--host", type=Path)
+    parser.add_argument("--plugin", type=Path)
+    parser.add_argument("--scene", type=Path)
+    parser.add_argument("--native-host", action="store_true")
+    parser.add_argument("--glyph-anchor", choices=("lite", "workspace"), default="lite")
     parser.add_argument("--out", type=Path, default=APP / "build/w16-recording")
     parser.add_argument("--cycles", type=int, default=1)
     args = parser.parse_args()
@@ -204,6 +234,13 @@ def main() -> int:
             "--layout-references", "--cycles", str(args.cycles), "--out", str(args.out)]
         if args.host:
             command += ["--host", str(args.host)]
+        if args.plugin:
+            command += ["--plugin", str(args.plugin)]
+        if args.scene:
+            command += ["--scene", str(args.scene)]
+        if args.native_host:
+            command += ["--native-host"]
+        command += ["--glyph-anchor", args.glyph_anchor]
         subprocess.run(command, check=True)
     errors = check(args.recording or args.out)
     if errors:

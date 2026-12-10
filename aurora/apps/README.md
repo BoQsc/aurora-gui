@@ -1,8 +1,11 @@
 # Aurora Live App Workflow
 
 This is the standard workflow for building an app against Aurora Host v2.
-The host stays open; the app is a live D module that publishes frames through a
-shared surface.
+The canonical starter is [`host-template`](host-template/README.md): native host
+controls, a live scene, and application-owned state/actions. Generate it with
+`python -B aurora/scripts/new_app.py my-app`. The host stays open through scene
+and controller edits. The Canvas/shared-surface workflow below is an explicit
+option for domain imagery, media, games and specialized views.
 
 ## Primary visual standard
 
@@ -11,7 +14,7 @@ and [UI standards](../UI-STANDARDS.md). The host supplies the common smooth wind
 base; do not copy it into a product or add a per-app maximize/resize workaround.
 App-specific acceptance records must retain real desktop evidence and known gaps.
 
-These rules are mandatory for app presentation:
+For applications using the Canvas/shared-surface path:
 
 - **Highest priority: render through Aurora Canvas and text.** New 2D app UI
   and content use `aurora.Canvas` and `aurora.text`/`FontSystem`. Do not use GDI,
@@ -111,19 +114,19 @@ The host passes these arguments to the module:
 
 ## Create an app
 
-`apps/base` is the reference live app. Generate a renamed copy from `aurora/`:
+`apps/host-template` is the canonical native UI starter. From `aurora/`:
 
 ```text
 python -B scripts/new_app.py my_app --title "My App"
 ```
 
-The generator copies the dark shell, launcher, smoke test, interaction test, and
-README, then validates the generated app. It does not copy build output or the
-base previews.
+The generator copies a native scene, application actions, launcher, verification
+and documentation. It copies no host, window procedure or renderer. Run the
+generated `verify.py` for state, layout, actions and live-edit recovery checks.
 
-Add `--blank` to generate a single empty workbench page instead of the three
-reference pages. Folder names may contain hyphens; the D module name uses
-underscores.
+`--blank` removes the introductory copy. `--surface` selects the separate
+`apps/base` Canvas example; `--surface --blank` selects its empty workbench.
+Folder names may contain hyphens; surface-module names use underscores.
 
 If you need to build from an example instead:
 

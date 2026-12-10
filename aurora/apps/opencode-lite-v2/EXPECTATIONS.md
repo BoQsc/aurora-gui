@@ -116,6 +116,7 @@ full Pro orchestration stack remain Pro features.
 | P85 | Maximize/restore renders and queues the target Vulkan scene before bounds change, then switches live composition in WM_SIZE; resize-to-visible-commit stays under 1 ms. | window.d pre-render, titlebar prepareResizeFrame, separate queue/commit trace | `run_frame_trace_test.py` |
 | P86 | Window behavior is governed by named, measured expectations for renderer, bounds changes, first present, intermediate frames, resize, drag, state restore, DWM artifacts, and startup. | WINDOW-SYSTEM-EXPECTATIONS.md | frame trace, move/maximize/visual gates |
 | P87 | Caption controls commit immediately; live content reflow has bounded frame intervals and preserves Vulkan through source minimize/restore. | W16/W17, cached fitting-label shaping, internal source lifecycle | `run_w16_transition_test.py`; `run_presentation_lifecycle_test.py` |
+| P88 | Temporary WSI unavailability stays on Vulkan beyond 180 deferred paints and resumes fresh hardware frames; actual backend errors retain their fallback reason. | Vulkan zero-extent handling, pending-frame diagnostics, exception-based fallback | `run_presentation_backpressure_test.py` |
 
 ## Development-workflow expectations
 
@@ -126,7 +127,7 @@ Lite is itself a live host application.
 | --- | --- |
 | D1 | **Never close the live Lite host during development.** Do not kill, terminate, or relaunch the production host to apply a scene/controller change. |
 | D2 | Apply scene changes through the watched `lite.scene.json`; apply controller changes by rebuilding the controller and restarting only the controller, or by the in-process plugin reload. |
-| D3 | Host-core changes require one explicitly announced controlled restart point. Do not make a host-core edit and silently replace the live window. |
+| D3 | Apply host-core changes to the current development session with one explicitly announced controlled restart, preserving sessions and unsent drafts. This relaunch is part of the requested development work; do not leave the old executable running and hand the restart back to the user. |
 | D4 | Every development/test host must use an isolated `--instance-group`, `--state-dir`, and control port. Never use the production instance group or port 8792. |
 | D5 | Every development/test window must start `--start-minimized` and use `--no-activate`. Tests that inherently need foreground activation are release-only and excluded from the dev gate. |
 | D6 | Never synthesize desktop mouse/keyboard input. Use the host control channel, `--control-port`, or the CLI. |

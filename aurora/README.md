@@ -41,6 +41,18 @@ Why this layout:
 
 ## Start with aurora-host
 
+The canonical application starter is [`apps/host-template`](apps/host-template/README.md).
+Generate native, reflowing UI and a live application controller:
+
+```text
+python -B aurora/scripts/new_app.py my-app --title "My App"
+python -B aurora/apps/my-app/run.py
+python -B aurora/apps/my-app/verify.py
+```
+
+See [the template contract and release gate](HOST-TEMPLATE.md). Use `--surface`
+only for the separate Canvas/media producer example.
+
 New GUI application work starts with a validated scene (`.scene.json`) run by
 `aurora-host`. The host owns the window, retained tree, layout, painting, input
 routing, DPI, dialogs, and composition. Application domain state and policy stay

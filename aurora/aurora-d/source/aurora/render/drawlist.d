@@ -95,6 +95,23 @@ final class DrawList
         clearColor = clear;
     }
 
+    /** Recycle host-owned frame storage after consumers have finished reading
+        its CPU arrays. Borrowed array views expire here; use reset() instead
+        when external code needs the old arrays to retain their contents. */
+    void resetForReuse(Size logicalSize, Size framebufferSize, DisplayScale scale, Color clear)
+    {
+        // Drop references in obsolete image commands, including the unused tail
+        // of a larger previous frame, before recycling their backing storage.
+        rgbImages[] = RgbImageCommand.init;
+        rgbaImages[] = RgbaImageCommand.init;
+        reset(logicalSize, framebufferSize, scale, clear);
+        assumeSafeAppend(vertices);
+        assumeSafeAppend(indices);
+        assumeSafeAppend(batches);
+        assumeSafeAppend(rgbImages);
+        assumeSafeAppend(rgbaImages);
+    }
+
     bool empty() const @safe pure nothrow @nogc
     {
         return indices.length == 0 && rgbImages.length == 0 && rgbaImages.length == 0;

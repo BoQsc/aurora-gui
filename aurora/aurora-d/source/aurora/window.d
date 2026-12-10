@@ -11,7 +11,7 @@ import aurora.pointer : drawSystemCursor, systemCursorHotspot,
     systemCursorSize;
 import aurora.platform.select : NativeWindow, NativeWindowSink, PlatformWindow, WindowOptions;
 import aurora.platform.base : NativeWindowPlacement;
-import aurora.render.base : PreparedPresentationBackend, PreparedResizeBackend, RenderBackend, RendererPreference, RendererStats;
+import aurora.render.base : FrameProgressBackend, PreparedPresentationBackend, PreparedResizeBackend, RenderBackend, RendererPreference, RendererStats;
 import aurora.render.drawlist : DrawList;
 import aurora.render.scene : RenderLayer, RenderScene;
 import aurora.render.select : createRenderBackend;
@@ -191,6 +191,7 @@ final class GuiWindow : WidgetHost, NativeWindowSink
     private long _lastSceneMicros;
     private long _lastRenderMicros;
     private CompositorStats _compositorStats;
+    private ulong _nativeTickCount;
     private RenderBackend _renderer;
     private string _rendererFallbackReason;
     private FrameTraceEntry[] _frameTrace;
@@ -198,12 +199,6 @@ final class GuiWindow : WidgetHost, NativeWindowSink
     private bool _frameTraceActive;
     private MonoTime _frameTraceStart;
     private ulong _frameSerial;
-    // A hardware renderer that cannot hand over any frame for this many paints
-    // is not merely vsync-limited. Recover like an initialization failure so a
-    // driver that never presents cannot leave a permanently blank window.
-    private enum uint hardwareFallbackDeferredFrames = 180;
-    private uint _consecutiveDeferredFrames;
-    private bool _windowShown;
     private Widget _root;
     private Widget _focused;
     private Widget _hovered;
@@ -324,7 +319,7 @@ final class GuiWindow : WidgetHost, NativeWindowSink
     /** Move and resize the top-level window to the given logical outer bounds. */
     bool setWindowBounds(Rect logicalBounds)
     {
-        return _native !is null && _native.setWindowBounds(logicalBounds);
+        return finishBoundsChange(_native !is null && _native.setWindowBounds(logicalBounds));
     }
 
     bool windowPlacement(out NativeWindowPlacement placement)
@@ -334,7 +329,26 @@ final class GuiWindow : WidgetHost, NativeWindowSink
 
     bool setWindowPlacement(NativeWindowPlacement placement)
     {
-        return _native !is null && _native.setWindowPlacement(placement);
+        return finishBoundsChange(_native !is null && _native.setWindowPlacement(placement));
+    }
+
+    private bool finishBoundsChange(bool completed)
+    {
+        if (completed || !_preparedViewFrame) return completed;
+        // A rejected native transaction leaves the old view live. Cancel the
+        // target GPU surface before destroying its HWND, and rebuild the old
+        // layout rather than painting the prepared target into the old bounds.
+        auto presentation = cast(PreparedPresentationBackend) _renderer;
+        if (presentation !is null) presentation.cancelPresentationScene();
+        _native.cancelPresentation();
+        _preparedViewFrame = false;
+        _layoutMotion.active = false;
+        _layoutMotionCommitted = false;
+        synchronizeNativeMetrics();
+        _root.setBounds(Rect(0, 0, _clientSize.width, _clientSize.height));
+        _baseDirty = true;
+        requestFrame();
+        return false;
     }
 
     /**
@@ -346,6 +360,19 @@ final class GuiWindow : WidgetHost, NativeWindowSink
     {
         if (_root is null || targetBounds.width <= 0 || targetBounds.height <= 0)
             return false;
+        // A new caption action may interrupt the 180 ms content motion. Finish
+        // the earlier compositor ownership transfer before preparing another
+        // source, without making every animation tick wait on the compositor.
+        if (_retiredViewResources)
+        {
+            auto prior = cast(PreparedPresentationBackend) _renderer;
+            if (prior !is null && _native.presentationCommitComplete() &&
+                prior.finishPresentationCommit())
+            {
+                _native.releaseRetiredPresentations();
+                _retiredViewResources = false;
+            }
+        }
         const targetSize = Size(targetBounds.width, targetBounds.height);
         auto targetFramebuffer = _displayScale.logicalToPhysical(targetSize);
         const currentSurface = _native.nativeSurfaceInfo();
@@ -534,6 +561,20 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         return _renderer is null ? RendererStats.init : _renderer.stats();
     }
 
+    ulong nativeTickCount() const { return _nativeTickCount; }
+
+    string rendererDeferralReason() const
+    {
+        auto progress = cast(const(FrameProgressBackend)) _renderer;
+        return progress is null ? "" : progress.frameDeferralReason();
+    }
+
+    int rendererDeferralCode() const
+    {
+        auto progress = cast(const(FrameProgressBackend)) _renderer;
+        return progress is null ? 0 : progress.frameDeferralCode();
+    }
+
     void resetRendererStats()
     {
         if (_renderer !is null) _renderer.resetStats();
@@ -693,6 +734,11 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         return _native !is null && _native.probePresentationLifecycle();
     }
 
+    bool probePresentationPause(uint milliseconds)
+    {
+        return _native !is null && _native.probePresentationPause(milliseconds);
+    }
+
     /** True when the window is currently minimized. */
     bool isMinimized()
     {
@@ -735,7 +781,6 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         // false and continue through their existing first-paint path.
         _native.prepareFirstFrame(canvasBackground());
         _native.show();
-        _windowShown = true;
         invalidate();
         return _native.run();
     }
@@ -1195,16 +1240,9 @@ final class GuiWindow : WidgetHost, NativeWindowSink
             switchToSoftwareRenderer(error.msg);
             completed = _renderer.renderScene(scene);
         }
-        if (completed)
-            _consecutiveDeferredFrames = 0;
-        else if (_windowShown && _options.renderer == RendererPreference.automatic &&
-            _renderer !is null && _renderer.hardwareAccelerated() &&
-            ++_consecutiveDeferredFrames >= hardwareFallbackDeferredFrames)
-        {
-            switchToSoftwareRenderer("the hardware renderer produced no frame for " ~
-                hardwareFallbackDeferredFrames.to!string ~ " paints");
-            completed = _renderer.renderScene(scene);
-        }
+        // W1: NOT_READY, TIMEOUT, OUT_OF_DATE and a non-drawable surface are
+        // normal presentation backpressure. Keep the hardware scene pending.
+        // Only a reported backend exception above establishes fallback reason.
         if (!completed) return false;
         auto software = _renderer.softwareSurface();
         if (software !is null)
@@ -1217,15 +1255,16 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         if (_renderer !is null) _renderer.shutdown();
         _rendererFallbackReason = reason;
         _renderer = new SoftwareRenderer(_framebufferSize);
-        _consecutiveDeferredFrames = 0;
     }
 
     override void onNativeTick(double deltaSeconds)
     {
-        if (_retiredViewResources && !_preparedViewFrame)
+        ++_nativeTickCount;
+        if (_retiredViewResources && !_preparedViewFrame && !_layoutMotion.active)
         {
             auto presentation = cast(PreparedPresentationBackend) _renderer;
-            if (presentation !is null && presentation.finishPresentationCommit())
+            if (presentation !is null && _native.presentationCommitComplete() &&
+                presentation.finishPresentationCommit())
             {
                 _native.releaseRetiredPresentations();
                 _retiredViewResources = false;
@@ -1728,7 +1767,7 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         if (_baseDirty)
         {
             _baseDirty = false;
-            _baseDrawList.reset(_clientSize, _framebufferSize, _displayScale,
+            _baseDrawList.resetForReuse(_clientSize, _framebufferSize, _displayScale,
                 canvasBackground());
             if (_root !is null)
             {
@@ -1778,7 +1817,7 @@ final class GuiWindow : WidgetHost, NativeWindowSink
                 cache.framebufferSize = physicalSize;
                 if (!stretch)
                 {
-                    cache.drawList.reset(logicalSize, physicalSize, _displayScale,
+                    cache.drawList.resetForReuse(logicalSize, physicalSize, _displayScale,
                         Color.rgba(0, 0, 0, 0));
                     layer.layoutTree();
                     auto canvas = Canvas(cache.drawList, logicalSize.width, logicalSize.height)

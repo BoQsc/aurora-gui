@@ -1,0 +1,160 @@
+{
+  "revision": 1,
+  "date": "2026-12-10",
+  "canonicalTemplate": "apps/host-template",
+  "generator": "scripts/new_app.py",
+  "defaultRenderer": "Vulkan",
+  "presentation": "Fixed DirectComposition canvas; live Vulkan sources; atomic content, integer position and exact clip; no scale transform",
+  "nativeSources": {
+    "files": 139,
+    "sha256": "4d61b12dea58104173a87be73dd9ce233ec481c3a415a343a6fae79f7fec3470",
+    "method": "SHA256 of sorted relative POSIX paths and file bytes, in aurora-d/source, aurora-host-core/source, aurora-host/source, apps/opencode-lite-v2/source; identical to full-gate snapshot"
+  },
+  "verification": {
+    "foundation": {
+      "path": "apps/opencode-lite-v2/build/performance/authoritative-foundation-final.log",
+      "sha256": "c6e5fc6f2c68ac80354fe6bbbeaaacbd2c18d9a52996f2ff1d46bb02ef617559"
+    },
+    "template": {
+      "path": "apps/opencode-lite-v2/build/performance/host-template-optimized-check.log",
+      "sha256": "9a040f157fb32bd51fb21d80ad9b5de60c4ff5b6397fbc0ee268222cb74e865e"
+    },
+    "generator": {
+      "path": "apps/opencode-lite-v2/build/performance/generator-optimized-check.log",
+      "sha256": "56c80661183fd09f4e09441fee660d7f00f89def8449ec63050db28748b44c56"
+    },
+    "result": "pass",
+    "warmStartupMedianMs": 323.2,
+    "startupLimitMs": 350,
+    "zeroCrtPackageBytes": 6073955
+  },
+  "desktopAcceptance": [
+    {
+      "name": "authoritative-release-desktop-1",
+      "renderer": "Vulkan",
+      "desktopPixels": [
+        1920,
+        1080
+      ],
+      "refreshHz": 144,
+      "scale": 1.25,
+      "nativeUpdates": 72,
+      "missedAcquisitions": 0,
+      "maximizeResizeToCommitMicros": 306,
+      "restoreResizeToCommitMicros": 338,
+      "maxGlyphError": 0.0,
+      "maxEdgeError": 0.0,
+      "maxCaptionError": 0.0,
+      "recording": {
+        "path": "apps/opencode-lite-v2/build/performance/authoritative-release-desktop-1/recording.json",
+        "sha256": "896157db496b1de2d45d291e3feac0adde4e130045fe2a31b80ad2d2a9c79291"
+      },
+      "results": {
+        "path": "apps/opencode-lite-v2/build/performance/authoritative-release-desktop-1/w16-results.json",
+        "sha256": "fb0da643b88437ec37c72166ced6ec1eb9e88098d6c44aed0c3baf3b8904c622"
+      },
+      "video": {
+        "path": "apps/opencode-lite-v2/build/performance/authoritative-release-desktop-1/desktop-lossless.mkv",
+        "sha256": "45da8b49a4fe9f419b8f77fe497524e1879ab4b6934a3ac3e34c3364e1840b4b"
+      }
+    },
+    {
+      "name": "optimized-live-desktop-3",
+      "renderer": "Vulkan",
+      "desktopPixels": [
+        1920,
+        1080
+      ],
+      "refreshHz": 144,
+      "scale": 1.25,
+      "nativeUpdates": 71,
+      "missedAcquisitions": 0,
+      "maximizeResizeToCommitMicros": 489,
+      "restoreResizeToCommitMicros": 290,
+      "maxGlyphError": 0.0,
+      "maxEdgeError": 0.0,
+      "maxCaptionError": 0.0,
+      "recording": {
+        "path": "apps/opencode-lite-v2/build/performance/optimized-live-desktop-3/recording.json",
+        "sha256": "17f6c11d52ac60eae3d331a61711638aca6634a072aaa9226e29f1f150c0d793"
+      },
+      "results": {
+        "path": "apps/opencode-lite-v2/build/performance/optimized-live-desktop-3/w16-results.json",
+        "sha256": "6243f5c7c8ab817a4e6f9487a6b7de11eceac320cc60823b7cb4e5dfc59d057e"
+      },
+      "video": {
+        "path": "apps/opencode-lite-v2/build/performance/optimized-live-desktop-3/desktop-lossless.mkv",
+        "sha256": "a12a91efec03b94c9b818d9dceffcae7e5aac1c798a8bd4184f9af79b554126a"
+      }
+    },
+    {
+      "name": "optimized-starter-desktop-1",
+      "renderer": "Vulkan",
+      "desktopPixels": [
+        1920,
+        1080
+      ],
+      "refreshHz": 144,
+      "scale": 1.25,
+      "nativeUpdates": 72,
+      "missedAcquisitions": 0,
+      "maximizeResizeToCommitMicros": 283,
+      "restoreResizeToCommitMicros": 263,
+      "maxGlyphError": 0.0,
+      "maxEdgeError": 0.0,
+      "maxCaptionError": 0.0,
+      "recording": {
+        "path": "apps/opencode-lite-v2/build/performance/optimized-starter-desktop-1/recording.json",
+        "sha256": "140a92360302a03a02f9797d4a6cafe6ed98738f1460e3462d89444045208fa2"
+      },
+      "results": {
+        "path": "apps/opencode-lite-v2/build/performance/optimized-starter-desktop-1/w16-results.json",
+        "sha256": "b0a0574ca7d0d3aa6e7709c36fbcc6ba1aeea70d3d51988291bb27a7f2c74342"
+      },
+      "video": {
+        "path": "apps/opencode-lite-v2/build/performance/optimized-starter-desktop-1/desktop-lossless.mkv",
+        "sha256": "f95793dc2777d7c2e1d674fd7831d49be52194d4569530ebaecd4611f9e1af94"
+      }
+    }
+  ],
+  "liveDelivery": {
+    "proof": {
+      "path": "apps/opencode-lite-v2/build/performance/authoritative-live-applied.json",
+      "sha256": "9f8a5222720816c32adbb1976622f0a3a0f47f0efc5aef76b1e446db391f4681"
+    },
+    "artifacts": [
+      {
+        "name": "aurora-opencode-lite-v2-host.exe",
+        "sha256": "127210edba036809cc5cf3fbf4d2ad51e4701384b7c32a91efb5b4b576e05b90"
+      },
+      {
+        "name": "opencode-lite-v2-controller.dll",
+        "sha256": "7aa635d6b802d02f8fb2b822cc01d8c993fc3769f564a3c53902673545f94f59"
+      },
+      {
+        "name": "commands.dll",
+        "sha256": "c30694887eca28334624046c7ba56e16e6067c037c79eeab4d8ea3c1058a7c92"
+      },
+      {
+        "name": "conversation.dll",
+        "sha256": "5e15182003424ad4f9f84a5fdaab160c6e4fc26e090a008f74e3c259a65f8609"
+      },
+      {
+        "name": "sessions.dll",
+        "sha256": "76d6211b08c0d3d9e6c4097170c7684255e001166ef8a74687f4de06ebb05838"
+      },
+      {
+        "name": "settings.dll",
+        "sha256": "ef5c7e24f1ba766443c00cd4f9256ca418f8727290084c2d50573b936a2259ac"
+      }
+    ],
+    "draftPreserved": true,
+    "selectionPreserved": true,
+    "watcherActive": true
+  },
+  "scope": [
+    "Recorded Windows desktop profiles only; additional monitors, DPI transitions, drivers and exclusive-fullscreen occlusion require their own evidence.",
+    "Complete physical edge-drag desktop acceptance is still separate from this maximize/restore baseline.",
+    "Resize-to-commit timestamps measure application/compositor submission, not physical scanout; actual desktop recordings independently validate visible transitions."
+  ]
+}

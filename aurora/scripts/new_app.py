@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Create a new Aurora live app from aurora/apps/base."""
+"""Create a native Aurora host app, or an explicit Canvas/media producer."""
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 import tempfile
@@ -10,7 +11,8 @@ from pathlib import Path
 
 AURORA = Path(__file__).resolve().parents[1]
 APPS = AURORA / "apps"
-TEMPLATE = APPS / "base"
+TEMPLATE = APPS / "host-template"
+SURFACE_TEMPLATE = APPS / "base"
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 COPY_FILES = ("module.d", "run.py", "smoke_test.py", "interaction_test.py")
 
@@ -133,13 +135,30 @@ def create_app(name: str, title: str | None = None, apps_root: Path = APPS,
     destination = apps_root / name
     if destination.exists():
         raise FileExistsError(f"destination already exists: {destination}")
-    if not (template / "module.d").is_file():
+    native = (template / "scene.json").is_file()
+    if not native and not (template / "module.d").is_file():
         raise FileNotFoundError(f"missing template: {template}")
 
     location = (f"aurora/apps/{name}"
                 if apps_root == APPS.resolve() else destination.as_posix())
     staging = Path(tempfile.mkdtemp(prefix=f".{name}-", dir=str(apps_root)))
     try:
+        if native:
+            for filename in ("run.py", "app.py", "verify.py"):
+                shutil.copy2(template / filename, staging / filename)
+            scene = json.loads((template / "scene.json").read_text(encoding="utf-8"))
+            scene["window"]["title"] = title
+            scene["root"]["children"][0]["text"] = title
+            if blank:
+                workbench = scene["root"]["children"][1]["children"][1]
+                workbench["children"] = [node for node in workbench["children"] if node.get("id") != "intro"]
+            (staging / "scene.json").write_text(json.dumps(scene, indent=2) + "\n", encoding="utf-8")
+            readme = (template / "README.md").read_text(encoding="utf-8")
+            readme = readme.replace("# Aurora host application template", "# " + title, 1)
+            readme = readme.replace("my-app", name).replace('"My App"', json.dumps(title))
+            (staging / "README.md").write_text(readme, encoding="utf-8")
+            staging.rename(destination)
+            return destination
         for filename in COPY_FILES:
             source = template / filename
             text = source.read_text(encoding="utf-8")
@@ -154,6 +173,8 @@ def create_app(name: str, title: str | None = None, apps_root: Path = APPS,
             render_readme(title, name, location, blank), encoding="utf-8")
         staging.rename(destination)
     except Exception:
+        if staging.resolve().parent != apps_root or not staging.name.startswith(f".{name}-"):
+            raise RuntimeError("refusing cleanup outside generated staging directory")
         shutil.rmtree(staging, ignore_errors=True)
         raise
     return destination
@@ -161,13 +182,15 @@ def create_app(name: str, title: str | None = None, apps_root: Path = APPS,
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Create a new Aurora live app from the base.")
+        description="Create a native Aurora host application.")
     parser.add_argument("name",
                         help="folder name: [a-z][a-z0-9_-]* "
                              "(module uses underscores)")
     parser.add_argument("--title", help="window and README title")
     parser.add_argument("--blank", action="store_true",
                         help="generate a single blank workbench page")
+    parser.add_argument("--surface", action="store_true",
+                        help="generate the Canvas/media producer example instead of native UI")
     parser.add_argument("--apps-root", type=Path, default=APPS,
                         help=argparse.SUPPRESS)
     parser.add_argument("--template", type=Path, default=TEMPLATE,
@@ -175,15 +198,18 @@ def main() -> int:
     args = parser.parse_args()
     try:
         destination = create_app(args.name, args.title, args.apps_root,
-                                 args.template, args.blank)
+                                 SURFACE_TEMPLATE if args.surface else args.template, args.blank)
     except (ValueError, FileExistsError, FileNotFoundError) as error:
         parser.error(str(error))
     location = (f"aurora/apps/{args.name}"
                 if destination.parent == APPS else destination.as_posix())
     print(f"Created {destination}")
     print(f"Run:    python -B {location}/run.py")
-    print(f"Verify: python -B {location}/smoke_test.py")
-    print(f"        python -B {location}/interaction_test.py")
+    if (destination / "verify.py").is_file():
+        print(f"Verify: python -B {location}/verify.py")
+    else:
+        print(f"Verify: python -B {location}/smoke_test.py")
+        print(f"        python -B {location}/interaction_test.py")
     return 0
 
 

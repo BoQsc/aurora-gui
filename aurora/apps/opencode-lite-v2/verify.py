@@ -298,8 +298,12 @@ def main() -> int:
     run([PYTHON, "-B", "tests/run_drag_move_test.py"])
     run([PYTHON, "-B", "tests/run_maximize_restore_test.py"])
     run([PYTHON, "-B", "tests/run_frame_trace_test.py"])
+    run([PYTHON, "-B", "tests/run_rapid_transition_test.py"])
     run([PYTHON, "-B", "tests/run_presentation_lifecycle_test.py", "--host",
          APP / "build" / "aurora-opencode-lite-v2-host.exe"])
+    run([PYTHON, "-B", "tests/run_presentation_backpressure_test.py", "--host",
+         APP / "build" / "aurora-opencode-lite-v2-host.exe", "--out",
+         APP / "build" / "presentation-backpressure.json"])
     if dev:
         # The live PID/window must still be there after every isolated,
         # minimized test. This is the practical "never close the program" check.

@@ -40,12 +40,22 @@ interface RenderBackend
     /** Finalize native-resolution resources once drag-time presentation is idle. */
     bool finalizeLiveResize();
     void resize(Size size);
+    /** False means presentation is pending and must be retried. Actual backend
+        failures throw; elapsed retries alone do not establish device failure. */
     bool render(DrawList list);
     bool renderScene(RenderScene scene);
     Surface softwareSurface();
     RendererStats stats() const;
     void resetStats();
     void shutdown();
+}
+
+/** Optional diagnostics for a frame deferred by real presentation backpressure.
+    Unavailability is not an error: backend failures are reported by exceptions. */
+interface FrameProgressBackend
+{
+    string frameDeferralReason() const;
+    int frameDeferralCode() const;
 }
 
 /** Optional atomic resize path: finish target-size GPU work before the HWND

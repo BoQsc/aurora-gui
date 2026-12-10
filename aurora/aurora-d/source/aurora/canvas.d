@@ -788,7 +788,7 @@ struct Canvas
         bool ellipsis = true, FontRole role = FontRole.ui, const(FontFace) font = null)
     {
         scale = maxInt(1, scale);
-        dchar[] rendered = text.dup;
+        const(dchar)[] rendered = text;
         auto layout = layoutText(rendered, scale, role, font, 0, false);
         if (ellipsis && layout.width > rect.width)
         {
@@ -830,7 +830,7 @@ struct Canvas
                 }
                 else
                 {
-                    rendered = dots.dup;
+                    rendered = dots;
                     layout = dotsLayout;
                 }
             }

@@ -292,7 +292,7 @@ int main(string[] args)
                 auto plugin = new LitePlugin(registry, pluginPath);
                 errLine("hostlite: plugin initialized");
                 const result = runHostWindow(window, registry, false,
-                    scenePath, watch, 0, allowForcedTermination,
+                    scenePath, watch, controlPort, allowForcedTermination,
                     allowInjectedInput);
                 saveWindowState(window);
                 errLine("hostlite: plugin host loop returned " ~

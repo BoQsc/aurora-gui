@@ -92,11 +92,14 @@ pixels or an edge left outside the committed surface are not.
 6. Release the old source/resources only after the visibility switch and GPU
    ownership requirements are satisfied. Restore follows the same contract.
 
-The current Windows implementation uses fixed-size Vulkan composition sources
-on the same device, with equal source/destination pixel rectangles in the live
-DWM composition relationship. This is a live renderer surface, not a desktop
-snapshot or scaled window proxy. Internal sources do not become app windows,
-taskbar entries, activation targets, or independent minimize state.
+The Windows implementation renders Vulkan into fixed-capacity, cloaked source
+windows on one device. DirectComposition wraps their live rasterization on a
+fixed transparent composition canvas. One visual transaction changes content,
+integer position and viewport clip. The ordinary HWND retains input, focus,
+taskbar and exact native bounds, with no redirection bitmap to expose an old-size
+GDI frame. No transform scales the UI. Source resources remain alive until both
+composition ownership and Vulkan fences permit retirement. Internal sources and
+the canvas do not acquire independent taskbar, activation or minimize state.
 
 Minimize/restore, hide/show, DPI changes, occlusion, and fullscreen applications
 must not leave the renderer permanently starved. An inactive or temporarily
@@ -134,6 +137,7 @@ implementations of the window policy.
 | `run_maximize_restore_test.py` | Settled images, work-area placement, exact restore bounds. |
 | `run_drag_move_test.py` and `check_drag_standards.py` | Live owner-driven movement, retained visible frame, no modal move path. |
 | `run_presentation_lifecycle_test.py` | Internal source minimize/restore and a required fresh Vulkan repaint afterward. |
+| `run_presentation_backpressure_test.py` | Real Win32 surface unavailability beyond 180 deferred frames, reported reason, Vulkan retention, and fresh hardware frames after recovery. |
 | `run_ui_standards_test.py` and `run_visual_standards_test.py` | Cursor/interaction semantics and visible-control clipping. |
 | `run_desktop_transition_test.py` and `run_w16_transition_test.py` | Real desktop pixels, crisp live reflow, full edges, fixed bounds, active cadence, both directions. |
 | Lite `verify.py --full` | Functional regressions, module generations, package/import/icon/startup checks, frame and lifecycle checks. |
@@ -171,9 +175,19 @@ The reference implementation and measured history are in the
 [Lite acceptance report](apps/opencode-lite-v2/WINDOW-SYSTEM-EXPECTATIONS.md) and
 [investigation](apps/opencode-lite-v2/WINDOW-TRANSITION-INVESTIGATION.md).
 They prove the recorded foreground transitions, not universal certification.
-Interactive W10 and broader monitor/DPI coverage remain incomplete. Prolonged
-occlusion/fullscreen focus changes have still produced the deferred-frame
-software fallback; that is an open W1 lifecycle issue, not a waived requirement.
+Interactive W10 and broader monitor/DPI coverage remain incomplete. The earlier
+180-deferred-paint fallback and zero-extent exception were reproduced and
+removed: a four-second native-source unavailability test now remains on Vulkan
+through more than 600 deferrals and resumes fresh hardware frames. This covers
+the measured WSI recovery case; broader exclusive-fullscreen/driver occlusion
+coverage remains incomplete. Actual GPU errors still have reported fallback.
+The earlier thumbnail/owned-view recordings retained first-frame caption and
+empty-backing failures. The DirectComposition implementation passes repeated
+actual maximize/restore recordings, including the packaged Lite release, its
+live controller bundle and a separately generated native application. Recorded
+profiles include 100% and 125% DPI on this Windows desktop. Failed captures with
+missed DXGI updates remain rejected. See the acceptance reports for exact hashes,
+display profiles and limits; these results are not universal driver certification.
 
 Existing and new applications adopt this contract through shared host code.
 Adoption of the approved baseline does not require inventing an app-specific

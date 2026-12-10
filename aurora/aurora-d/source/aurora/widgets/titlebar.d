@@ -1141,7 +1141,11 @@ class FramelessWindowTitleBar : TitleBar
                     setMaximized(true);
                     return;
                 }
-                _window.setWindowPlacement(_restoredPlacement);
+                if (!_window.setWindowPlacement(_restoredPlacement))
+                {
+                    _maximized = true;
+                    setMaximized(true);
+                }
             }
             return;
         }
@@ -1164,7 +1168,11 @@ class FramelessWindowTitleBar : TitleBar
                 setMaximized(false);
                 return;
             }
-            _window.setWindowBounds(workArea);
+            if (!_window.setWindowBounds(workArea))
+            {
+                _maximized = false;
+                setMaximized(false);
+            }
         }
         else
             _window.toggleFullscreen();

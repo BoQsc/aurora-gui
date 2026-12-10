@@ -9,7 +9,9 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from new_app import APPS, create_app  # noqa: E402
+from new_app import APPS, SURFACE_TEMPLATE, create_app  # noqa: E402
+sys.path.insert(0, str(APPS.parent / "aurora-host/tools"))
+from live_scene_app import build_host  # noqa: E402
 
 
 def require(condition: bool, message: str) -> None:
@@ -18,14 +20,23 @@ def require(condition: bool, message: str) -> None:
 
 
 def main() -> int:
+    # Compile the shared runtime before timing individual generated-app checks.
+    build_host()
     name = f"scaffold-check-{os.getpid()}"
     module_name = name.replace("-", "_")
     title = "Scaffold Check"
-    app = create_app(name, title)
+    app = create_app(name, title, template=SURFACE_TEMPLATE)
     blank_name = f"scaffold-blank-{os.getpid()}"
     blank_title = "Scaffold Blank"
-    blank_app = create_app(blank_name, blank_title, blank=True)
+    blank_app = create_app(blank_name, blank_title, template=SURFACE_TEMPLATE, blank=True)
+    native_app = create_app(f"scaffold-native-{os.getpid()}", "Native Scaffold Check")
     try:
+        require((native_app / "scene.json").is_file(), "native scene missing")
+        require(not (native_app / "module.d").exists(), "native generator copied a surface UI")
+        completed = subprocess.run([sys.executable, "-B", str(native_app / "verify.py")],
+                                   capture_output=True, text=True, timeout=120)
+        require(completed.returncode == 0,
+                "generated native app failed:\n" + completed.stdout + completed.stderr)
         for filename in ("module.d", "run.py", "smoke_test.py",
                          "interaction_test.py", "README.md",
                          f"RUN-{name}.bat"):
@@ -65,10 +76,12 @@ def main() -> int:
                     f"generated smoke test failed:\n{output}")
             require(f"PASS {generated_title} live host" in completed.stdout,
                     f"generated smoke test did not pass:\n{output}")
-        print(f"PASS scaffold generator app={app.name} blank={blank_app.name}")
+        print(f"PASS scaffold generator native={native_app.name} surface={app.name} blank={blank_app.name}")
     finally:
-        shutil.rmtree(app, ignore_errors=True)
-        shutil.rmtree(blank_app, ignore_errors=True)
+        for generated in (app, blank_app, native_app):
+            if generated.resolve().parent != APPS.resolve() or not generated.name.startswith("scaffold-"):
+                raise RuntimeError("refusing cleanup outside a generated fixture")
+            shutil.rmtree(generated, ignore_errors=True)
     return 0
 
 

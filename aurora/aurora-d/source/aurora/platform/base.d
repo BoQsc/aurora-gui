@@ -224,8 +224,12 @@ abstract class NativeWindow
     void markPresentationReady() {}
     void cancelPresentation() {}
     void releaseRetiredPresentations() {}
+    /** Compositor ownership must finish before old GPU/native sources retire. */
+    bool presentationCommitComplete() { return true; }
     /** Diagnostic shell-state request, confined to this window's own source. */
     bool probePresentationLifecycle() { return false; }
+    /** Diagnostic: temporarily make only this host's GPU source non-drawable. */
+    bool probePresentationPause(uint milliseconds) { return false; }
 
     /** Move the top-level window so its outer top-left is at `logicalPosition`. */
     bool setWindowPosition(Point logicalPosition)

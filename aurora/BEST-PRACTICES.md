@@ -66,6 +66,11 @@ Changing a framework default is not a local edit:
 Recency is not evidence of quality. A newer application only supplies a
 candidate.
 
+Keep shared performance changes measurable. The current mechanisms, workload
+definitions, ownership rules, and known measurement limits are recorded in
+[foundation performance](PERFORMANCE.md). Allocation and command-service gains
+do not establish desktop-transition or whole-application CPU gains.
+
 ## 4. Timers and floating point
 
 D floating-point fields default to `NaN`, not `0.0`.

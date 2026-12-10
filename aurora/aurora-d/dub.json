@@ -80,6 +80,15 @@
       ]
     },
     {
+      "name": "drawlist-reuse-test",
+      "targetType": "executable",
+      "targetName": "aurora-drawlist-reuse-test",
+      "mainSourceFile": "tests/drawlist_reuse.d",
+      "versions": [
+        "AuroraHeadless"
+      ]
+    },
+    {
       "name": "text-system-test",
       "targetType": "executable",
       "targetName": "aurora-text-system-test",

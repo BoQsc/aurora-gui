@@ -2,7 +2,7 @@ module aurora.render.vulkan;
 
 import aurora.platform.base : NativeSurfaceInfo, NativeSurfaceKind, WindowOptions;
 import aurora.image : RgbaImage;
-import aurora.render.base : PreparedPresentationBackend, PreparedResizeBackend, RenderBackend, RendererStats;
+import aurora.render.base : FrameProgressBackend, PreparedPresentationBackend, PreparedResizeBackend, RenderBackend, RendererStats;
 import aurora.render.drawlist : DrawBatchKind, DrawList, DrawVertex,
     RgbImageCommand;
 import aurora.render.scene : RenderScene;
@@ -181,7 +181,7 @@ unittest
 }
 
 /** Vulkan 1.0 renderer for Aurora's ordered 2D draw list. */
-final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPresentationBackend
+final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPresentationBackend, FrameProgressBackend
 {
     private VulkanApi _vk;
     private WindowOptions _options;
@@ -248,6 +248,8 @@ final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPrese
     private ulong _sceneGeneration;
     private ulong _immediateRevision;
     private RendererStats _stats;
+    private string _frameDeferralReason;
+    private VkResult _frameDeferralCode;
     private double _stagingCopyMs;
     private double _copyRecordMs;
     private double _submitMs;
@@ -335,6 +337,16 @@ final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPrese
     override Surface softwareSurface() { return null; }
     override RendererStats stats() const { return _stats; }
     override void resetStats() { _stats = RendererStats.init; }
+    override string frameDeferralReason() const { return _frameDeferralReason; }
+    override int frameDeferralCode() const { return cast(int) _frameDeferralCode; }
+
+    private bool deferFrame(string reason, VkResult code = VK_SUCCESS)
+    {
+        _frameDeferralReason = reason;
+        _frameDeferralCode = code;
+        ++_stats.frameDeferrals;
+        return false;
+    }
 
     override bool prepareResizeScene(RenderScene scene)
     {
@@ -509,9 +521,12 @@ final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPrese
 
     override bool renderScene(RenderScene scene)
     {
+        _frameDeferralReason = "";
+        _frameDeferralCode = VK_SUCCESS;
         if (_closed || scene is null || scene.base is null) return true;
-        if (_preparedResizePending) return false;
-        if (_requestedSize.width <= 0 || _requestedSize.height <= 0) return false;
+        if (_preparedResizePending) return deferFrame("prepared-presentation-pending");
+        if (_requestedSize.width <= 0 || _requestedSize.height <= 0)
+            return deferFrame("surface-unavailable");
         bool recreatedSwapchain = _preparingResize;
         if (_swapchainDirty || _swapchain == VK_NULL_HANDLE)
         {
@@ -524,8 +539,7 @@ final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPrese
             // flag, leaving a black client area that only input can wake. Keep the
             // frame pending and retry once the surface has a usable extent.
             _swapchainDirty = true;
-            ++_stats.frameDeferrals;
-            return false;
+            return deferFrame("surface-unavailable");
         }
         reclaimRetiredSwapchains(false);
 
@@ -538,8 +552,7 @@ final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPrese
         auto frame = availableFrame(requiresMutation, frameIndex);
         if (frame is null)
         {
-            ++_stats.frameDeferrals;
-            return false;
+            return deferFrame("gpu-frames-in-flight", VK_NOT_READY);
         }
         _recordingFrameIndex = frameIndex;
 
@@ -553,6 +566,8 @@ final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPrese
             if (acquire == VK_ERROR_OUT_OF_DATE_KHR && attempt == 0)
             {
                 recreateSwapchain();
+                if (_swapchain == VK_NULL_HANDLE || _extent.width == 0 || _extent.height == 0)
+                    return deferFrame("surface-unavailable", acquire);
                 recreatedSwapchain = true;
                 continue;
             }
@@ -560,13 +575,12 @@ final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPrese
         }
         if (acquire == VK_NOT_READY || acquire == VK_TIMEOUT)
         {
-            ++_stats.frameDeferrals;
-            return false;
+            return deferFrame("swapchain-acquire-pending", acquire);
         }
         if (acquire == VK_ERROR_OUT_OF_DATE_KHR)
         {
-            ++_stats.frameDeferrals;
-            return false;
+            _swapchainDirty = true;
+            return deferFrame("surface-out-of-date", acquire);
         }
         if (acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR)
             check(acquire, "acquiring a swapchain image");
@@ -685,8 +699,7 @@ final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPrese
         {
             // The surface rejected the image, so nothing reached the screen.
             _swapchainDirty = true;
-            ++_stats.frameDeferrals;
-            return false;
+            return deferFrame("present-out-of-date", presented);
         }
         if (presented == VK_SUBOPTIMAL_KHR &&
             !(_oneToOnePresent || (_liveResizeActive && _presentScalingEnabled)))
@@ -697,6 +710,8 @@ final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPrese
             (presented == VK_SUCCESS || presented == VK_SUBOPTIMAL_KHR))
             _presentFencePending[imageIndex] = true;
         _frameCursor = (frameIndex + 1) % activeFrameCount();
+        _frameDeferralReason = "";
+        _frameDeferralCode = VK_SUCCESS;
         ++_stats.frames;
         if (++_profileFrames >= 60)
         {
@@ -1260,6 +1275,15 @@ final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPrese
         VkSurfaceCapabilitiesKHR capabilities;
         check(_vk.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(_physicalDevice, _surface, &capabilities),
             "querying Vulkan surface capabilities");
+        // A minimized/non-displayable native source can legitimately advertise
+        // no image extent. Preserve the device and retry when WSI becomes
+        // drawable; never turn this visibility state into a renderer failure.
+        if (capabilities.maxImageExtent.width == 0 || capabilities.maxImageExtent.height == 0)
+        {
+            _extent = VkExtent2D(0, 0);
+            _swapchainDirty = true;
+            return;
+        }
         auto formats = surfaceFormats();
         auto modes = presentModes();
         if (formats.length == 0 || modes.length == 0)
@@ -1307,7 +1331,10 @@ final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPrese
                 capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
         }
         if (_extent.width == 0 || _extent.height == 0)
-            throw new Exception("The Vulkan surface has no drawable extent");
+        {
+            _swapchainDirty = true;
+            return;
+        }
         _presentMode = choosePresentMode(modes, _options.vsync,
             _options.lowLatency);
         VkSwapchainPresentScalingCreateInfoEXT scaling;

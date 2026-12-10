@@ -11,6 +11,7 @@ import argparse
 import ctypes as C
 from ctypes import wintypes as W
 import json
+import hashlib
 import os
 from pathlib import Path
 import socket
@@ -39,6 +40,8 @@ U.GetWindowTextW.argtypes = [W.HWND, W.LPWSTR, C.c_int]
 U.IsIconic.argtypes = [W.HWND]
 U.WindowFromPoint.argtypes, U.WindowFromPoint.restype = [W.POINT], W.HWND
 U.GetAncestor.argtypes, U.GetAncestor.restype = [W.HWND, W.UINT], W.HWND
+U.GetWindow.argtypes, U.GetWindow.restype = [W.HWND, W.UINT], W.HWND
+U.SendMessageW.argtypes, U.SendMessageW.restype = [W.HWND, W.UINT, W.WPARAM, W.LPARAM], C.c_ssize_t
 U.SetWindowPos.argtypes = [W.HWND, W.HWND, C.c_int, C.c_int, C.c_int, C.c_int, W.UINT]
 G.GetDeviceCaps.argtypes = [W.HDC, C.c_int]
 
@@ -54,7 +57,7 @@ def window_for_pid(pid: int) -> int:
         if owner.value == pid:
             title = C.create_unicode_buffer(256)
             U.GetWindowTextW(hwnd, title, len(title))
-            if "OpenCode" in title.value:
+            if title.value:
                 handles.append(hwnd)
         return True
 
@@ -81,6 +84,7 @@ class WindowGeometryRecording:
         self.stop = threading.Event()
         self.ready = threading.Event()
         self.error = None
+        self.transparent_views = {}
         self.thread = threading.Thread(target=self.capture)
 
     def capture(self):
@@ -97,6 +101,7 @@ class WindowGeometryRecording:
                 probes = [(x + 12, y + 12), (x + w - 12, y + 12),
                           (x + 12, y + h - 12), (x + w - 12, y + h - 12)]
                 uncovered = True
+                input_owner = True
                 for px, py in probes:
                     hit = U.WindowFromPoint(W.POINT(px, py))
                     pid = W.DWORD()
@@ -104,9 +109,19 @@ class WindowGeometryRecording:
                     # The UI presentation HWND is an owned, input-transparent
                     # view of the same process, rather than a foreign occluder.
                     uncovered = uncovered and pid.value == self.pid.value
+                    if hit != self.hwnd and hit not in self.transparent_views:
+                        # WindowFromPoint reports the visible display HWND;
+                        # actual input routing honors WM_NCHITTEST. Query that
+                        # native result and ownership rather than inferring
+                        # interception from a visual-window handle alone.
+                        packed_point = ((py & 0xffff) << 16) | (px & 0xffff)
+                        self.transparent_views[hit] = (
+                            pid.value == self.pid.value and U.GetWindow(hit, 4) == self.hwnd and
+                            U.SendMessageW(hit, 0x84, 0, packed_point) == -1)
+                    input_owner = input_owner and (hit == self.hwnd or self.transparent_views.get(hit, False))
                 self.samples.append(dict(beginNs=begin, endNs=end,
                     boundsBefore=rect_before, boundsAfter=rect_after,
-                    image=None, uncovered=uncovered))
+                    image=None, uncovered=uncovered, inputOwnerMatches=input_owner))
                 self.ready.set()
                 time.sleep(0.001)
         except BaseException as error:
@@ -120,6 +135,10 @@ def main() -> int:
     parser.add_argument("--host", type=Path,
         default=APP / "build" / "aurora-opencode-lite-v2-host.exe")
     parser.add_argument("--cycles", type=int, default=1)
+    parser.add_argument("--scene", type=Path)
+    parser.add_argument("--native-host", action="store_true", help="use the generic Aurora host CLI")
+    parser.add_argument("--glyph-anchor", choices=("lite", "workspace"), default="lite")
+    parser.add_argument("--plugin", type=Path, help="verify the live controller bundle instead of the embedded controller")
     parser.add_argument("--layout-references", action="store_true")
     parser.add_argument("--capture-prepared", action="store_true",
         help="Diagnostic only: export prepared CPU images inside the click handler")
@@ -133,7 +152,7 @@ def main() -> int:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     state = Path(tempfile.mkdtemp(prefix="lite-desktop-transition-"))
-    scene = json.loads((APP / "assets/lite.scene.json").read_text(encoding="utf-8"))
+    scene = json.loads((args.scene or APP / "assets/lite.scene.json").read_text(encoding="utf-8"))
     scene["window"]["alwaysOnTop"] = True
     fixture_scene = state / "recording.scene.json"
     fixture_scene.write_text(json.dumps(scene), encoding="utf-8")
@@ -145,11 +164,15 @@ def main() -> int:
     host_env.pop("AURORA_RESIZE_CAPTURE_PREFIX", None)
     if args.capture_prepared:
         host_env["AURORA_RESIZE_CAPTURE_PREFIX"] = str(args.out.resolve() / "prepared")
-    host = subprocess.Popen([str(args.host), "--scene", str(fixture_scene),
+    controller_args = (["--plugin", str(args.plugin.resolve())] if args.plugin
+                       else ["--embedded-controller", "--no-plugin"])
+    host_args = ([str(args.host), "--run", str(fixture_scene), "--control", "--listen", str(port),
+                  "--no-activate", "--allow-termination"] if args.native_host else
+                 [str(args.host), "--scene", str(fixture_scene),
         "--state-dir", str(state), "--instance-group", "desktop-transition",
         "--no-single-instance", "--no-activate",
-        "--embedded-controller", "--no-plugin", "--control-port", str(port),
-        "--allow-termination"], cwd=APP,
+        "--control-port", str(port), "--allow-termination", *controller_args])
+    host = subprocess.Popen(host_args, cwd=APP,
         env=host_env,
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     recording = video = None
@@ -244,11 +267,19 @@ def main() -> int:
             raise recording.error
         if recording.thread.is_alive():
             raise RuntimeError("desktop recording did not stop")
-        report = dict(renderer=status["renderer"], before=before,
+        report = dict(renderer=status["renderer"], before=before, glyphAnchor=args.glyph_anchor,
+            initialWindow=status["window"],
             anchorBeginNs=anchor_begin, anchorEndNs=anchor_end,
             transitions=transitions, trace=trace, samples=recording.samples,
             desktop=[recording.width, recording.height])
         report["references"] = references
+        artifacts = [args.host.resolve()]
+        if args.plugin:
+            artifacts.append(args.plugin.resolve())
+        artifacts.extend(sorted(args.host.resolve().parent.glob("*.dll")))
+        report["artifacts"] = [{"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                               for path in dict.fromkeys(artifacts)]
+        report["scene"] = scene
         report["video"] = dict(video_report, captureRate=capture_rate, startNs=video_start)
         (args.out / "recording.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         for transition in transitions:
@@ -258,6 +289,26 @@ def main() -> int:
         print(f"Recorded {len(video.samples)} native desktop updates / "
               f"{len(video.images)} distinct images to {args.out}")
         return 0
+    except BaseException as error:
+        # A failed gesture is evidence too. Keep its native pixels and trace
+        # instead of destroying the fixture and losing the actual failure.
+        failure = dict(error=str(error), pid=host.pid)
+        for command in ("status", "frameTrace"):
+            try:
+                failure[command] = request(port, {"command": command})
+            except Exception as diagnostic_error:
+                failure[command] = dict(error=str(diagnostic_error))
+        if recording:
+            recording.stop.set()
+            recording.thread.join(10)
+            failure["samples"] = recording.samples
+        if video:
+            video.stop.set()
+            video.thread.join(10)
+            if not video.thread.is_alive() and not video.error and video.samples:
+                failure["video"] = video.save(args.out.resolve(), ffmpeg)
+        (args.out / "failure.json").write_text(json.dumps(failure, indent=2), encoding="utf-8")
+        raise
     finally:
         if recording:
             recording.stop.set()
@@ -274,6 +325,7 @@ def main() -> int:
         except subprocess.TimeoutExpired:
             host.terminate()
             host.wait(timeout=5)
+        (args.out / "host-stderr.log").write_bytes(host.stderr.read())
 
 
 if __name__ == "__main__":

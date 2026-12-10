@@ -269,6 +269,8 @@
     "commands": {
       "ping": "Liveness check.",
       "status": "Window size, renderer, and node count.",
+      "frameStats": "Cumulative native ticks, compositor builds, Vulkan uploads and frames, pending-presentation reason and VkResult, renderer fallback reason, and latest frame phase timings. Diagnostics only; not display scanout timing.",
+      "probePresentationPause": "Diagnostic only: make this host's own presentation source non-drawable for milliseconds (1000..10000), then restore it automatically. Used by the isolated real-WSI backpressure test.",
       "tree": "List node IDs, types, and text.",
       "setText": "Set label, button, or editor text by node ID; notify:false suppresses editor change events.",
       "getText": "Read text from a text-editor node by ID.",

@@ -401,3 +401,152 @@ the previous window remained visible, then gracefully closed the older preview.
 It presented the UI and reported Vulkan. These observations preserve the measured
 foreground baseline; they do not waive W1 occlusion recovery or claim every host
 application and display configuration is already compliant.
+
+## W7/W16 native handoff investigation, 2026-12-10
+
+The reproduced failure is an old-width caption/edge in the first maximized
+desktop image, despite a sub-millisecond application trace. The desktop checker
+now independently compares the stable minimize and close glyphs. A missing
+caption cannot disappear inside the whole-window pixel error budget. It also
+checks the actual native hit-test result for an owned display view: the view
+must return HTTRANSPARENT to leave input with the canonical owner. Merely
+receiving a different HWND from WindowFromPoint does not establish interception.
+
+Moving the thumbnail switch before SetWindowPos or into WM_WINDOWPOSCHANGING
+was rejected: restore could display its smaller layout inside the old native
+bounds. An alternative replaces thumbnails with untitled, disabled,
+nonactivating Vulkan display windows owned by the canonical input/taskbar
+window. The owner bounds and old/new view visibility are submitted in one
+EndDeferWindowPos batch. This remains an experimental source change, not a
+certified or deployed fix.
+
+The first owned-view capture passed. Repeated captures exposed an intermittent
+empty first frame. Finalizing staging visibility/region before rendering passed
+two cycles in `build/performance/w7-stable-view`, but the repeat in
+`build/performance/w7-checks/desktop` failed again. Preserve both recordings.
+The later topology candidate explicitly preserves the owner group's z-order
+and topmost state. Its recording attempts in `build/performance/w7-topology.log`
+and `w7-topology-retry.log` stopped at DuplicateOutput with E_ACCESSDENIED
+(0x80070005), before recording any transition. These are capture failures,
+not pixel passes. No capture restriction was bypassed.
+
+The isolated topology full check passed the functional/module/UI/visual tests,
+owner-driven drag, maximize/restore state, exact Vulkan trace, source lifecycle,
+and genuine WSI backpressure recovery. The trace gaps were 0.150/0.237 ms,
+with no intermediate sizes. The canonical-HWND WSI fixture recorded 713 real
+deferrals and required fresh Vulkan frames after recovery; owned display views
+can remain WSI-drawable while hidden, so their lifecycle is tested separately.
+The packaged zero-CRT build is 6,055,011 bytes. The full check **failed** its
+unchanged 350 ms startup gate at 531.1 ms. Log:
+`build/performance/w7-checks/full-verification-topology.log`.
+
+A sequential startup comparison then measured 460.7 ms for the previous W1
+package and 442.3 ms for the topology package; both fail the gate. Temporary
+instrumentation confined to the isolated diagnostic build measured Vulkan
+initialization, not a renderer replacement: instance setup took 205-320 ms,
+device creation another 77-117 ms, and swapchain/pipeline creation 19-20 ms.
+Those debug-build phases do not certify release startup or identify a driver
+root cause. Raw results are `w7-startup-comparison.json`,
+`w7-startup-profile.json`, and `w7-vulkan-profile.json` under `build/performance`.
+No timing threshold was changed.
+
+The user's live process remains on the previously applied W1 availability
+build, with Vulkan, no fallback reason, and its existing session/draft. The
+experimental W7 handoff has not been applied to that process. Deployment still
+requires successful repeated desktop recordings in both directions, a passing
+release gate, and one controlled restart that preserves state. The live watcher
+continues handling UI/controller edits without a core restart.
+
+## W7 DirectComposition acceptance
+
+The early native-window batch was not a compositor transaction. Repeating its
+recording exposed an empty 1180x780 owner backing at the new origin before the
+1920x1040 target image appeared. Explicit z-order handling also reproduced
+ERROR_ACCESS_DENIED when DeferWindowPos referenced a foreign window. Referring
+only to the previous owned view fixed that rejection but did not eliminate the
+empty frame. Visible offscreen staging and a post-bounds DwmFlush were also
+rejected; the latter delayed the first trace commit by 14–19 ms. These failures
+remain in `build/performance/w7-owner-order-2`, `w7-live-offscreen-3` and
+`w7-composition-fence`.
+
+The accepted shared implementation uses a fixed transparent composition canvas
+and cloaked, fixed-capacity Vulkan source HWNDs on the same GPU device.
+DirectComposition wraps the live top-level rasterization. Source content,
+integer position and viewport clip change in a single visual transaction;
+native owner bounds are retained for input, focus and the taskbar without an
+old-size redirection bitmap. No visual transform or bitmap scaling is used.
+The [DirectComposition transactional model](https://learn.microsoft.com/en-us/windows/win32/directcomp/basic-concepts#transactional-composition)
+defines the frame-level grouping that a native HWND position batch lacked.
+[Window wrappers](https://learn.microsoft.com/en-us/windows/win32/api/dcomp/nf-dcomp-idcompositionvisual-setcontent)
+and [source cloaking](https://learn.microsoft.com/en-us/windows/win32/api/dcomp/nf-dcomp-idcompositiondevice-createsurfacefromhwnd)
+keep the renderer source live without displaying another app window.
+
+Property preparation precedes the native resize; only Commit remains after it.
+Retirement waits for compositor ownership and Vulkan fences after active motion,
+so resource cleanup does not stall the first moving frame. A new caption action
+can interrupt motion and finish the earlier handoff before preparing its next
+source. The rapid-transition regression requires eight alternating changes and
+exact restored physical bounds. Rejected native commits cancel prepared state
+and restore the previous layout/caption state rather than leaving target-sized
+UI in old native bounds.
+
+Three final debug-bundle recordings passed six maximize/restore cycles: 49,
+101 and 83 native updates, zero missed acquisitions and zero glyph/edge/caption
+mismatches. Transaction gaps were 0.218–0.347 ms. The packaged zero-CRT release
+then passed 90 updates (0.311–0.396 ms), and the exact plugin/four-module live
+bundle passed 78 updates (0.276–0.414 ms). These captures use 100% DPI, 60 Hz,
+1920x1080. The independent generated native host app passed 92 desktop updates
+at 125% DPI/144 Hz, with 0.277/0.341 ms gaps and no missed updates or glyph/edge/
+caption mismatch. Captures rejected for missed updates remain rejected.
+
+The Lite `verify.py --full` passed on the compositor snapshot: all functional,
+module, UI, visual, drag, bounds, frame-trace, lifecycle and WSI checks, plus
+OS-only imports/icons and startup. Warm median was 324.0 ms; the package was
+6,073,443 bytes. Log: `build/performance/w7-compositor-full.log`.
+
+The live update gracefully closed owned PID 21792 and launched PID 5052 from
+the tested controller/DLL bundle. The existing session directory, draft and
+selection were preserved, all four modules loaded, and fresh frames reported
+Vulkan without fallback. Proof and hashes: `build/performance/w7-live-applied.json`.
+The source watcher remained active. Further native field-state improvements
+for the authoritative template are covered by its scene/code-reload tests and
+the final foundation gate; their final bundle evidence is recorded separately.
+
+The canonical native starter is `apps/host-template`; `scripts/new_app.py`
+generates it by default. A separate generated app passed actions, state, scene
+reload, controller reload and invalid-syntax recovery on one host PID. The shared
+scene registry now preserves native field text/selection/scroll for unrelated
+scene edits, while explicit authored/controller values take priority. Actual
+starter pixels also meet the 3:1 control-boundary/focus contrast gate.
+
+### Final template delivery
+
+`build/performance/authoritative-foundation-final.log` passes the complete
+foundation gate and Lite `verify.py --full`. Warm startup median is 323.2 ms
+(348.8/343.2/318.5/323.2/307.4), within the unchanged 350 ms limit; the zero-CRT
+package is 6,073,955 bytes. All 139 native source files are identical to the
+verified snapshot. Optimized starter/generator checks also pass after selecting
+release builds as the shared runner default.
+
+Final desktop evidence uses 1920x1080, 125% DPI, 144 Hz:
+
+| Recording | Native updates | Maximize / restore gap | Outcome |
+|---|---:|---|---|
+| `authoritative-release-desktop-1` | 72 | 0.306 / 0.338 ms | Accepted |
+| `optimized-live-desktop-3` | 71 | 0.489 / 0.290 ms | Accepted |
+| `optimized-starter-desktop-1` | 72 | 0.283 / 0.263 ms | Accepted |
+
+Every accepted recording has zero missed acquisitions and zero glyph, edge and
+caption mismatch. Both transitions retain fixed native bounds, exact target
+first frames and fresh unscaled layout motion. Earlier debug/optimized captures
+with missed DXGI updates remain rejected, even when their captured pixels pass.
+These are compositor-submission gaps, not physical scanout measurements.
+
+Owned live PID 5052 was gracefully replaced with PID 17724 from the exact
+`optimized-live-desktop-3` executable/plugin/four-DLL bundle. Draft, selection,
+session directory and watcher PID 8856 were preserved. All four modules loaded;
+Vulkan reports no fallback. Desktop pixels confirm the app is visible. The old
+host still reported 100% DPI; the replacement correctly uses 125%, so the prior
+832-pixel physical height is clamped to the 850-pixel minimum (680 logical).
+Position and width are preserved. Proof: `build/performance/authoritative-live-applied.json`.
+The [baseline manifest](../../HOST-BASELINE.json) pins hashes and acceptance scope.

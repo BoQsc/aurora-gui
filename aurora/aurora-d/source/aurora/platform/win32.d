@@ -11,6 +11,7 @@ else version (Windows)
         allowsDragAction;
     import aurora.event : Event, EventType, Key, KeyModifier, MouseButton;
     import aurora.platform.base : NativeSurfaceInfo, NativeSurfaceKind, NativeWindow, NativeWindowPlacement, NativeWindowSink, WindowOptions;
+    import aurora.platform.win32composition : Win32Composition;
     import aurora.types : CursorKind, DisplayScale, Point, PointF, Rect, Size;
     import core.sys.windows.windows;
     import core.sys.windows.objidl : CLIPFORMAT, DATADIR, FORMATETC, IAdviseSink,
@@ -127,6 +128,7 @@ else version (Windows)
     private enum UINT wmAuroraService = WM_APP + 0x32;
     private enum UINT_PTR liveResizeTimerId = 0xA304;
     private enum UINT_PTR iconRefreshTimerId = 0xA305;
+    private enum UINT_PTR presentationProbeTimerId = 0xA306;
     private enum uint maximumMessagesPerBatch = 64;
     private enum WPARAM unicodeNoChar = 0xffff;
     private enum int wheelDelta = 120;
@@ -156,18 +158,6 @@ else version (Windows)
     }
     private alias DwmExtendFrameIntoClientAreaFn = extern(Windows) HRESULT function(
         HWND hwnd, const(MARGINS)* margins) nothrow;
-    private struct ThumbnailProperties
-    {
-        DWORD flags;
-        RECT destination;
-        RECT source;
-        BYTE opacity;
-        BOOL visible;
-        BOOL clientOnly;
-    }
-    private alias DwmRegisterThumbnailFn = extern(Windows) HRESULT function(HWND, HWND, HANDLE*) nothrow;
-    private alias DwmUpdateThumbnailPropertiesFn = extern(Windows) HRESULT function(HANDLE, const(ThumbnailProperties)*) nothrow;
-    private alias DwmUnregisterThumbnailFn = extern(Windows) HRESULT function(HANDLE) nothrow;
     private alias DwmFlushFn = extern(Windows) HRESULT function() nothrow;
 
     // Process-wide Win32 entry points and state. __gshared is intentional: a
@@ -180,9 +170,6 @@ else version (Windows)
     private __gshared AdjustWindowRectExForDpiFn adjustWindowRectExForDpi;
     private __gshared DwmSetWindowAttributeFn dwmSetWindowAttribute;
     private __gshared DwmExtendFrameIntoClientAreaFn dwmExtendFrameIntoClientArea;
-    private __gshared DwmRegisterThumbnailFn dwmRegisterThumbnail;
-    private __gshared DwmUpdateThumbnailPropertiesFn dwmUpdateThumbnailProperties;
-    private __gshared DwmUnregisterThumbnailFn dwmUnregisterThumbnail;
     private __gshared DwmFlushFn dwmFlush;
     private __gshared bool dpiFunctionsLoaded;
     private __gshared bool dwmFunctionsLoaded;
@@ -277,9 +264,6 @@ else version (Windows)
                 GetProcAddress(dwmapi, "DwmSetWindowAttribute".ptr);
             dwmExtendFrameIntoClientArea = cast(DwmExtendFrameIntoClientAreaFn)
                 GetProcAddress(dwmapi, "DwmExtendFrameIntoClientArea".ptr);
-            dwmRegisterThumbnail = cast(DwmRegisterThumbnailFn) GetProcAddress(dwmapi, "DwmRegisterThumbnail".ptr);
-            dwmUpdateThumbnailProperties = cast(DwmUpdateThumbnailPropertiesFn) GetProcAddress(dwmapi, "DwmUpdateThumbnailProperties".ptr);
-            dwmUnregisterThumbnail = cast(DwmUnregisterThumbnailFn) GetProcAddress(dwmapi, "DwmUnregisterThumbnail".ptr);
             dwmFlush = cast(DwmFlushFn) GetProcAddress(dwmapi, "DwmFlush".ptr);
         }
     }
@@ -432,8 +416,15 @@ else version (Windows)
             {
                 return window.processMessage(message, wParam, lParam);
             }
-            catch (Throwable)
+            catch (Throwable error)
             {
+                try
+                {
+                    import std.stdio : stderr;
+                    stderr.writeln("Aurora native window error: ", error.toString());
+                    stderr.flush();
+                }
+                catch (Throwable) {}
                 window._closed = true;
                 PostQuitMessage(1);
                 return 0;
@@ -1043,14 +1034,16 @@ else version (Windows)
         private HWND _hwnd;
         private HWND _presentation;
         private HWND _pendingPresentation;
+        private HWND _compositionWindow;
+        private Win32Composition _composition;
         private HWND[] _retiredPresentations;
         private Rect _pendingPresentationBounds;
         private bool _presentationReady;
-        private Size _presentationCapacity;
-        private HANDLE _thumbnail;
-        private HANDLE _pendingThumbnail;
         private bool _committingPresentation;
+        private bool _syncingPresentation;
         private bool _restoringPresentation;
+        private HWND _pausedPresentation;
+        private RECT _pausedPresentationBounds;
         private ServiceSignal _serviceSignal;
         private Size _clientSize;
         private Size _framebufferSize;
@@ -1125,6 +1118,8 @@ else version (Windows)
             if (options.nativeVerticalScrollHost)
                 style |= WS_VSCROLL;
             DWORD exStyle = options.alwaysOnTop ? WS_EX_TOPMOST : 0;
+            if (options.backgroundFirstTransitions && !options.decorated)
+                exStyle |= 0x00200000; // WS_EX_NOREDIRECTIONBITMAP: input/taskbar owner only.
             // A no-activate overlay must not steal the foreground from a
             // fullscreen game on any click, so the style is set for the whole
             // window lifetime, not just the initial show.
@@ -1221,28 +1216,12 @@ else version (Windows)
             {
                 RECT bounds;
                 GetWindowRect(_hwnd, &bounds);
-                MONITORINFO monitor;
-                monitor.cbSize = monitor.sizeof;
-                GetMonitorInfoW(MonitorFromWindow(_hwnd, MONITOR_DEFAULTTONEAREST), &monitor);
-                _presentationCapacity = Size(maxIntLocal(bounds.right - bounds.left,
-                    monitor.rcMonitor.right - monitor.rcMonitor.left),
-                    maxIntLocal(bounds.bottom - bounds.top, monitor.rcMonitor.bottom - monitor.rcMonitor.top));
-                _presentation = createPresentation(Rect(monitor.rcMonitor.left, monitor.rcMonitor.top,
-                    _presentationCapacity.width, _presentationCapacity.height));
-                if (dwmRegisterThumbnail is null ||
-                    dwmRegisterThumbnail(_hwnd, _presentation, &_thumbnail) < 0)
-                    throw new Exception("Aurora could not register its live composition surface");
-                ThumbnailProperties props;
-                props.flags = 1 | 2 | 4 | 8 | 16;
-                props.destination = RECT(0, 0, _presentationCapacity.width, _presentationCapacity.height);
-                props.source = props.destination;
-                props.opacity = 255;
-                props.visible = TRUE;
-                props.clientOnly = TRUE;
-                if (dwmUpdateThumbnailProperties(_thumbnail, &props) < 0)
-                    throw new Exception("Aurora could not configure its live composition surface");
-                SetWindowPos(_presentation, HWND_BOTTOM, 0, 0, 0, 0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                _compositionWindow = createPresentation(virtualDesktopBounds(), true);
+                _composition = new Win32Composition(_compositionWindow, virtualDesktopBounds());
+                _presentation = createPresentation(Rect(bounds.left, bounds.top,
+                    bounds.right - bounds.left, bounds.bottom - bounds.top));
+                _composition.present(_presentation, Rect(bounds.left, bounds.top,
+                    bounds.right - bounds.left, bounds.bottom - bounds.top));
             }
             setWindowIcon(options.iconPath);
             initializeDragDrop();
@@ -1897,6 +1876,8 @@ else version (Windows)
             if (!visible && _fullscreen) setFullscreen(false);
             _visible = visible;
             ShowWindow(_hwnd, visible ? SW_SHOW : SW_HIDE);
+            if (_compositionWindow !is null)
+                ShowWindow(_compositionWindow, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
             if (visible)
             {
                 keepWindowOnScreen();
@@ -1934,8 +1915,10 @@ else version (Windows)
         {
             if (_hwnd is null || _fullscreen) return false;
             const physical = _displayScale.logicalToPhysical(logicalPosition);
-            return SetWindowPos(_hwnd, null, physical.x, physical.y, 0, 0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
+            RECT current;
+            GetWindowRect(_hwnd, &current);
+            return setOwnerBounds(Rect(physical.x, physical.y,
+                current.right - current.left, current.bottom - current.top));
         }
 
         override bool windowPlacement(out NativeWindowPlacement placement)
@@ -1956,8 +1939,7 @@ else version (Windows)
             if (!placement.physicalValid) return setWindowBounds(placement.logicalBounds);
             auto bounds = placement.physicalBounds;
             if (_presentationReady) return commitPresentation(bounds);
-            return SetWindowPos(_hwnd, null, bounds.x, bounds.y, bounds.width, bounds.height,
-                SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
+            return setOwnerBounds(bounds);
         }
 
         override bool setWindowBounds(Rect logicalBounds)
@@ -1965,9 +1947,7 @@ else version (Windows)
             if (_hwnd is null || _fullscreen) return false;
             const physical = _displayScale.logicalToPhysical(logicalBounds);
             if (_presentationReady) return commitPresentation(physical);
-            return SetWindowPos(_hwnd, null, physical.x, physical.y,
-                maxIntLocal(1, physical.width), maxIntLocal(1, physical.height),
-                SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
+            return setOwnerBounds(physical);
         }
 
         override bool setMinimumSize(int width, int height)
@@ -2245,8 +2225,8 @@ else version (Windows)
             {
                 window._restoringPresentation = true;
                 ShowWindow(hwnd, SW_RESTORE);
-                SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                SetWindowPos(hwnd, null, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 window._restoringPresentation = false;
                 return 0;
             }
@@ -2263,7 +2243,13 @@ else version (Windows)
             return DefWindowProcW(hwnd, message, wParam, lParam);
         }
 
-        private HWND createPresentation(Rect bounds)
+        private Rect virtualDesktopBounds()
+        {
+            return Rect(GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        }
+
+        private HWND createPresentation(Rect bounds, bool canvas = false)
         {
             if (!presentationClassRegistered)
             {
@@ -2276,11 +2262,31 @@ else version (Windows)
                     throw new Exception("Aurora could not register its presentation window");
                 presentationClassRegistered = true;
             }
-            auto view = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, presentationClassName.ptr,
+            auto desktop = virtualDesktopBounds();
+            // Fixed source allocation and a fixed transparent composition canvas.
+            // Only the compositor visual's integer placement and clip can move.
+            if (!canvas)
+                bounds = Rect(desktop.x, desktop.y,
+                    maxIntLocal(desktop.width, bounds.width), maxIntLocal(desktop.height, bounds.height));
+            const viewStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
+                (canvas ? 0x00200000 | WS_EX_TRANSPARENT : 0) | // WS_EX_NOREDIRECTIONBITMAP
+                (GetWindowLongPtr(_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST);
+            auto view = CreateWindowExW(cast(DWORD) viewStyle, presentationClassName.ptr,
                 ""w.ptr, WS_POPUP | WS_DISABLED, bounds.x, bounds.y, bounds.width,
-                bounds.height, null, null, GetModuleHandleW(null), cast(void*) this);
+                bounds.height, _hwnd, null, GetModuleHandleW(null), cast(void*) this);
             if (view is null) throw new Exception("Aurora could not create its presentation window");
+            scope(failure) DestroyWindow(view);
             applyFramelessFrame(view, false);
+            if (!canvas)
+            {
+                // Cloaking hides the source HWND while its live rasterization
+                // remains available to the DirectComposition window wrapper.
+                BOOL cloak = TRUE;
+                if (dwmSetWindowAttribute is null ||
+                    dwmSetWindowAttribute(view, 13, &cloak, cloak.sizeof) < 0)
+                    throw new Exception("Aurora could not cloak its Vulkan composition source");
+                ShowWindow(view, SW_SHOWNOACTIVATE);
+            }
             return view;
         }
 
@@ -2288,27 +2294,12 @@ else version (Windows)
             NativeWindowPlacement placement, ref Size pixels)
         {
             if (_presentation is null) return nativeSurfaceInfo();
+            scope (failure) cancelPresentation();
             _pendingPresentationBounds = placement.physicalValid ?
                 placement.physicalBounds : _displayScale.logicalToPhysical(bounds);
             pixels = Size(_pendingPresentationBounds.width, _pendingPresentationBounds.height);
-            _presentationCapacity = Size(maxIntLocal(_presentationCapacity.width, pixels.width),
-                maxIntLocal(_presentationCapacity.height, pixels.height));
-            RECT boundsNative;
-            GetWindowRect(_presentation, &boundsNative);
-            _pendingPresentation = createPresentation(Rect(boundsNative.left, boundsNative.top,
-                _presentationCapacity.width, _presentationCapacity.height));
-            SetWindowPos(_pendingPresentation, HWND_BOTTOM, 0, 0, 0, 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            if (dwmRegisterThumbnail(_hwnd, _pendingPresentation, &_pendingThumbnail) < 0)
-                throw new Exception("Aurora could not stage its live composition surface");
-            ThumbnailProperties props;
-            props.flags = 1 | 2 | 4 | 8 | 16;
-            props.destination = RECT(0, 0, _presentationCapacity.width, _presentationCapacity.height);
-            props.source = props.destination;
-            props.opacity = 255;
-            props.visible = FALSE;
-            props.clientOnly = TRUE;
-            dwmUpdateThumbnailProperties(_pendingThumbnail, &props);
+            _pendingPresentation = createPresentation(_pendingPresentationBounds);
+            _composition.prepare(_pendingPresentation);
             auto info = nativeSurfaceInfo();
             info.handleB = cast(void*) _pendingPresentation;
             return info;
@@ -2316,21 +2307,29 @@ else version (Windows)
 
         override void markPresentationReady()
         {
+            if (_pendingPresentation !is null)
+                _composition.stage(_pendingPresentation, _pendingPresentationBounds);
             if (dwmFlush !is null && dwmFlush() < 0)
                 throw new Exception("DWM could not finish staging the live composition surface");
             _presentationReady = _pendingPresentation !is null;
         }
         override void cancelPresentation()
         {
-            if (_pendingThumbnail !is null) dwmUnregisterThumbnail(_pendingThumbnail);
-            _pendingThumbnail = null;
-            if (_pendingPresentation !is null) DestroyWindow(_pendingPresentation);
+            if (_pendingPresentation !is null)
+            {
+                _composition.forget(_pendingPresentation);
+                DestroyWindow(_pendingPresentation);
+            }
             _pendingPresentation = null;
             _presentationReady = false;
         }
         override void releaseRetiredPresentations()
         {
-            foreach (view; _retiredPresentations) DestroyWindow(view);
+            foreach (view; _retiredPresentations)
+            {
+                _composition.forget(view);
+                DestroyWindow(view);
+            }
             _retiredPresentations = null;
         }
 
@@ -2341,16 +2340,65 @@ else version (Windows)
             return IsIconic(_presentation) == FALSE;
         }
 
+        override bool probePresentationPause(uint milliseconds)
+        {
+            if (_hwnd is null || _pausedPresentation !is null ||
+                milliseconds < 1000 || milliseconds > 10000)
+                return false;
+            if (SetTimer(_hwnd, presentationProbeTimerId, milliseconds, null) == 0)
+                return false;
+            _pausedPresentation = _presentation is null ? _hwnd : _presentation;
+            GetWindowRect(_pausedPresentation, &_pausedPresentationBounds);
+            ShowWindow(_pausedPresentation, SW_HIDE);
+            SetWindowPos(_pausedPresentation, null, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            invalidate();
+            return true;
+        }
+
+        override bool presentationCommitComplete()
+        {
+            if (_composition !is null) _composition.waitForCommit();
+            return true;
+        }
+
         private bool commitPresentation(Rect bounds)
         {
             if (bounds != _pendingPresentationBounds) return false;
+            auto next = _pendingPresentation;
+            auto previous = _presentation;
             _committingPresentation = true;
-            const completed = SetWindowPos(_hwnd, null, bounds.x, bounds.y,
-                bounds.width, bounds.height, SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
-            _committingPresentation = false;
+            scope(exit) _committingPresentation = false;
+            if (!SetWindowPos(_hwnd, null, bounds.x, bounds.y, bounds.width, bounds.height,
+                SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE)) return false;
+            // The input owner has no visible bitmap. One compositor transaction
+            // changes the actual pixels, rectangle and clip on a stable canvas.
+            _composition.presentStaged();
+            _presentation = next;
+            _pendingPresentation = null;
+            _presentationReady = false;
+            _retiredPresentations ~= previous;
             _needsPaint = true;
             paintNow();
-            return completed;
+            return true;
+        }
+
+        private bool setOwnerBounds(Rect bounds)
+        {
+            return SetWindowPos(_hwnd, null, bounds.x, bounds.y, bounds.width, bounds.height,
+                SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE) != FALSE;
+        }
+
+        private void syncPresentationToOwner()
+        {
+            if (_composition is null || _committingPresentation || _syncingPresentation ||
+                _pausedPresentation == _presentation || IsIconic(_hwnd)) return;
+            RECT bounds, client;
+            if (!GetWindowRect(_hwnd, &bounds) || !GetClientRect(_hwnd, &client)) return;
+            _syncingPresentation = true;
+            scope(exit) _syncingPresentation = false;
+            _composition.present(_presentation, Rect(bounds.left, bounds.top, client.right, client.bottom));
+            ShowWindow(_compositionWindow, IsWindowVisible(_hwnd) ? SW_SHOWNOACTIVATE : SW_HIDE);
         }
 
         private LRESULT processMessage(UINT message, WPARAM wParam, LPARAM lParam)
@@ -2381,6 +2429,19 @@ else version (Windows)
                     // final image without making border release synchronous.
                     return 0;
                 case WM_TIMER:
+                    if (wParam == presentationProbeTimerId)
+                    {
+                        KillTimer(_hwnd, presentationProbeTimerId);
+                        if (_pausedPresentation !is null && IsWindow(_pausedPresentation))
+                            SetWindowPos(_pausedPresentation, null,
+                                _pausedPresentationBounds.left, _pausedPresentationBounds.top,
+                                _pausedPresentationBounds.right - _pausedPresentationBounds.left,
+                                _pausedPresentationBounds.bottom - _pausedPresentationBounds.top,
+                                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                        _pausedPresentation = null;
+                        invalidate();
+                        return 0;
+                    }
                     if (wParam == liveResizeTimerId && _inSizeMove)
                     {
                         // DefWindowProc owns a modal move/resize loop. Tick and
@@ -2401,6 +2462,10 @@ else version (Windows)
                     }
                     break;
                 case WM_WINDOWPOSCHANGING:
+                    // The isolated WSI probe must be able to exercise a real
+                    // zero-extent canonical surface without default min-track
+                    // validation silently resizing it back to a drawable size.
+                    if (_pausedPresentation !is null && _pausedPresentation == _hwnd) return 0;
                     // A host window is not topmost unless the application asked
                     // for it. An automation client that calls
                     // SetWindowPos(hwnd, HWND_TOPMOST, ...) used to pin the
@@ -2428,6 +2493,7 @@ else version (Windows)
                     }
                     break;
                 case WM_WINDOWPOSCHANGED:
+                    syncPresentationToOwner();
                     // Some shell paths apply HWND_TOPMOST without letting the
                     // pre-change hook veto it. Remove the pin after the fact so
                     // a later click on another window is never covered by a
@@ -2596,20 +2662,6 @@ else version (Windows)
                     }
                     updateClientSize(cast(int) unsignedLowWord(lParam),
                         cast(int) unsignedHighWord(lParam));
-                    if (_committingPresentation && _pendingThumbnail !is null)
-                    {
-                        ThumbnailProperties props;
-                        props.flags = 8;
-                        props.visible = TRUE;
-                        dwmUpdateThumbnailProperties(_pendingThumbnail, &props);
-                        dwmUnregisterThumbnail(_thumbnail);
-                        _thumbnail = _pendingThumbnail;
-                        _pendingThumbnail = null;
-                        _retiredPresentations ~= _presentation;
-                        _presentation = _pendingPresentation;
-                        _pendingPresentation = null;
-                        _presentationReady = false;
-                    }
                     if (!options.decorated && !_inDpiChange && !options.backgroundFirstTransitions)
                     {
                         // A maximized frameless window must not extend the DWM
@@ -2856,10 +2908,15 @@ else version (Windows)
                     }
                     return 0;
                 case WM_DESTROY:
-                    if (_thumbnail !is null)
+                    if (_composition !is null)
                     {
-                        dwmUnregisterThumbnail(_thumbnail);
-                        _thumbnail = null;
+                        _composition.close();
+                        _composition = null;
+                    }
+                    if (_compositionWindow !is null)
+                    {
+                        DestroyWindow(_compositionWindow);
+                        _compositionWindow = null;
                     }
                     if (_presentation !is null)
                     {
