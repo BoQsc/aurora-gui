@@ -16,6 +16,17 @@ may depend on `aurora-host-core` for the standard GUI, but must not depend on
 the `aurora-host` CLI package. Application domain policy stays in the app and
 updates scenes through the host APIs; it does not get copied into core.
 
+## Shared window and UI baseline
+
+All applications using this runtime inherit the
+[window expectations](../WINDOW-SYSTEM-EXPECTATIONS.md) and
+[UI standards](../UI-STANDARDS.md). Standard frameless scenes use the shared
+background-first path: final canvas and caption immediately, fresh content
+reflow afterward, exact resize, and owner-driven drag. Apps configure content
+and product actions; they do not fork window procedures or presentation policy.
+The standards distinguish required behavior from measured coverage and known
+lifecycle gaps.
+
 ## Design system
 
 Scenes can use semantic `$tokens` for theme colors, a named metric scale, style

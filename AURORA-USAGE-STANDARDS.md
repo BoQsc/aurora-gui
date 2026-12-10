@@ -1,5 +1,10 @@
 # Aurora GUI usage standards
 
+For host-based programs in the superseding `aurora/` project, the authoritative
+common contracts are [window expectations](aurora/WINDOW-SYSTEM-EXPECTATIONS.md)
+and [UI standards](aurora/UI-STANDARDS.md). The legacy/vendor guidance below does
+not replace those host contracts.
+
 These rules exist because each one maps to a real, repeated bug in this repo.
 Follow them when building anything on `vendor/aurora-d-0.4.5` (and Aurora apps
 such as `aurora-desktop`). If you find a new class of bug, add a rule here and a

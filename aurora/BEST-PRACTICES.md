@@ -44,6 +44,11 @@ short guide. Detailed explanations remain in `aurora-d/docs/` and
 
 ## 3. Promotion requires evidence
 
+The approved common baseline is defined by
+[window expectations](WINDOW-SYSTEM-EXPECTATIONS.md) and
+[UI standards](UI-STANDARDS.md). Existing and new host applications inherit it;
+they do not start a new per-app window experiment merely to adopt it.
+
 Changing a framework default is not a local edit:
 
 1. Reproduce and measure the current behavior without changing it.
@@ -105,6 +110,12 @@ D floating-point fields default to `NaN`, not `0.0`.
 
 ## 8. Frameless windows
 
+- The [shared window standard](WINDOW-SYSTEM-EXPECTATIONS.md) is authoritative
+  for all host programs: Vulkan default, full target canvas, immediate caption,
+  exact resize, owner-driven drag, and live content motion without scaling.
+- Keep common controls and composition aligned with the
+  [shared UI standard](UI-STANDARDS.md). Do not copy app-local window policies.
+
 - Use `FramelessWindowTitleBar`; Aurora owns movement, work-area maximize and
   restore, snap preview, and the owner-drawn system menu.
 - An application owns its title, icon, palette, sizing, and middle content.
@@ -142,7 +153,9 @@ needle or unmatched context.
 - **Measure, do not guess.** Write a probe that prints numbers (pixel hashes,
   counters, alpha statistics, icon sizes) before and after a change, and keep it.
 - Prefer deterministic headless rendering and real UI-driver events over
-  screenshots of a live window. A screenshot proves only what it shows.
+  screenshots for layout/logic tests. Window-transition acceptance additionally
+  requires actual desktop recordings of both directions and active frame timing;
+  app traces, node counts, or settled screenshots do not certify DWM behavior.
 - Every fixed bug gets a regression test.
 - Never judge behavior from a stale binary. Rebuild the executable you actually
   run, and verify the build stamp or file hash.
@@ -150,12 +163,17 @@ needle or unmatched context.
 
 ## 12. Build and run
 
-- `dub build` writes the executable to the package root, not `build/`.
+- Respect each package's configured output path; verify the exact binary and
+  complete runtime bundle that are actually launched.
 - Start new GUI work from an `aurora-host` scene. The `GuiWindow` examples in
   `aurora-d/docs/` document library mechanisms; they are not an application
   scaffold.
-- Do not rebuild over a running executable on Windows; stop the instance first,
-  rebuild, then launch exactly one new instance.
+- Do not rebuild over a running executable on Windows. Use isolated build output
+  and isolated test instances, preserving the live host. Apply host changes at an
+  explicitly announced controlled restart point with state preserved.
+- A normal user launch must be visible and activatable. Background test flags
+  do not belong in its launcher. Include every referenced UI module/asset;
+  a zero-CRT executable is not necessarily a single-file bundle.
 - GUI executables on Windows link with `/SUBSYSTEM:WINDOWS` and
   `/ENTRY:mainCRTStartup` so no console window appears.
 - A distributable Windows release uses the `portable-release` build type with

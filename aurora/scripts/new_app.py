@@ -67,6 +67,10 @@ def render_readme(title: str, name: str, location: str,
 
 Generated from `aurora/apps/base`.
 
+This application inherits the [shared window expectations](../../WINDOW-SYSTEM-EXPECTATIONS.md)
+and [UI standards](../../UI-STANDARDS.md). Keep the common window, renderer,
+drag, resize, and transition behavior in the host; do not implement a private copy.
+
 ## Run
 
 ```text

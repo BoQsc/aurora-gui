@@ -376,3 +376,28 @@ was reused. PID 8620 now runs `build/w16-smooth-release` in the background with
 Vulkan, no fallback reason, and all four UI modules loaded. No other application's
 window was brought forward or closed. The package includes all four required DLLs
 and an `acceptance.json` with binary/module hashes and verification references.
+
+## Shared-standard promotion and remaining lifecycle case
+
+The host implementation was committed as `47fafe5`. Its common contract is now
+maintained in `aurora/WINDOW-SYSTEM-EXPECTATIONS.md` and `aurora/UI-STANDARDS.md`;
+the Lite documents retain product evidence instead of a competing common policy.
+
+Subsequent opening/visibility checks exposed a remaining W1 gap: prolonged hiding
+and fullscreen focus changes still produced the 180-deferred-paint software
+fallback in previews 8620 and 11472. The internal-source minimize regression
+passing does not prove complete occlusion recovery. That case remains open and
+must not be described as certified, silently accepted as a renderer failure, or
+hidden by forcing software.
+
+A background `--no-activate` launch also prevented ordinary activation/taskbar
+behavior. A normal user launch must omit that diagnostic flag. Foreground PID
+and actual desktop pixels, not process existence or a restored rectangle, are
+required when confirming a user-requested open. A fullscreen application can
+regain focus after a successful activation, so the final observed state matters.
+
+The final visible preview handoff used a normal launch with all four DLLs while
+the previous window remained visible, then gracefully closed the older preview.
+It presented the UI and reported Vulkan. These observations preserve the measured
+foreground baseline; they do not waive W1 occlusion recovery or claim every host
+application and display configuration is already compliant.

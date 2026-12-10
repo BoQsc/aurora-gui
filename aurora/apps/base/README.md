@@ -1,5 +1,9 @@
 # Aurora Base
 
+This template inherits the [shared window expectations](../../WINDOW-SYSTEM-EXPECTATIONS.md)
+and [UI standards](../../UI-STANDARDS.md). Keep window behavior in the host;
+new products supply content and domain behavior, plus their own acceptance evidence.
+
 The reference live app: one dark D module that already has the shell, state,
 input handling, and verification loop the rest of the suite expects.
 

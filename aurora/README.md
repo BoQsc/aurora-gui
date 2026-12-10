@@ -58,6 +58,20 @@ it; when they embeds the standard GUI, they depend on `aurora-host-core` and use
 its scene/runtime APIs. Generic GUI gaps belong in host-core, never in a
 per-app copy.
 
+## Shared window and UI standards
+
+Every host-based Aurora program inherits the
+[window system standard](WINDOW-SYSTEM-EXPECTATIONS.md) and
+[UI standard](UI-STANDARDS.md). These are the authoritative common contracts;
+application documents add product-specific acceptance evidence rather than
+copying or overriding the window mechanism. The approved baseline commits final
+canvas/caption bounds immediately and smoothly reflows live content without
+stretching. Generic improvements belong in the shared foundation.
+
+The standards define measurements, desktop recording requirements, normal
+launch/packaging rules, and remaining validation gaps. Passing one application
+gate does not certify every application or lifecycle/display configuration.
+
 ## Requirements
 
 - Windows 10/11 x64 with DMD and DUB on `PATH`.

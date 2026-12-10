@@ -2,6 +2,9 @@
 
 This document is normative. The structural rules are enforced by
 `tools/check_boundary.py`, which runs as part of `tools/verify_host.py`.
+The [shared window expectations](../WINDOW-SYSTEM-EXPECTATIONS.md) and
+[UI standards](../UI-STANDARDS.md) are normative behavioral contracts for every
+host application. Boundary checks alone do not certify visible behavior.
 
 ## Single responsibility
 
@@ -26,6 +29,9 @@ tests, and an explicitly owner-approved specialized embedder.
 - Scene parsing, validation, and construction of the retained widget tree.
 - The primary Aurora window, its lifecycle, layout, painting, and invalidation,
   plus host-owned dialogs at the same platform boundary.
+- Host-window Vulkan/DWM presentation, full background coverage, caption,
+  owner-driven movement, exact resize, and live layout transitions through the
+  shared library mechanism. Applications inherit this behavior.
 - Pointer, keyboard, wheel, and tick routing to scene nodes.
 - The frame clock and composition of application-supplied surface frames,
   including logical/native DPI scaling and staleness policy.
@@ -34,8 +40,10 @@ tests, and an explicitly owner-approved specialized embedder.
 - Diagnostics for host-owned state, including input-ring saturation and
   discrete-event reserve, surface mapping failures, retry timing, and frame
   freshness.
-- The versioned control/shared-surface contract in [MODULES.md](MODULES.md);
-  external modules run out of process and the host never loads them.
+- The versioned control/shared-surface contract in [MODULES.md](MODULES.md) for
+  external domain producers, and the host-owned UI-generation contract in
+  [UI-MODULES.md](../aurora-host-core/UI-MODULES.md). A UI generation reuses host
+  windows, fonts, renderer, input, and frame service through that ABI.
 
 ## Host-core MUST NOT own
 
@@ -46,8 +54,9 @@ tests, and an explicitly owner-approved specialized embedder.
   retained canvas, but the client decides what and when to draw.
 - Application modules, demo modules, or repository packages other than the
   approved vendor dependencies.
-- Module supervision, restart policy, sandboxing, GPU/compositor handoff, audio
-  services, a module-facing focus/IME protocol, or packaged browser runtimes.
+- External domain-module orchestration, application GPU pipelines or their
+  interprocess graphics handoff, audio services, or packaged browser runtimes.
+  This does not exclude host-owned window presentation or UI-generation lifecycle.
 
 ## Enforcement rules
 

@@ -1,5 +1,10 @@
 # Aurora Host
 
+Every program run by this host inherits the
+[shared window expectations](../WINDOW-SYSTEM-EXPECTATIONS.md) and
+[UI standards](../UI-STANDARDS.md). Application scenes do not override the
+common window/renderer/drag/resize policy.
+
 The thin retained-scene CLI and live scene editor. The reusable standard GUI
 runtime lives in the sibling [`aurora-host-core`](../aurora-host-core) package;
 this executable depends on core, `aurora-d`, and `aurora-standard`. No

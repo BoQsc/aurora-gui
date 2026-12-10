@@ -6,6 +6,11 @@ shared surface.
 
 ## Primary visual standard
 
+Every application inherits the [shared window expectations](../WINDOW-SYSTEM-EXPECTATIONS.md)
+and [UI standards](../UI-STANDARDS.md). The host supplies the common smooth window
+base; do not copy it into a product or add a per-app maximize/resize workaround.
+App-specific acceptance records must retain real desktop evidence and known gaps.
+
 These rules are mandatory for app presentation:
 
 - **Highest priority: render through Aurora Canvas and text.** New 2D app UI
@@ -29,6 +34,10 @@ These rules are mandatory for app presentation:
   its aspect ratio while the window resizes. The host centers the image,
   fills the letterbox with the node background, and maps pointer/wheel
   coordinates back into surface pixels.
+- Contain/letterbox is appropriate for fixed-resolution media or domain content.
+  Application text and controls must reflow at the preferred physical size or
+  use host scene/UI-module controls; scaling a fixed UI bitmap is not compliance
+  with the shared resize standard.
 - A captured surface hides the cursor from the host window thread and restores
   it on Escape or focus loss. Producer-side `ShowCursor` does not control the
   host window's cursor state.
