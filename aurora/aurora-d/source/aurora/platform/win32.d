@@ -182,6 +182,9 @@ else version (Windows)
     private enum DWORD dwmwaBorderColor = 34;
     private enum DWORD dwmwaCaptionColor = 35;
     private enum DWORD dwmwaTextColor = 36;
+    private enum DWORD dwmwaWindowCornerPreference = 33;
+    private enum DWORD dwmwaColorNone = 0xFFFFFFFE;
+    private enum DWORD dwmcpDoNotRound = 1;
     private enum DWORD darkBorderColor = 0x00141414;
     private enum DWORD darkCaptionColor = 0x0020242a;
     private enum DWORD darkCaptionTextColor = 0x00ffffff;
@@ -285,16 +288,27 @@ else version (Windows)
     /// standard 1 px border and the full drop shadow around a frameless window
     /// (CS_DROPSHADOW alone produces a one-sided/clipped shadow on modern
     /// Windows).
-    private void applyFramelessFrame(HWND hwnd) nothrow
+    private void applyFramelessFrame(HWND hwnd, bool extended = true) nothrow
     {
         if (hwnd is null) return;
         loadDwmFunctions();
         if (dwmExtendFrameIntoClientArea is null) return;
+        // Frameless windows paint their own border. Letting DWM also draw its
+        // system border produces the white 1 px flash on maximize/restore.
+        if (dwmSetWindowAttribute !is null)
+        {
+            const DWORD noBorder = dwmwaColorNone;
+            dwmSetWindowAttribute(hwnd, dwmwaBorderColor, &noBorder,
+                cast(DWORD) noBorder.sizeof);
+            const DWORD corner = dwmcpDoNotRound;
+            dwmSetWindowAttribute(hwnd, dwmwaWindowCornerPreference, &corner,
+                cast(DWORD) corner.sizeof);
+        }
         MARGINS margins;
-        margins.cxLeftWidth = 1;
-        margins.cxRightWidth = 1;
-        margins.cyTopHeight = 1;
-        margins.cyBottomHeight = 1;
+        margins.cxLeftWidth = extended ? 1 : 0;
+        margins.cxRightWidth = extended ? 1 : 0;
+        margins.cyTopHeight = extended ? 1 : 0;
+        margins.cyBottomHeight = extended ? 1 : 0;
         dwmExtendFrameIntoClientArea(hwnd, &margins);
     }
 
@@ -2339,16 +2353,25 @@ else version (Windows)
                     }
                     updateClientSize(cast(int) unsignedLowWord(lParam),
                         cast(int) unsignedHighWord(lParam));
+                    if (!options.decorated && !_inDpiChange)
+                    {
+                        // A maximized frameless window must not extend the DWM
+                        // frame into the client: that 1 px frame is what flashes
+                        // white/light during maximize transitions.
+                        applyFramelessFrame(_hwnd,
+                            cast(UINT) wParam != SIZE_MAXIMIZED);
+                    }
                     // A real WM_SIZE (not a pure move) means this is a resize.
                     _liveResizeMoveOnly = false;
                     if (!_inDpiChange)
                     {
                         notifyResize();
                         _needsPaint = true;
-                        // WM_SIZE is sent synchronously by SetWindowPos. Keep
-                        // programmatic/maximize changes non-blocking; interactive
-                        // sizing uses the cheap WSI/proxy frame immediately.
-                        if (_inSizeMove)
+                        // Maximize/restore and owner-driven resize must present
+                        // the exact new layout in the same WM_SIZE pass. Deferring
+                        // to InvalidateRect exposed the old/stretched surface for
+                        // a frame, which reads as a blink or white flash.
+                        if (_shown && !_minimized)
                             paintNow();
                         else
                             InvalidateRect(_hwnd, null, FALSE);

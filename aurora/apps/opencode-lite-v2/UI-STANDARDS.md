@@ -70,6 +70,15 @@ Rules:
 - Resize frames must not show distorted text, stretched cards, blurry surfaces,
   or stale pre-resize content.
 
+## 3c. Maximize and restore
+
+- Maximize and restore present the exact new layout in the same WM_SIZE pass;
+  deferring the paint exposes a black, white, or old-size frame.
+- A maximized frameless window must not keep the DWM 1 px extended frame: that
+  is the source of the white border flash during the transition.
+- Restore the DWM frame extension only after leaving the maximized state.
+- No blank, white, old-frame, or stretched-maximize frame is acceptable.
+
 ## 4. Layout, type, contrast
 
 - Spacing and sizes use a 4 px grid; common gaps are 4/8/12/16/24.
@@ -132,6 +141,8 @@ Every `host.module` UI must:
   visible UI.
 - `tests/run_drag_move_test.py` performs repeated real window moves through the
   owner-driven path and rejects a black/erased frame.
+- `tests/run_maximize_restore_test.py` maximizes and restores the real window,
+  checking both sizes and rejecting blank/black frames.
 - `tools/check_drag_standards.py` rejects the OS modal move loop and app calls
   to `beginSystemMove`.
 - `verify.py --full` runs that test with the generated modules.

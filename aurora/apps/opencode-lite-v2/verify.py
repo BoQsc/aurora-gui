@@ -303,6 +303,7 @@ def main() -> int:
     run([PYTHON, "-B", "tools/check_no_desktop_automation.py"])
     run([PYTHON, "-B", "tools/check_drag_standards.py"])
     run([PYTHON, "-B", "tests/run_drag_move_test.py"])
+    run([PYTHON, "-B", "tests/run_maximize_restore_test.py"])
     if dev:
         # The live PID/window must still be there after every isolated,
         # minimized test. This is the practical "never close the program" check.

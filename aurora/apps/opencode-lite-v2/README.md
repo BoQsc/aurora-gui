@@ -340,7 +340,7 @@ Latest measured release result:
   `user32`, `winhttp`, `winmm`, `ws2_32`;
 - PE subsystem: `2` (WINDOWS);
 - embedded icon: `1`;
-- warm startup: median `149.5 ms` (window created before the UI module
+- warm startup: median `164.5 ms` (window created before the UI module
   generations finish loading).
 
 ## Expectations and development workflow

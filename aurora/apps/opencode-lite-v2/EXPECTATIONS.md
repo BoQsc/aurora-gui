@@ -109,6 +109,7 @@ full Pro orchestration stack remain Pro features.
 | P78 | Composition follows the UI standards: centered readable content, card-based starters, human metadata, no clipped visible nodes, no hidden-node audit noise. | UI-STANDARDS.md, scene layout, sessions/conversation modules, layout audit | `run_visual_standards_test.py`; screenshots |
 | P79 | Window movement is owner-driven; the OS modal move loop and black/pre-drag drag frames are forbidden. | UI-STANDARDS.md, titlebar.d, filedialog.d, win32.d | `check_drag_standards.py`; drag review |
 | P80 | Repeated real window moves keep a present, non-black frame instead of a pre-drag snapshot. | titlebar move path, win32 SetWindowPos, control moveWindow | `run_drag_move_test.py` |
+| P81 | Maximize/restore presents exact frames, never white-border flashes or dead transitions. | win32 WM_SIZE/frame margins, titlebar maximize | `run_maximize_restore_test.py` |
 
 ## Development-workflow expectations
 
@@ -132,7 +133,7 @@ Lite is itself a live host application.
 
 ## Acceptance status
 
-- P1–P80 are implemented in the current source. The behavioral checks cover the
+- P1–P81 are implemented in the current source. The behavioral checks cover the
   session lifecycle, Markdown, streaming/stop/retry, fresh-key state, search,
   copy, model discovery, import, delete, controller isolation, and packaging.
   The settings modal’s Save/Clear/preset interactions and the Help/About status
@@ -142,7 +143,7 @@ Lite is itself a live host application.
   switch assertion is manual during live inspection, while the store fields and
   thinking toggle are exercised by the v2 test.
 - Current results: `verify.py --dev` passes with the live host PID unchanged;
-  `verify.py --full` passes with standalone startup median `149.5 ms`, including
+  `verify.py --full` passes with standalone startup median `164.5 ms`, including
   the conversation, session, commands, and settings module generations.
 - Release-only: P2 and the crash-journal relaunch test (`run_run_journal_test.py`)
   intentionally exercise process close/activation behavior; they are not part of
