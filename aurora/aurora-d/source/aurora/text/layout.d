@@ -574,6 +574,23 @@ final class TextLayoutEngine
         return value;
     }
 
+    /** Reuse width-independent shaping when a wrapped interface label still
+        fits on one line. Narrow/multiline text keeps the full reflow path. */
+    TextLayout layoutCachedIfFits(const(dchar)[] text,
+        TextLayoutOptions options = TextLayoutOptions())
+    {
+        if (!options.wrap || text.length > maxCachedTextLength)
+            return layoutCached(text, options);
+        auto singleLineOptions = options;
+        singleLineOptions.wrap = false;
+        singleLineOptions.maxWidth = 0;
+        auto singleLine = layoutCached(text, singleLineOptions);
+        if (singleLine.lines.length == 1 &&
+            (options.maxWidth <= 0 || singleLine.width <= options.maxWidth))
+            return singleLine;
+        return layout(text, options);
+    }
+
     private static ulong hashCacheKey(LayoutCacheKey key)
         @safe pure nothrow @nogc
     {
@@ -1286,6 +1303,25 @@ unittest
     engine.clearLayoutCache();
     auto cachedC = engine.layoutCached("Static label"d, options);
     assert(cachedC !is cachedA);
+
+    TextLayoutOptions wrappedOptions = options;
+    wrappedOptions.wrap = true;
+    foreach (sample; ["Paste or reference code"d, "abc \u05D0\u05D1\u05D2"d, "first\nsecond"d])
+    {
+        foreach (width; [400, 180, 55])
+        {
+            wrappedOptions.maxWidth = width;
+            auto reference = engine.layout(sample, wrappedOptions);
+            auto fitted = engine.layoutCachedIfFits(sample, wrappedOptions);
+            assert(reference.measuredSize() == fitted.measuredSize());
+            assert(reference.glyphs == fitted.glyphs);
+            assert(reference.carets == fitted.carets);
+        }
+    }
+    wrappedOptions.maxWidth = 400;
+    auto wideLabel = engine.layoutCachedIfFits("Paste or reference code"d, wrappedOptions);
+    wrappedOptions.maxWidth = 500;
+    assert(wideLabel is engine.layoutCachedIfFits("Paste or reference code"d, wrappedOptions));
 
     auto latin = engine.layout("office A\u0301"d, options);
     assert(latin.lines.length == 1);

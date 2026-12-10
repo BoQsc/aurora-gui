@@ -4,6 +4,7 @@ import aurora.render.drawlist : DrawList;
 import aurora.render.scene : RenderScene;
 import aurora.surface : Surface;
 import aurora.types : Size;
+import aurora.platform.base : NativeSurfaceInfo;
 
 enum RendererPreference : ubyte
 {
@@ -45,4 +46,23 @@ interface RenderBackend
     RendererStats stats() const;
     void resetStats();
     void shutdown();
+}
+
+/** Optional atomic resize path: finish target-size GPU work before the HWND
+    commit, then submit only presentation from the matching WM_SIZE handler. */
+interface PreparedResizeBackend
+{
+    bool prepareResizeScene(RenderScene scene);
+    bool presentPreparedResize();
+    string resizePreparationFallbackReason() const;
+    Size presentationCapacity() const;
+}
+
+/** Prepare a new native surface on the same GPU device, then release the old
+    one only after the native geometry/visibility transaction has committed. */
+interface PreparedPresentationBackend
+{
+    bool preparePresentationScene(RenderScene scene, NativeSurfaceInfo target);
+    void cancelPresentationScene();
+    bool finishPresentationCommit();
 }

@@ -26,6 +26,15 @@ Rules:
   accepts text, it is text.
 - No hidden click targets without a visible hover affordance.
 
+## 1a. Rendering path
+
+- The production host uses the hardware renderer by default. Software rendering
+  is a fallback for failed Vulkan initialization, not a launch policy.
+- Never force software rendering on a machine that can present Vulkan; it makes
+  maximize, resize, and pointer latency visibly worse regardless of CPU.
+- `status` reports `renderer` and `rendererFallbackReason`; a non-empty reason
+  must explain why hardware was not used.
+
 ## 2. Hover, press, focus
 
 - Interactive surfaces have a visible hover state.
@@ -74,10 +83,32 @@ Rules:
 
 - Maximize and restore present the exact new layout in the same WM_SIZE pass;
   deferring the paint exposes a black, white, or old-size frame.
+- Prepare the exact target scene and frame before changing native window
+  bounds. Where supported, finish the target Vulkan image before the commit
+  and submit its presentation in WM_SIZE. The first present must be within
+  one millisecond of the resize event. A CPU resize bridge is permitted only
+  with an actual, reported `resizePreparationFallbackReason`.
+- DWM's per-window maximize/restore transition is disabled for exact-layout
+  host windows. It interpolates the pre-maximize surface and cannot be made
+  seamless without either stretching (forbidden) or an app-owned animation.
 - A maximized frameless window must not keep the DWM 1 px extended frame: that
   is the source of the white border flash during the transition.
 - Restore the DWM frame extension only after leaving the maximized state.
 - No blank, white, old-frame, or stretched-maximize frame is acceptable.
+- W16's accepted desktop recording has complete background coverage, no stale,
+  scaled, black, white, or uncovered edge frames, and zero missed DXGI updates.
+  See [the investigation](WINDOW-TRANSITION-INVESTIGATION.md) for before/after
+  evidence and the scope of validation.
+- The clarified maximize experience (W16) is background first: final window
+  bounds and complete app-background coverage immediately, followed by smooth
+  movement of freshly rendered UI elements within that fixed area. Text and
+  cards retain crisp, correct proportions. UI position changes are allowed;
+  interpolation of the native window size or a stretched old window image is
+  not. The host implements this as a 180 ms fresh layout reflow on an opaque,
+  target-size Vulkan scene; GPU queue and visible-commit times are traced separately.
+- Caption controls take their final bounds immediately. Their click targets do
+  not slide across the window during content animation. Active motion is checked
+  for long pauses as well as pixel correctness (W17).
 
 ## 4. Layout, type, contrast
 
@@ -143,6 +174,8 @@ Every `host.module` UI must:
   owner-driven path and rejects a black/erased frame.
 - `tests/run_maximize_restore_test.py` maximizes and restores the real window,
   checking both sizes and rejecting blank/black frames.
+- `tests/run_frame_trace_test.py` records every presented frame during
+  maximize/restore, requires hardware Vulkan, and rejects intermediate widths.
 - `tools/check_drag_standards.py` rejects the OS modal move loop and app calls
   to `beginSystemMove`.
 - `verify.py --full` runs that test with the generated modules.

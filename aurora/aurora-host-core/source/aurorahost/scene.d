@@ -41,6 +41,7 @@ struct SceneWindow
     int minHeight;
     string theme = "light";
     bool decorated = true;
+    bool alwaysOnTop;
     ubyte[] iconData;
     RgbaImage iconImage;
 }
@@ -845,6 +846,7 @@ private bool isWindowField(string name)
         case "minHeight":
         case "theme":
         case "decorated":
+        case "alwaysOnTop":
         case "icon":
             return true;
         default:
@@ -1538,6 +1540,7 @@ Scene loadScene(string path)
         scene.window.theme = readString(window, "theme", "light", "scene.window");
         scene.window.decorated = readBool(window, "decorated", true,
             "scene.window");
+        scene.window.alwaysOnTop = readBool(window, "alwaysOnTop", false, "scene.window");
         if (auto icon = "icon" in window.object)
         {
             enforce((*icon).type == JSONType.string,
@@ -2177,6 +2180,8 @@ GuiWindow createWindow(const Scene scene, NodeRegistry registry,
     options.minWidth = scene.window.minWidth;
     options.minHeight = scene.window.minHeight;
     options.decorated = scene.window.decorated;
+    options.backgroundFirstTransitions = !scene.window.decorated;
+    options.alwaysOnTop = scene.window.alwaysOnTop;
     options.targetFps = 144;
     options.startMinimized = startMinimized;
     options.startMaximized = startMaximized;

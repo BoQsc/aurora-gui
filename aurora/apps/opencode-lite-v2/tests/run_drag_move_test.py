@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -14,7 +15,8 @@ APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP.parents[1] / "aurora-host" / "tools"))
 from image_io import read_ppm
 
-HOST = APP / "build" / "aurora-opencode-lite-v2-host.exe"
+HOST = Path(os.environ.get("AURORA_LITE_TEST_HOST",
+                          str(APP / "build" / "aurora-opencode-lite-v2-host.exe")))
 SCENE = APP / "assets" / "lite.scene.json"
 
 

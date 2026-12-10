@@ -110,6 +110,12 @@ full Pro orchestration stack remain Pro features.
 | P79 | Window movement is owner-driven; the OS modal move loop and black/pre-drag drag frames are forbidden. | UI-STANDARDS.md, titlebar.d, filedialog.d, win32.d | `check_drag_standards.py`; drag review |
 | P80 | Repeated real window moves keep a present, non-black frame instead of a pre-drag snapshot. | titlebar move path, win32 SetWindowPos, control moveWindow | `run_drag_move_test.py` |
 | P81 | Maximize/restore presents exact frames, never white-border flashes or dead transitions. | win32 WM_SIZE/frame margins, titlebar maximize | `run_maximize_restore_test.py` |
+| P82 | Maximize/restore commits final native bounds and caption controls immediately; only live content animates. DWM size interpolation and white borders are forbidden. | titlebar.d, win32 DWM transitions/borders, window.d live reflow | `run_maximize_restore_test.py`; W16/W17 desktop inspection |
+| P83 | The production host uses hardware Vulkan by default; software rendering is fallback/diagnostic only. | hostlite.d, app.d, render/select.d, control.d | `status.renderer`; maximize timing |
+| P84 | Every presented frame during maximize/restore is traced; no intermediate/stretched widths and hardware rendering is required. | window.d frame trace, control frameTrace, run_frame_trace_test | `run_frame_trace_test.py` |
+| P85 | Maximize/restore renders and queues the target Vulkan scene before bounds change, then switches live composition in WM_SIZE; resize-to-visible-commit stays under 1 ms. | window.d pre-render, titlebar prepareResizeFrame, separate queue/commit trace | `run_frame_trace_test.py` |
+| P86 | Window behavior is governed by named, measured expectations for renderer, bounds changes, first present, intermediate frames, resize, drag, state restore, DWM artifacts, and startup. | WINDOW-SYSTEM-EXPECTATIONS.md | frame trace, move/maximize/visual gates |
+| P87 | Caption controls commit immediately; live content reflow has bounded frame intervals and preserves Vulkan through source minimize/restore. | W16/W17, cached fitting-label shaping, internal source lifecycle | `run_w16_transition_test.py`; `run_presentation_lifecycle_test.py` |
 
 ## Development-workflow expectations
 
@@ -133,7 +139,7 @@ Lite is itself a live host application.
 
 ## Acceptance status
 
-- P1–P81 are implemented in the current source. The behavioral checks cover the
+- P1–P86 are implemented in the current source. The behavioral checks cover the
   session lifecycle, Markdown, streaming/stop/retry, fresh-key state, search,
   copy, model discovery, import, delete, controller isolation, and packaging.
   The settings modal’s Save/Clear/preset interactions and the Help/About status
@@ -143,7 +149,8 @@ Lite is itself a live host application.
   switch assertion is manual during live inspection, while the store fields and
   thinking toggle are exercised by the v2 test.
 - Current results: `verify.py --dev` passes with the live host PID unchanged;
-  `verify.py --full` passes with standalone startup median `164.5 ms`, including
+  `verify.py --full` passes with standalone startup median `299.7 ms` including
+  Vulkan initialization, including
   the conversation, session, commands, and settings module generations.
 - Release-only: P2 and the crash-journal relaunch test (`run_run_journal_test.py`)
   intentionally exercise process close/activation behavior; they are not part of

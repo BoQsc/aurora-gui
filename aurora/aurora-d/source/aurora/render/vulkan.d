@@ -2,7 +2,7 @@ module aurora.render.vulkan;
 
 import aurora.platform.base : NativeSurfaceInfo, NativeSurfaceKind, WindowOptions;
 import aurora.image : RgbaImage;
-import aurora.render.base : RenderBackend, RendererStats;
+import aurora.render.base : PreparedPresentationBackend, PreparedResizeBackend, RenderBackend, RendererStats;
 import aurora.render.drawlist : DrawBatchKind, DrawList, DrawVertex,
     RgbImageCommand;
 import aurora.render.scene : RenderScene;
@@ -56,6 +56,9 @@ private struct RetiredSwapchain
     VkSemaphore[] presentSemaphores;
     VkFence[] presentFences;
     bool[] presentFencePending;
+    VkSurfaceKHR surface;
+    bool protectedWhileVisible;
+    VkImage[] images;
 }
 
 private final class GpuImageTexture
@@ -178,7 +181,7 @@ unittest
 }
 
 /** Vulkan 1.0 renderer for Aurora's ordered 2D draw list. */
-final class VulkanRenderer : RenderBackend
+final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPresentationBackend
 {
     private VulkanApi _vk;
     private WindowOptions _options;
@@ -209,6 +212,19 @@ final class VulkanRenderer : RenderBackend
     private bool _surfaceMaintenanceSupported;
     private bool _swapchainMaintenanceSupported;
     private bool _presentScalingEnabled;
+    private bool _oneToOnePresent;
+    private bool _preparingResize;
+    private bool _preparedResizePending;
+    private uint _preparedResizeImageIndex;
+    private uint _preparedResizeFrameIndex;
+    private string _resizePreparationFallbackReason;
+    private bool _presentationPrepared;
+    private RetiredSwapchain _presentationPrevious;
+    private NativeSurfaceInfo _presentationPreviousNative;
+    private Size _presentationPreviousSize;
+    private VkExtent2D _presentationPreviousExtent;
+    private bool _presentationPreviousOneToOne;
+    private bool _presentationPreviousScaling;
     private bool _liveResizeActive;
     private bool _liveResizeFinalizePending;
 
@@ -320,11 +336,161 @@ final class VulkanRenderer : RenderBackend
     override RendererStats stats() const { return _stats; }
     override void resetStats() { _stats = RendererStats.init; }
 
+    override bool prepareResizeScene(RenderScene scene)
+    {
+        _resizePreparationFallbackReason = "";
+        if (_closed || scene is null || _preparedResizePending)
+            _resizePreparationFallbackReason = "Vulkan resize preparation is not ready";
+        else if (!_swapchainMaintenanceSupported)
+            _resizePreparationFallbackReason = "VK_EXT_swapchain_maintenance1 is unavailable";
+        else if (!queryPresentScaling(_presentMode,
+                VK_PRESENT_SCALING_ONE_TO_ONE_BIT_EXT, scene.viewport))
+            _resizePreparationFallbackReason =
+                "Vulkan surface maintenance does not support one-to-one presentation at the target extent";
+        if (_resizePreparationFallbackReason.length) return false;
+        // Surface maintenance permits a target-sized swapchain before Win32
+        // commits that size. ONE_TO_ONE never scales text or the old frame.
+        // Do all allocation, scene uploads and GPU drawing while the old
+        // presented image is still on the desktop; present only after WM_SIZE.
+        waitForSubmittedFrames();
+        _preparingResize = true;
+        scope (exit) _preparingResize = false;
+        _requestedSize = scene.viewport;
+        if (!_oneToOnePresent || scene.viewport.width > _extent.width ||
+            scene.viewport.height > _extent.height)
+            _swapchainDirty = true;
+        const prepared = renderScene(scene);
+        if (!prepared) _resizePreparationFallbackReason =
+            "Vulkan target swapchain image or frame resources were not available";
+        return prepared;
+    }
+
+    override string resizePreparationFallbackReason() const
+    {
+        return _resizePreparationFallbackReason;
+    }
+
+    override bool presentPreparedResize()
+    {
+        if (!_preparedResizePending) return false;
+        _preparedResizePending = false;
+        return presentImage(_preparedResizeImageIndex,
+            _preparedResizeFrameIndex);
+    }
+
+    override Size presentationCapacity() const
+    {
+        return Size(cast(int) _extent.width, cast(int) _extent.height);
+    }
+
+    private RetiredSwapchain currentSwapchainState()
+    {
+        RetiredSwapchain state;
+        state.swapchain = _swapchain;
+        state.views = _swapchainViews;
+        state.framebuffers = _framebuffers;
+        state.presentSemaphores = _presentSemaphores;
+        state.presentFences = _presentFences;
+        state.presentFencePending = _presentFencePending;
+        state.images = _swapchainImages;
+        state.surface = _surface;
+        return state;
+    }
+
+    override bool preparePresentationScene(RenderScene scene, NativeSurfaceInfo target)
+    {
+        if (_closed || _presentationPrepared || _preparedResizePending ||
+            target.kind != NativeSurfaceKind.win32 || target.handleB is null)
+            return false;
+        waitForSubmittedFrames();
+        _presentationPrevious = currentSwapchainState();
+        _presentationPrevious.protectedWhileVisible = true;
+        _presentationPreviousNative = _native;
+        _presentationPreviousSize = _requestedSize;
+        _presentationPreviousExtent = _extent;
+        _presentationPreviousOneToOne = _oneToOnePresent;
+        _presentationPreviousScaling = _presentScalingEnabled;
+        _retiredSwapchains ~= _presentationPrevious;
+        _presentationPrepared = true;
+        _native = target;
+        _surface = VK_NULL_HANDLE;
+        _swapchain = VK_NULL_HANDLE;
+        _swapchainViews = null;
+        _framebuffers = null;
+        _presentSemaphores = null;
+        _presentFences = null;
+        _presentFencePending = null;
+        _swapchainImages = null;
+        _requestedSize = scene.viewport;
+        try
+        {
+            createSurface();
+            // oldSwapchain is deliberately NULL: the old surface is still
+            // visible and is not the surface of this fixed-size target HWND.
+            createSwapchain();
+            _preparingResize = true;
+            scope (exit) _preparingResize = false;
+            return renderScene(scene);
+        }
+        catch (Exception error)
+        {
+            _resizePreparationFallbackReason = error.msg;
+            cancelPresentationScene();
+            return false;
+        }
+    }
+
+    override void cancelPresentationScene()
+    {
+        if (!_presentationPrepared) return;
+        waitForSubmittedFrames();
+        _preparedResizePending = false;
+        auto discarded = currentSwapchainState();
+        destroyRetiredSwapchain(discarded);
+        auto previous = _presentationPrevious;
+        for (size_t index; index < _retiredSwapchains.length; ++index)
+            if (_retiredSwapchains[index].swapchain == previous.swapchain)
+            {
+                _retiredSwapchains[index] = _retiredSwapchains[$ - 1];
+                _retiredSwapchains.length -= 1;
+                break;
+            }
+        _swapchain = previous.swapchain;
+        _swapchainViews = previous.views;
+        _framebuffers = previous.framebuffers;
+        _presentSemaphores = previous.presentSemaphores;
+        _presentFences = previous.presentFences;
+        _presentFencePending = previous.presentFencePending;
+        _swapchainImages = previous.images;
+        _surface = previous.surface;
+        _native = _presentationPreviousNative;
+        _requestedSize = _presentationPreviousSize;
+        _extent = _presentationPreviousExtent;
+        _oneToOnePresent = _presentationPreviousOneToOne;
+        _presentScalingEnabled = _presentationPreviousScaling;
+        _swapchainDirty = false;
+        _presentationPrepared = false;
+        _presentationPrevious = RetiredSwapchain.init;
+    }
+
+    override bool finishPresentationCommit()
+    {
+        _presentationPrepared = false;
+        _presentationPrevious = RetiredSwapchain.init;
+        foreach (ref retired; _retiredSwapchains) retired.protectedWhileVisible = false;
+        reclaimRetiredSwapchains(false);
+        foreach (retired; _retiredSwapchains)
+            if (retired.surface != VK_NULL_HANDLE) return false;
+        return true;
+    }
+
     override void resize(Size size)
     {
         const requested = Size(maxInt(1, size.width), maxInt(1, size.height));
         if (_requestedSize == requested) return;
         _requestedSize = requested;
+        if (_oneToOnePresent && requested.width <= _extent.width &&
+            requested.height <= _extent.height) return;
         // A scaling-enabled Win32 swapchain remains valid while the surface is
         // being dragged. Render the newest layout into the existing extent and
         // let WSI stretch it; rebuild once at WM_EXITSIZEMOVE.
@@ -344,8 +510,9 @@ final class VulkanRenderer : RenderBackend
     override bool renderScene(RenderScene scene)
     {
         if (_closed || scene is null || scene.base is null) return true;
+        if (_preparedResizePending) return false;
         if (_requestedSize.width <= 0 || _requestedSize.height <= 0) return false;
-        bool recreatedSwapchain;
+        bool recreatedSwapchain = _preparingResize;
         if (_swapchainDirty || _swapchain == VK_NULL_HANDLE)
         {
             recreateSwapchain();
@@ -409,7 +576,7 @@ final class VulkanRenderer : RenderBackend
         // the Win32 sizing loop. Rebuild once setLiveResize(false) observes the
         // final requested extent.
         if (acquire == VK_SUBOPTIMAL_KHR &&
-            !(_liveResizeActive && _presentScalingEnabled))
+            !(_oneToOnePresent || _preparingResize || (_liveResizeActive && _presentScalingEnabled)))
             _swapchainDirty = true;
         if (imageIndex >= _presentSemaphores.length)
             throw new Exception("Vulkan returned an invalid swapchain image index");
@@ -475,6 +642,20 @@ final class VulkanRenderer : RenderBackend
             "submitting the Vulkan frame");
         _submitMs += (MonoTime.currTime - submitStart).total!"usecs" / 1000.0;
 
+        if (_preparingResize)
+        {
+            check(_vk.vkWaitForFences(_device, 1, &frame.fence,
+                VK_TRUE, ulong.max), "finishing the prepared Vulkan resize frame");
+            _preparedResizeImageIndex = imageIndex;
+            _preparedResizeFrameIndex = frameIndex;
+            _preparedResizePending = true;
+            return true;
+        }
+        return presentImage(imageIndex, frameIndex);
+    }
+
+    private bool presentImage(uint imageIndex, uint frameIndex)
+    {
         VkPresentInfoKHR present;
         present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         VkSwapchainPresentFenceInfoEXT presentFence;
@@ -508,7 +689,7 @@ final class VulkanRenderer : RenderBackend
             return false;
         }
         if (presented == VK_SUBOPTIMAL_KHR &&
-            !(_liveResizeActive && _presentScalingEnabled))
+            !(_oneToOnePresent || (_liveResizeActive && _presentScalingEnabled)))
             _swapchainDirty = true;
         else if (presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR)
             check(presented, "presenting the Vulkan frame");
@@ -1130,20 +1311,53 @@ final class VulkanRenderer : RenderBackend
         _presentMode = choosePresentMode(modes, _options.vsync,
             _options.lowLatency);
         VkSwapchainPresentScalingCreateInfoEXT scaling;
-        _presentScalingEnabled = queryStretchScaling(_presentMode);
-        if (_presentScalingEnabled)
+        auto capacity = _requestedSize;
+        version (Windows)
+        {
+            if (_options.backgroundFirstTransitions && _native.kind == NativeSurfaceKind.win32)
+            {
+                import core.sys.windows.windows : HWND, MONITORINFO,
+                    MONITOR_DEFAULTTONEAREST, MonitorFromWindow, GetMonitorInfoW;
+                MONITORINFO monitor;
+                monitor.cbSize = monitor.sizeof;
+                if (GetMonitorInfoW(MonitorFromWindow(cast(HWND) _native.handleB,
+                        MONITOR_DEFAULTTONEAREST), &monitor))
+                    capacity = Size(maxInt(capacity.width, monitor.rcMonitor.right - monitor.rcMonitor.left),
+                        maxInt(capacity.height, monitor.rcMonitor.bottom - monitor.rcMonitor.top));
+            }
+        }
+        const exactResize = (_preparingResize || _options.backgroundFirstTransitions) &&
+            _swapchainMaintenanceSupported && queryPresentScaling(
+                _presentMode, VK_PRESENT_SCALING_ONE_TO_ONE_BIT_EXT, capacity);
+        if (_preparingResize && !exactResize)
+            throw new Exception("Vulkan target extent does not support one-to-one resize preparation");
+        const fixedPresentation = _options.backgroundFirstTransitions &&
+            _native.kind == NativeSurfaceKind.win32;
+        _presentScalingEnabled = !exactResize && !fixedPresentation && queryPresentScaling(
+            _presentMode, VK_PRESENT_SCALING_STRETCH_BIT_EXT);
+        if (exactResize || _presentScalingEnabled)
         {
             scaling.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_SCALING_CREATE_INFO_EXT;
-            scaling.scalingBehavior = VK_PRESENT_SCALING_STRETCH_BIT_EXT;
-            scaling.presentGravityX = VK_PRESENT_GRAVITY_CENTERED_BIT_EXT;
-            scaling.presentGravityY = VK_PRESENT_GRAVITY_CENTERED_BIT_EXT;
+            scaling.scalingBehavior = exactResize ?
+                VK_PRESENT_SCALING_ONE_TO_ONE_BIT_EXT : VK_PRESENT_SCALING_STRETCH_BIT_EXT;
+            scaling.presentGravityX = exactResize ? VK_PRESENT_GRAVITY_MIN_BIT_EXT :
+                VK_PRESENT_GRAVITY_CENTERED_BIT_EXT;
+            scaling.presentGravityY = scaling.presentGravityX;
         }
+        if (exactResize)
+        {
+            _extent.width = cast(uint) capacity.width;
+            _extent.height = cast(uint) capacity.height;
+        }
+        // A fixed native source needs no WSI scaling extension. Its live scene
+        // occupies exactly scene.viewport pixels inside the opaque allocation.
+        _oneToOnePresent = exactResize || fixedPresentation;
         const imageCount = chooseSwapchainImageCount(capabilities.minImageCount,
             capabilities.maxImageCount, _presentMode, _options.lowLatency);
         uint[2] queueIndices = [_graphicsFamily, _presentFamily];
         VkSwapchainCreateInfoKHR info;
         info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
-        info.pNext = _presentScalingEnabled ? &scaling : null;
+        info.pNext = (exactResize || _presentScalingEnabled) ? &scaling : null;
         info.surface = _surface;
         info.minImageCount = imageCount;
         info.imageFormat = chosen.format;
@@ -1269,7 +1483,8 @@ final class VulkanRenderer : RenderBackend
         while (index < _retiredSwapchains.length)
         {
             auto retired = &_retiredSwapchains[index];
-            if ((!force && !submittedFramesIdle()) ||
+            if ((!force && retired.protectedWhileVisible) ||
+                (!force && !submittedFramesIdle()) ||
                 !retiredPresentationIdle(*retired, force))
             {
                 ++index;
@@ -1298,6 +1513,8 @@ final class VulkanRenderer : RenderBackend
         if (retired.swapchain != VK_NULL_HANDLE &&
             _vk.vkDestroySwapchainKHR !is null)
             _vk.vkDestroySwapchainKHR(_device, retired.swapchain, null);
+        if (retired.surface != VK_NULL_HANDLE)
+            _vk.vkDestroySurfaceKHR(_instance, retired.surface, null);
         retired = RetiredSwapchain.init;
     }
 
@@ -1987,9 +2204,10 @@ final class VulkanRenderer : RenderBackend
         _vk.vkCmdBeginRenderPass(commandBuffer, &pass, 0);
 
         auto baseCache = _geometryCaches[0];
+        const outputSize = _oneToOnePresent ? scene.viewport :
+            Size(cast(int) _extent.width, cast(int) _extent.height);
         recordRetainedLayer(commandBuffer, scene.base, baseCache,
-            Rect(0, 0, cast(int) _extent.width, cast(int) _extent.height), 0);
-        const outputSize = Size(cast(int) _extent.width, cast(int) _extent.height);
+            Rect(0, 0, outputSize.width, outputSize.height), 0);
         foreach (layer; scene.layers)
         {
             if (!layer.visible || layer.drawList is null || layer.deviceBounds.empty())
@@ -2481,7 +2699,8 @@ final class VulkanRenderer : RenderBackend
         return values;
     }
 
-    private bool queryStretchScaling(int presentMode)
+    private bool queryPresentScaling(int presentMode, uint behavior,
+        Size target = Size.init)
     {
         if (!_surfaceMaintenanceSupported ||
             _vk.vkGetPhysicalDeviceSurfaceCapabilities2KHR is null)
@@ -2503,12 +2722,19 @@ final class VulkanRenderer : RenderBackend
         const result = _vk.vkGetPhysicalDeviceSurfaceCapabilities2KHR(
             _physicalDevice, &surfaceInfo, &capabilities);
         if (result != VK_SUCCESS) return false;
-        return (scaling.supportedPresentScaling &
-            VK_PRESENT_SCALING_STRETCH_BIT_EXT) != 0 &&
+        if (!target.empty() &&
+            (target.width < scaling.minScaledImageExtent.width ||
+             target.height < scaling.minScaledImageExtent.height ||
+             target.width > scaling.maxScaledImageExtent.width ||
+             target.height > scaling.maxScaledImageExtent.height))
+            return false;
+        const gravity = behavior == VK_PRESENT_SCALING_ONE_TO_ONE_BIT_EXT ?
+            VK_PRESENT_GRAVITY_MIN_BIT_EXT : VK_PRESENT_GRAVITY_CENTERED_BIT_EXT;
+        return (scaling.supportedPresentScaling & behavior) != 0 &&
             (scaling.supportedPresentGravityX &
-                VK_PRESENT_GRAVITY_CENTERED_BIT_EXT) != 0 &&
+                gravity) != 0 &&
             (scaling.supportedPresentGravityY &
-                VK_PRESENT_GRAVITY_CENTERED_BIT_EXT) != 0;
+                gravity) != 0;
     }
 
     private static const(char)*[] makePointers(string[] values)

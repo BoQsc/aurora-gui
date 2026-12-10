@@ -6,10 +6,12 @@ import aurora.dragdrop : DragAction, DragActions, DragPayload, preferredDragActi
 import aurora.event : Event, EventType, Key, KeyModifier, MouseButton;
 import aurora.font : FontFace, FontRenderMode, FontRole;
 import aurora.image : RgbaImage;
+import aurora.layout : Panel;
 import aurora.pointer : drawSystemCursor, systemCursorHotspot,
     systemCursorSize;
 import aurora.platform.select : NativeWindow, NativeWindowSink, PlatformWindow, WindowOptions;
-import aurora.render.base : RenderBackend, RendererPreference, RendererStats;
+import aurora.platform.base : NativeWindowPlacement;
+import aurora.render.base : PreparedPresentationBackend, PreparedResizeBackend, RenderBackend, RendererPreference, RendererStats;
 import aurora.render.drawlist : DrawList;
 import aurora.render.scene : RenderLayer, RenderScene;
 import aurora.render.select : createRenderBackend;
@@ -19,6 +21,8 @@ import aurora.text.atlas : FontSystem;
 import aurora.theme : Theme;
 import aurora.types : CursorKind, DisplayScale, Point, PointF, Rect, Size, maxInt;
 import aurora.widget : PopupSurface, Widget, WidgetHost;
+import aurora.windowmotion : WindowLayoutMotion;
+import aurora.widgets.titlebar : TitleBar;
 import aurora.widgets.popup : lastPointerPressClaimed, lastPointerPressGlobal;
 
 import core.time : MonoTime;
@@ -59,6 +63,59 @@ private final class LayerCache
     }
 }
 
+struct FrameTraceEntry
+{
+    long elapsedMicros;
+    int width;
+    int height;
+    int x;
+    int y;
+    int outerWidth;
+    int outerHeight;
+    bool resizing;
+    bool exact;
+    ulong serial;
+    long sceneMicros;
+    long renderMicros;
+    int sourceWidth;
+    int sourceHeight;
+    int sceneWidth;
+    int sceneHeight;
+    bool prepared;
+    string presentation;
+    ulong motionId;
+    double motionProgress;
+    int layoutWidth;
+    int layoutHeight;
+    ulong sceneRevision;
+    int backingWidth;
+    int backingHeight;
+    uint background;
+    long queuedMicros;
+    string stage;
+    long layoutMicros;
+    long paintMicros;
+    long prepareNativeMicros;
+    long prepareSceneMicros;
+    long prepareGpuMicros;
+    long prepareDwmMicros;
+}
+
+struct ResizeTraceEntry
+{
+    long elapsedMicros;
+    int oldWidth;
+    int oldHeight;
+    int width;
+    int height;
+    int framebufferWidth;
+    int framebufferHeight;
+    int outerWidth;
+    int outerHeight;
+    bool nativeResize;
+    bool proxyActive;
+}
+
 /** Owns a native window, renderer backend, font system, and widget tree. */
 final class GuiWindow : WidgetHost, NativeWindowSink
 {
@@ -76,6 +133,22 @@ final class GuiWindow : WidgetHost, NativeWindowSink
     private RenderScene _scene;
     private RenderScene _resizeProxyScene;
     private Surface _resizeSnapshot;
+    private Surface _preparedResizeSurface;
+    private Size _preparedResizeSize;
+    private bool _preparedResizeGpu;
+    private bool _preparedViewFrame;
+    private MonoTime _preparedViewQueuedAt;
+    private long _prepareNativeMicros;
+    private long _prepareSceneMicros;
+    private long _prepareGpuMicros;
+    private long _prepareDwmMicros;
+    private bool _retiredViewResources;
+    private string _resizePreparationFallbackReason;
+    private WindowLayoutMotion _layoutMotion;
+    private MonoTime _layoutMotionStarted;
+    private bool _layoutMotionCommitted;
+    private ulong _layoutMotionId;
+    private Size _paintLayoutSize;
     private RgbaImage _resizeProxyImage;
     private ulong _pointerRevision;
     private ulong _resizeProxyRevision;
@@ -120,6 +193,11 @@ final class GuiWindow : WidgetHost, NativeWindowSink
     private CompositorStats _compositorStats;
     private RenderBackend _renderer;
     private string _rendererFallbackReason;
+    private FrameTraceEntry[] _frameTrace;
+    private ResizeTraceEntry[] _resizeTrace;
+    private bool _frameTraceActive;
+    private MonoTime _frameTraceStart;
+    private ulong _frameSerial;
     // A hardware renderer that cannot hand over any frame for this many paints
     // is not merely vsync-limited. Recover like an initialization failure so a
     // driver that never presents cannot leave a permanently blank window.
@@ -249,6 +327,129 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         return _native !is null && _native.setWindowBounds(logicalBounds);
     }
 
+    bool windowPlacement(out NativeWindowPlacement placement)
+    {
+        return _native !is null && _native.windowPlacement(placement);
+    }
+
+    bool setWindowPlacement(NativeWindowPlacement placement)
+    {
+        return _native !is null && _native.setWindowPlacement(placement);
+    }
+
+    /**
+     * Lay out and rasterize the exact target-size frame before the native
+     * window changes size. WM_SIZE then presents this surface before paying for
+     * a renderer/swapchain rebuild, eliminating the stale-pixel stretch.
+     */
+    bool prepareResizeFrame(Rect targetBounds, NativeWindowPlacement placement = NativeWindowPlacement.init)
+    {
+        if (_root is null || targetBounds.width <= 0 || targetBounds.height <= 0)
+            return false;
+        const targetSize = Size(targetBounds.width, targetBounds.height);
+        auto targetFramebuffer = _displayScale.logicalToPhysical(targetSize);
+        const currentSurface = _native.nativeSurfaceInfo();
+        auto phaseStarted = MonoTime.currTime;
+        auto targetSurface = _native.preparePresentation(targetBounds, placement, targetFramebuffer);
+        _prepareNativeMicros = (MonoTime.currTime - phaseStarted).total!"usecs";
+        const stagedView = targetSurface.handleB != currentSurface.handleB;
+        if (targetFramebuffer.width <= 0 || targetFramebuffer.height <= 0)
+            return false;
+        // Scene generation uses these extents for its viewport and clip stack.
+        // Changing only the root bounds leaves the scene at the OLD size;
+        // renderSceneInto then even shrinks the target surface back to it.
+        // Keep native/client state unchanged until the actual WM_SIZE commit.
+        const previousClientSize = _clientSize;
+        const previousFramebufferSize = _framebufferSize;
+        scope (exit)
+        {
+            _clientSize = previousClientSize;
+            _framebufferSize = previousFramebufferSize;
+        }
+        _clientSize = targetSize;
+        _framebufferSize = targetFramebuffer;
+        if (_options.backgroundFirstTransitions && targetSize != previousClientSize &&
+            !_nativeResizeActive && _root.topmostPopupSurface() is null)
+        {
+            const previousLayout = _layoutMotion.active ? _layoutMotion.layoutSize() : previousClientSize;
+            _layoutMotion.begin(previousLayout, targetSize,
+                Size(_options.minWidth, _options.minHeight));
+            ++_layoutMotionId;
+            _layoutMotionCommitted = false;
+        }
+        _root.setBounds(Rect(0, 0, targetSize.width, targetSize.height));
+        _baseDirty = true;
+        _frameDirty = true;
+        phaseStarted = MonoTime.currTime;
+        ensureScene();
+        _prepareSceneMicros = (MonoTime.currTime - phaseStarted).total!"usecs";
+        auto preparedBackend = cast(PreparedResizeBackend) _renderer;
+        auto presentationBackend = cast(PreparedPresentationBackend) _renderer;
+        if (stagedView && presentationBackend !is null && preparedBackend !is null)
+        {
+            phaseStarted = MonoTime.currTime;
+            if (!presentationBackend.preparePresentationScene(_scene, targetSurface) ||
+                !preparedBackend.presentPreparedResize())
+            {
+                _resizePreparationFallbackReason = preparedBackend.resizePreparationFallbackReason();
+                presentationBackend.cancelPresentationScene();
+                _native.cancelPresentation();
+                _layoutMotion.active = false;
+                _baseDirty = true;
+                return false;
+            }
+            _preparedViewFrame = true;
+            _preparedViewQueuedAt = MonoTime.currTime;
+            _prepareGpuMicros = (MonoTime.currTime - phaseStarted).total!"usecs";
+            _preparedResizeSize = targetSize;
+            _resizePreparationFallbackReason = "";
+            phaseStarted = MonoTime.currTime;
+            _native.markPresentationReady();
+            _prepareDwmMicros = (MonoTime.currTime - phaseStarted).total!"usecs";
+            const capturePrefix = environment.get("AURORA_RESIZE_CAPTURE_PREFIX", "");
+            if (capturePrefix.length)
+            {
+                auto capture = new Surface(targetFramebuffer.width, targetFramebuffer.height);
+                SoftwareRenderer.renderSceneInto(_scene, capture);
+                capture.savePpm(capturePrefix ~ "-" ~ to!string(targetSize.width) ~
+                    "x" ~ to!string(targetSize.height) ~ ".ppm");
+            }
+            return true;
+        }
+        if (stagedView && !hardwareAccelerated())
+        {
+            auto surface = new Surface(targetFramebuffer.width, targetFramebuffer.height);
+            SoftwareRenderer.renderSceneInto(_scene, surface);
+            _native.present(surface.pixels(), surface.width(), surface.height());
+            _preparedViewFrame = true;
+            _preparedViewQueuedAt = MonoTime.currTime;
+            _preparedResizeSize = targetSize;
+            _native.markPresentationReady();
+            return true;
+        }
+        if (stagedView) _native.cancelPresentation();
+        _preparedResizeGpu = preparedBackend !is null &&
+            preparedBackend.prepareResizeScene(_scene);
+        _resizePreparationFallbackReason = _preparedResizeGpu ? "" :
+            (preparedBackend !is null ? preparedBackend.resizePreparationFallbackReason() :
+                "The selected renderer does not support GPU resize preparation");
+        _preparedResizeSize = targetSize;
+        const capturePrefix = environment.get("AURORA_RESIZE_CAPTURE_PREFIX", "");
+        if ((_preparedResizeGpu || _preparedViewFrame) && !capturePrefix.length) return true;
+        auto surface = new Surface(targetFramebuffer.width,
+            targetFramebuffer.height);
+        SoftwareRenderer.renderSceneInto(_scene, surface);
+        if (capturePrefix.length)
+            surface.savePpm(capturePrefix ~ "-" ~ to!string(targetSize.width) ~
+                "x" ~ to!string(targetSize.height) ~ ".ppm");
+        if (_preparedResizeGpu || _preparedViewFrame) return true;
+        _preparedResizeSurface = surface;
+        _preparedResizeSize = targetSize;
+        return true;
+    }
+
+
+
     /** Set the minimum logical client size; unsupported backends return false. */
     bool setMinimumSize(int width, int height)
     {
@@ -272,6 +473,62 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         return liveResizeScalingSupported();
     }
     string rendererFallbackReason() const { return _rendererFallbackReason; }
+    string resizePreparationFallbackReason() const { return _resizePreparationFallbackReason; }
+    void startFrameTrace()
+    {
+        _frameTrace = null;
+        _resizeTrace = null;
+        _frameTraceStart = MonoTime.currTime;
+        _frameTraceActive = true;
+    }
+
+    const(FrameTraceEntry[]) frameTrace() const { return _frameTrace; }
+    const(ResizeTraceEntry[]) resizeTrace() const { return _resizeTrace; }
+    void stopFrameTrace() { _frameTraceActive = false; }
+
+    private void recordFrameTrace(bool exact, long sceneMicros = 0,
+        long renderMicros = 0, Size sourceSize = Size.init,
+        bool prepared = false, string presentation = "", bool visibleCommit = false)
+    {
+        if (!_frameTraceActive) return;
+        ++_frameSerial;
+        const elapsed = (MonoTime.currTime - _frameTraceStart).total!"usecs";
+        Rect outer;
+        if (_native is null || !_native.windowBounds(outer)) outer = Rect.init;
+        if (sourceSize.empty()) sourceSize = _framebufferSize;
+        const sceneSize = _scene is null ? Size.init : _scene.viewport;
+        auto preparedBackend = cast(PreparedResizeBackend) _renderer;
+        const capacity = preparedBackend is null ? sourceSize : preparedBackend.presentationCapacity();
+        exact = exact && sourceSize == _framebufferSize &&
+            sceneSize == _framebufferSize;
+        _frameTrace ~= FrameTraceEntry(elapsed, _clientSize.width,
+            _clientSize.height, outer.x, outer.y, outer.width, outer.height,
+            _nativeResizeActive, exact, _frameSerial, sceneMicros,
+            renderMicros, sourceSize.width, sourceSize.height,
+            sceneSize.width, sceneSize.height, prepared,
+            presentation.length ? presentation : rendererName(),
+            _layoutMotionId, _layoutMotion.progress, _paintLayoutSize.width,
+            _paintLayoutSize.height, _baseRevision, capacity.width, capacity.height,
+            canvasBackground().argb(), visibleCommit ?
+                (_preparedViewQueuedAt - _frameTraceStart).total!"usecs" : elapsed,
+            visibleCommit ? "visible-commit" : "queue-present", _lastLayoutMicros,
+            _lastPaintMicros, _prepareNativeMicros, _prepareSceneMicros,
+            _prepareGpuMicros, _prepareDwmMicros);
+    }
+
+    private void recordResizeTrace(Size oldSize, Size oldFramebuffer)
+    {
+        if (!_frameTraceActive) return;
+        Rect outer;
+        if (_native is null || !_native.windowBounds(outer)) outer = Rect.init;
+        _resizeTrace ~= ResizeTraceEntry(
+            (_frameTraceStart - MonoTime.currTime).total!"usecs" * -1,
+            oldSize.width, oldSize.height, _clientSize.width,
+            _clientSize.height, _framebufferSize.width,
+            _framebufferSize.height, outer.width, outer.height,
+            _nativeResizeActive, _resizeProxyActive);
+    }
+
     RendererStats rendererStats() const
     {
         return _renderer is null ? RendererStats.init : _renderer.stats();
@@ -431,6 +688,11 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         return _native !is null && _native.restore();
     }
 
+    bool probePresentationLifecycle()
+    {
+        return _native !is null && _native.probePresentationLifecycle();
+    }
+
     /** True when the window is currently minimized. */
     bool isMinimized()
     {
@@ -471,7 +733,7 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         // DWM never has to compose an uninitialized window surface. Native
         // backends where hidden presentation is not reliable simply return
         // false and continue through their existing first-paint path.
-        _native.prepareFirstFrame(_theme.windowBackground);
+        _native.prepareFirstFrame(canvasBackground());
         _native.show();
         _windowShown = true;
         invalidate();
@@ -517,6 +779,28 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         image.savePpm(path);
         _root.setBounds(oldBounds);
         _root.layoutTree();
+    }
+
+    /** Diagnostic replay of live layout geometry; never changes native bounds. */
+    void saveLayoutScreenshot(string path, Size viewport, Size layout)
+    {
+        auto list = new DrawList(_fonts);
+        list.reset(viewport, _displayScale.logicalToPhysical(viewport),
+            _displayScale, canvasBackground());
+        scope (exit)
+        {
+            _root.setBounds(Rect(0, 0, _clientSize.width, _clientSize.height));
+            _root.layoutTree();
+            invalidate();
+        }
+        layoutForFrame(viewport, layout);
+        auto canvas = Canvas(list, viewport.width, viewport.height);
+        _root.paintTree(canvas);
+        auto scene = new RenderScene();
+        scene.reset(list, 1, _displayScale.logicalToPhysical(viewport));
+        auto image = new Surface(scene.viewport.width, scene.viewport.height);
+        SoftwareRenderer.renderSceneInto(scene, image);
+        image.savePpm(path);
     }
 
     override const(Theme) currentTheme() const
@@ -784,6 +1068,52 @@ final class GuiWindow : WidgetHost, NativeWindowSink
 
     override bool onNativePaint()
     {
+        if (_preparedViewFrame && _preparedResizeSize == _clientSize)
+        {
+            _preparedViewFrame = false;
+            _retiredViewResources = true;
+            recordFrameTrace(true, 0, 0, _framebufferSize, true,
+                hardwareAccelerated() ? "Vulkan" : "GDI", true);
+            if (!hardwareAccelerated())
+            {
+                _renderer.resize(_framebufferSize);
+                _native.releaseRetiredPresentations();
+                _retiredViewResources = false;
+            }
+            startLayoutMotion();
+            _baseDirty = true;
+            requestFrame();
+            return true;
+        }
+        if (_preparedResizeGpu && _preparedResizeSize == _clientSize)
+        {
+            _preparedResizeGpu = false;
+            const presentStarted = MonoTime.currTime;
+            const completed = (cast(PreparedResizeBackend) _renderer)
+                .presentPreparedResize();
+            const presentMicros = (MonoTime.currTime - presentStarted).total!"usecs";
+            if (completed) recordFrameTrace(true, 0, presentMicros,
+                _framebufferSize, true, "Vulkan");
+            if (completed) startLayoutMotion();
+            _baseDirty = true;
+            requestFrame();
+            return completed;
+        }
+        if (_preparedResizeSurface !is null &&
+            _preparedResizeSize == _clientSize)
+        {
+            auto surface = _preparedResizeSurface;
+            _preparedResizeSurface = null;
+            _native.present(surface.pixels(), surface.width(), surface.height());
+            recordFrameTrace(true, 0, 0, surface.size(), true, "GDI");
+            startLayoutMotion();
+            if (_renderer !is null)
+                _renderer.resize(_framebufferSize);
+            _baseDirty = true;
+            requestFrame();
+            return true;
+        }
+
         // Surface-maintenance WSI stretches the current Vulkan image without
         // application work. Software and older Vulkan drivers use the cached
         // native snapshot below for the same always-filled result. A PURE MOVE
@@ -799,6 +1129,7 @@ final class GuiWindow : WidgetHost, NativeWindowSink
                 _resizeProxyOneShotActive = false;
                 scheduleOneShotResizeExactFrame();
             }
+            if (completed) recordFrameTrace(false);
             return completed;
         }
 
@@ -810,6 +1141,8 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         const completed = renderSceneToNative(_scene);
         if (completed && afterPaintSubmitted !is null) afterPaintSubmitted();
         const renderMicros = (MonoTime.currTime - renderStarted).total!"usecs";
+        if (completed) recordFrameTrace(true, sceneMicros,
+            renderMicros);
         _lastSceneMicros = sceneMicros;
         _lastRenderMicros = renderMicros;
         if (_nativeResizeActive && exactResizeFrame)
@@ -889,6 +1222,15 @@ final class GuiWindow : WidgetHost, NativeWindowSink
 
     override void onNativeTick(double deltaSeconds)
     {
+        if (_retiredViewResources && !_preparedViewFrame)
+        {
+            auto presentation = cast(PreparedPresentationBackend) _renderer;
+            if (presentation !is null && presentation.finishPresentationCommit())
+            {
+                _native.releaseRetiredPresentations();
+                _retiredViewResources = false;
+            }
+        }
         // The first frame can report a NaN delta (uninitialised performance
         // counter on some drivers/platforms). A single NaN would poison every
         // `accumulator += delta` timer for the rest of the session (NaN is
@@ -901,6 +1243,13 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         if (applicationService !is null) applicationService(deltaSeconds);
         if (!_nativeResizeActive && _root !is null)
             _root.tickTree(deltaSeconds);
+        if (_layoutMotionCommitted && _layoutMotion.active)
+        {
+            _layoutMotion.advanceTo((MonoTime.currTime - _layoutMotionStarted).total!"usecs" / 1_000_000.0);
+            _baseDirty = true;
+            foreach (cache; _layerCaches) cache.dirty = true;
+            requestFrame();
+        }
         if (!_nativeResizeActive && _resizeFinalizePending &&
             _renderer !is null && _renderer.finalizeLiveResize())
         {
@@ -1054,6 +1403,27 @@ final class GuiWindow : WidgetHost, NativeWindowSink
             _framebufferSize == previousFramebufferSize &&
             _displayScale == previousScale)
             return;
+        recordResizeTrace(previousClientSize, previousFramebufferSize);
+
+        if (_preparedResizeSize != _clientSize)
+        {
+            _layoutMotion.active = false;
+            _layoutMotion.progress = 1;
+            _layoutMotionCommitted = false;
+        }
+
+        if ((_preparedResizeSurface !is null || _preparedResizeGpu || _preparedViewFrame) &&
+            _preparedResizeSize == _clientSize)
+        {
+            _resizeProxyActive = false;
+            _resizeRenderExactNow = true;
+            _resizeExactDirty = false;
+            if (_root !is null)
+                _root.setBounds(Rect(0, 0, width, height));
+            _baseDirty = true;
+            requestFrame();
+            return;
+        }
 
         if (_nativeResizeActive)
         {
@@ -1312,6 +1682,44 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         ++_compositorStats.layerOrderBuilds;
     }
 
+    private Color canvasBackground()
+    {
+        auto panel = cast(Panel) _root;
+        return panel !is null && panel.background().a == 255 ?
+            panel.background() : _theme.windowBackground;
+    }
+
+    private void startLayoutMotion()
+    {
+        if (!_layoutMotion.active || _layoutMotion.target != _clientSize) return;
+        _layoutMotionStarted = MonoTime.currTime;
+        _layoutMotionCommitted = true;
+    }
+
+    private void layoutForFrame(Size viewport, Size layout)
+    {
+        _root.setBounds(Rect(0, 0, layout.width, layout.height));
+        _root.layoutTree();
+        // W16: background and native chrome commit immediately. Caption hit
+        // targets stay at the final edge; only live content reflows afterward.
+        _root.setBounds(Rect(0, 0, viewport.width, viewport.height));
+        foreach (child; _root.children())
+        {
+            if (cast(TitleBar) child !is null)
+            {
+                auto rect = child.bounds();
+                rect.width = viewport.width;
+                child.setBounds(rect);
+                child.layoutTree();
+            }
+            else if (child.layoutHints().overlayFillParent)
+            {
+                child.setBounds(Rect(0, 0, viewport.width, viewport.height));
+                child.layoutTree();
+            }
+        }
+    }
+
     private void ensureScene()
     {
         if (!_frameDirty && _scene.base !is null) return;
@@ -1321,13 +1729,15 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         {
             _baseDirty = false;
             _baseDrawList.reset(_clientSize, _framebufferSize, _displayScale,
-                _theme.windowBackground);
+                canvasBackground());
             if (_root !is null)
             {
                 _buildingBase = true;
                 scope (exit) _buildingBase = false;
                 const layoutStarted = MonoTime.currTime;
-                _root.layoutTree();
+                _paintLayoutSize = _layoutMotion.active && _layoutMotion.target == _clientSize ?
+                    _layoutMotion.layoutSize() : _clientSize;
+                layoutForFrame(_clientSize, _paintLayoutSize);
                 _lastLayoutMicros = (MonoTime.currTime - layoutStarted).total!"usecs";
                 auto canvas = Canvas(_baseDrawList, _clientSize.width, _clientSize.height);
                 const paintStarted = MonoTime.currTime;

@@ -24,6 +24,14 @@ struct NativeSurfaceInfo
     ulong value;
 }
 
+/** Preserve physical placement through fractional-DPI maximize/restore. */
+struct NativeWindowPlacement
+{
+    Rect logicalBounds;
+    Rect physicalBounds;
+    bool physicalValid;
+}
+
 struct WindowOptions
 {
     string title = "Aurora";
@@ -70,6 +78,8 @@ struct WindowOptions
     RendererPreference renderer = RendererPreference.automatic;
     bool vulkanValidation;
     bool vsync = true;
+    /** Keep native bounds exact while freshly painting an app-owned reflow. */
+    bool backgroundFirstTransitions;
     string uiFontPath;
     string monospaceFontPath;
     FontRenderMode fontRenderMode = FontRenderMode.sharp;
@@ -184,6 +194,8 @@ abstract class NativeWindow
     /** Current or requested native fullscreen state. */
     abstract bool fullscreen() const;
     abstract void close();
+
+
     abstract Size clientSize() const;
     /** Outer native window bounds in Aurora logical screen coordinates. */
     bool windowBounds(out Rect bounds)
@@ -191,6 +203,29 @@ abstract class NativeWindow
         bounds = Rect.init;
         return false;
     }
+
+    bool windowPlacement(out NativeWindowPlacement placement)
+    {
+        placement = NativeWindowPlacement.init;
+        return windowBounds(placement.logicalBounds);
+    }
+
+    bool setWindowPlacement(NativeWindowPlacement placement)
+    {
+        return setWindowBounds(placement.logicalBounds);
+    }
+
+    /** Stage a fixed-size presentation window without changing visible bounds. */
+    NativeSurfaceInfo preparePresentation(Rect bounds, NativeWindowPlacement placement,
+        ref Size pixels)
+    {
+        return nativeSurfaceInfo();
+    }
+    void markPresentationReady() {}
+    void cancelPresentation() {}
+    void releaseRetiredPresentations() {}
+    /** Diagnostic shell-state request, confined to this window's own source. */
+    bool probePresentationLifecycle() { return false; }
 
     /** Move the top-level window so its outer top-left is at `logicalPosition`. */
     bool setWindowPosition(Point logicalPosition)

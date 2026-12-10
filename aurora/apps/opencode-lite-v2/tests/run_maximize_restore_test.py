@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Exercise maximize/restore and reject dead, black, or stale transitions."""
+"""Check settled maximize/restore images; desktop transition coverage is separate."""
 from __future__ import annotations
 
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -14,7 +15,8 @@ APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP.parents[1] / "aurora-host" / "tools"))
 from image_io import read_ppm
 
-HOST = APP / "build" / "aurora-opencode-lite-v2-host.exe"
+HOST = Path(os.environ.get("AURORA_LITE_TEST_HOST",
+                          str(APP / "build" / "aurora-opencode-lite-v2-host.exe")))
 SCENE = APP / "assets" / "lite.scene.json"
 
 
@@ -88,6 +90,10 @@ def main() -> int:
         assert_present(shot)
         if int(maximized["width"]) <= int(before["width"]):
             raise RuntimeError(f"window did not maximize: {before} -> {maximized}")
+        maximized_titlebar = request(port, {"id": 50, "command": "getBounds",
+                                           "node": "app-titlebar"})["rect"]
+        x = maximized_titlebar["x"] + maximized_titlebar["width"] - 64
+        y = maximized_titlebar["y"] + maximized_titlebar["height"] // 2
         request(port, {"id": 6, "command": "uiClick", "x": x, "y": y})
         time.sleep(0.4)
         restored = request(port, {"id": 7, "command": "status"})["window"]
@@ -97,9 +103,13 @@ def main() -> int:
         if int(restored["width"]) != int(before["width"]) or \
                 int(restored["height"]) != int(before["height"]):
             raise RuntimeError(f"window did not restore: {restored}")
+        for key in ("x", "y", "outerWidth", "outerHeight"):
+            if restored.get(key) != before.get(key):
+                raise RuntimeError(f"restore changed {key}: {before} -> {restored}")
         if host.poll() is not None:
             raise RuntimeError("host exited during maximize/restore")
-        print("maximize/restore test passed: exact live frames, no dead window")
+        print("maximize/restore settled images and bounds passed; "
+              "desktop transition recording is a separate check")
         return 0
     finally:
         try:

@@ -229,7 +229,6 @@ int main(string[] args)
         registry.components.register("opencode.sessions", sessionListFactory());
         registry.components.register("opencode.commands", commandPaletteFactory());
         const settings = loadSettings();
-        environment["AURORA_RENDERER"] = "software";
         auto window = createWindow(scene, registry, startMinimized, false,
             noActivate);
         window.globalKeyHandler = delegate(ref Event event)

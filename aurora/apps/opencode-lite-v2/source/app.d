@@ -44,9 +44,6 @@ int main(string[] args)
     options.lowLatency = true;
     options.vsync = true;
     options.synchronizedDragPointer = false;
-    // The Lite surface is a small 2D UI. Software rendering avoids GPU
-    // initialization cost and keeps launch deterministic on every machine.
-    options.renderer = RendererPreference.software;
     auto window = new GuiWindow(options, Theme.dark());
     window.setRoot(new LiteShell());
     return window.run();

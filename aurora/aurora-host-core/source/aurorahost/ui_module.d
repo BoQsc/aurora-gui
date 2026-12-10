@@ -437,9 +437,7 @@ final class ModuleWidget : Widget
         options.pixelSize = pixelSize > 0 ? pixelSize : 15;
         options.wrap = wrap != 0;
         options.maxWidth = options.wrap ? maxInt(1, rect.width) : 0;
-        auto layout = options.wrap
-            ? fontSystem().textEngine.layout(toUTF32(text), options)
-            : fontSystem().textEngine.layoutCached(toUTF32(text), options);
+        auto layout = fontSystem().textEngine.layoutCachedIfFits(toUTF32(text), options);
         const measured = layout.measuredSize();
         int x = rect.x;
         if (alignment == 1)
@@ -458,9 +456,7 @@ final class ModuleWidget : Widget
         options.pixelSize = pixelSize > 0 ? pixelSize : 15;
         options.wrap = wrap != 0;
         options.maxWidth = options.wrap ? maxInt(1, maxWidth) : 0;
-        auto layout = options.wrap || options.maxWidth != 0
-            ? fontSystem().textEngine.layout(toUTF32(text), options)
-            : fontSystem().textEngine.layoutCached(toUTF32(text), options);
+        auto layout = fontSystem().textEngine.layoutCachedIfFits(toUTF32(text), options);
         const measured = layout.measuredSize();
         if (outWidth !is null)
             *outWidth = measured.width;

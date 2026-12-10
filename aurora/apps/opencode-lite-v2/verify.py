@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from tools.windows_processes import running_image_at
 
 APP = Path(__file__).resolve().parent
 AURORA = APP.parents[1]
@@ -51,15 +52,7 @@ def build_settings_module() -> None:
 
 
 def standalone_running() -> bool:
-    try:
-        result = subprocess.run(
-            ["tasklist", "/FI",
-             "IMAGENAME eq aurora-opencode-lite-v2-standalone.exe",
-             "/FO", "CSV", "/NH"],
-            capture_output=True, timeout=30)
-    except Exception:
-        return False
-    return b"aurora-opencode-lite-v2-standalone.exe" in result.stdout.lower()
+    return running_image_at(EXE)
 
 
 def controller_running() -> bool:
@@ -304,6 +297,9 @@ def main() -> int:
     run([PYTHON, "-B", "tools/check_drag_standards.py"])
     run([PYTHON, "-B", "tests/run_drag_move_test.py"])
     run([PYTHON, "-B", "tests/run_maximize_restore_test.py"])
+    run([PYTHON, "-B", "tests/run_frame_trace_test.py"])
+    run([PYTHON, "-B", "tests/run_presentation_lifecycle_test.py", "--host",
+         APP / "build" / "aurora-opencode-lite-v2-host.exe"])
     if dev:
         # The live PID/window must still be there after every isolated,
         # minimized test. This is the practical "never close the program" check.

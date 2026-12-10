@@ -31,6 +31,9 @@ A complete single-window chat product built from the Aurora v2 host core.
 UI behavior follows [UI-STANDARDS.md](UI-STANDARDS.md): pointer semantics,
 hover/press/focus, popup behavior, spacing, type, contrast, and module-state
 continuity are enforced by the full gate, including real hover-cursor checks.
+Window behavior follows [WINDOW-SYSTEM-EXPECTATIONS.md](WINDOW-SYSTEM-EXPECTATIONS.md):
+exact maximize/restore frames, resize-to-present budgets, drag ownership, and
+renderer requirements are named and measured.
 Window movement is owner-driven; black or pre-drag snapshot frames are forbidden.
 
 ## Architecture
@@ -335,12 +338,12 @@ imports, subsystem, icon, size, and startup.
 
 Latest measured release result:
 
-- size: `5,596,771` bytes;
+- size: `6,040,163` bytes;
 - imports: `advapi32`, `avrt`, `gdi32`, `kernel32`, `ole32`, `shell32`,
   `user32`, `winhttp`, `winmm`, `ws2_32`;
 - PE subsystem: `2` (WINDOWS);
 - embedded icon: `1`;
-- warm startup: median `164.5 ms` (window created before the UI module
+- warm startup: median `348.9 ms` with Vulkan initialization (window created before the UI module
   generations finish loading).
 
 ## Expectations and development workflow

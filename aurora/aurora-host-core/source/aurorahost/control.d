@@ -473,6 +473,17 @@ class ControlServer
                 case "status":
                     status(requestId);
                     break;
+                case "startFrameTrace":
+                    _window.startFrameTrace();
+                    respond(requestId, true);
+                    break;
+                case "frameTrace":
+                    frameTrace(requestId);
+                    break;
+                case "stopFrameTrace":
+                    _window.stopFrameTrace();
+                    respond(requestId, true);
+                    break;
                 case "tree":
                     tree(requestId);
                     break;
@@ -554,6 +565,15 @@ class ControlServer
                 case "moveWindow":
                     moveWindow(requestId, document);
                     break;
+                case "minimizeWindow":
+                    respond(requestId, _window.minimize());
+                    break;
+                case "restoreWindow":
+                    respond(requestId, _window.restore());
+                    break;
+                case "probePresentationLifecycle":
+                    respond(requestId, _window.probePresentationLifecycle());
+                    break;
                 case "tooltipState":
                     tooltipState(requestId);
                     break;
@@ -590,6 +610,20 @@ class ControlServer
                 case "screenshot":
                     screenshot(requestId, document);
                     break;
+                case "layoutReference":
+                {
+                    const width = optionalInt(document, "width", 1180);
+                    const height = optionalInt(document, "height", 780);
+                    const layoutWidth = optionalInt(document, "layoutWidth", width);
+                    const layoutHeight = optionalInt(document, "layoutHeight", height);
+                    enforce(width >= 200 && width <= 10000 && height >= 200 && height <= 10000 &&
+                        layoutWidth >= 200 && layoutWidth <= width && layoutHeight >= 200 && layoutHeight <= height,
+                        "layout reference dimensions must fit the viewport (200..10000)");
+                    _window.saveLayoutScreenshot(requireString(document, "path"),
+                        Size(cast(int) width, cast(int) height), Size(cast(int) layoutWidth, cast(int) layoutHeight));
+                    respond(requestId, true);
+                    break;
+                }
                 case "close":
                     respond(requestId, true);
                     _window.close();
@@ -609,6 +643,10 @@ class ControlServer
         JSONValue[string] extra;
         extra["protocol"] = JSONValue(cast(long) ProtocolVersion);
         extra["renderer"] = JSONValue(_window.rendererName());
+        extra["rendererFallbackReason"] = JSONValue(
+            _window.rendererFallbackReason());
+        extra["resizePreparationFallbackReason"] = JSONValue(
+            _window.resizePreparationFallbackReason());
         extra["nodes"] = JSONValue(cast(long) _registry.length());
         extra["cursor"] = JSONValue(cast(long) _window.pointerCursor());
 
@@ -622,7 +660,80 @@ class ControlServer
         window["framebufferHeight"] = JSONValue(cast(long) framebuffer.height);
         window["displayScaleX"] = JSONValue(cast(double) scale.x());
         window["displayScaleY"] = JSONValue(cast(double) scale.y());
+        Rect outer;
+        if (_window.windowBounds(outer))
+        {
+            window["x"] = JSONValue(outer.x);
+            window["y"] = JSONValue(outer.y);
+            window["outerWidth"] = JSONValue(outer.width);
+            window["outerHeight"] = JSONValue(outer.height);
+        }
         extra["window"] = JSONValue(window);
+        respond(id, true, null, extra);
+    }
+
+    private void frameTrace(long id)
+    {
+        JSONValue[] frames;
+        foreach (entry; _window.frameTrace())
+        {
+            JSONValue[string] frame;
+            frame["micros"] = JSONValue(entry.elapsedMicros);
+            frame["width"] = JSONValue(entry.width);
+            frame["height"] = JSONValue(entry.height);
+            frame["resizing"] = JSONValue(entry.resizing);
+            frame["exact"] = JSONValue(entry.exact);
+            frame["serial"] = JSONValue(cast(long) entry.serial);
+            frame["sceneMicros"] = JSONValue(entry.sceneMicros);
+            frame["renderMicros"] = JSONValue(entry.renderMicros);
+            frame["layoutMicros"] = JSONValue(entry.layoutMicros);
+            frame["paintMicros"] = JSONValue(entry.paintMicros);
+            frame["prepareNativeMicros"] = JSONValue(entry.prepareNativeMicros);
+            frame["prepareSceneMicros"] = JSONValue(entry.prepareSceneMicros);
+            frame["prepareGpuMicros"] = JSONValue(entry.prepareGpuMicros);
+            frame["prepareDwmMicros"] = JSONValue(entry.prepareDwmMicros);
+            frame["sourceWidth"] = JSONValue(entry.sourceWidth);
+            frame["sourceHeight"] = JSONValue(entry.sourceHeight);
+            frame["sceneWidth"] = JSONValue(entry.sceneWidth);
+            frame["sceneHeight"] = JSONValue(entry.sceneHeight);
+            frame["prepared"] = JSONValue(entry.prepared);
+            frame["presentation"] = JSONValue(entry.presentation);
+            frame["queuedMicros"] = JSONValue(entry.queuedMicros);
+            frame["stage"] = JSONValue(entry.stage);
+            frame["motionId"] = JSONValue(cast(long) entry.motionId);
+            frame["motionProgress"] = JSONValue(entry.motionProgress);
+            frame["layoutWidth"] = JSONValue(entry.layoutWidth);
+            frame["layoutHeight"] = JSONValue(entry.layoutHeight);
+            frame["sceneRevision"] = JSONValue(cast(long) entry.sceneRevision);
+            frame["backingWidth"] = JSONValue(entry.backingWidth);
+            frame["backingHeight"] = JSONValue(entry.backingHeight);
+            frame["background"] = JSONValue(cast(long) entry.background);
+            frame["x"] = JSONValue(entry.x);
+            frame["y"] = JSONValue(entry.y);
+            frame["outerWidth"] = JSONValue(entry.outerWidth);
+            frame["outerHeight"] = JSONValue(entry.outerHeight);
+            frames ~= JSONValue(frame);
+        }
+        JSONValue[string] extra;
+        extra["frames"] = JSONValue(frames);
+        JSONValue[] resizes;
+        foreach (entry; _window.resizeTrace())
+        {
+            JSONValue[string] resize;
+            resize["micros"] = JSONValue(entry.elapsedMicros);
+            resize["oldWidth"] = JSONValue(entry.oldWidth);
+            resize["oldHeight"] = JSONValue(entry.oldHeight);
+            resize["width"] = JSONValue(entry.width);
+            resize["height"] = JSONValue(entry.height);
+            resize["framebufferWidth"] = JSONValue(entry.framebufferWidth);
+            resize["framebufferHeight"] = JSONValue(entry.framebufferHeight);
+            resize["outerWidth"] = JSONValue(entry.outerWidth);
+            resize["outerHeight"] = JSONValue(entry.outerHeight);
+            resize["nativeResize"] = JSONValue(entry.nativeResize);
+            resize["proxyActive"] = JSONValue(entry.proxyActive);
+            resizes ~= JSONValue(resize);
+        }
+        extra["resizes"] = JSONValue(resizes);
         respond(id, true, null, extra);
     }
 

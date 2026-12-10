@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from windows_processes import running_image_at
 
 APP = Path(__file__).resolve().parents[1]
 AURORA = APP.parents[1]
@@ -32,12 +33,9 @@ def relative(path: Path) -> str:
 
 
 def main() -> int:
-    running = subprocess.run(
-        ["tasklist", "/FI",
-         "IMAGENAME eq aurora-opencode-lite-v2-standalone.exe",
-         "/FO", "CSV", "/NH"],
-        capture_output=True, timeout=30)
-    if b"aurora-opencode-lite-v2-standalone.exe" in running.stdout.lower():
+    if any(running_image_at(path) for path in (
+            APP / "build/aurora-opencode-lite-v2-standalone.exe",
+            BUILD / "aurora-opencode-lite-v2.exe")):
         print(
             "standalone is running; refusing to rebuild it in place. "
             "Use `python verify.py --live` while the host is open, or close "

@@ -25,6 +25,8 @@ class Panel : Widget
         invalidate();
     }
 
+    Color background() const @safe pure nothrow @nogc { return _background; }
+
     void setBorder(Color value, int radius = 0)
     {
         _border = value;

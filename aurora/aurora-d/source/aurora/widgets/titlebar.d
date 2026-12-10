@@ -1,4 +1,5 @@
 module aurora.widgets.titlebar;
+import aurora.platform.base : NativeWindowPlacement;
 
 import aurora.canvas : Canvas;
 import aurora.color : Color;
@@ -1076,6 +1077,7 @@ class FramelessWindowTitleBar : TitleBar
     private TitleBarSnapPreview _snapPreview;
     private bool _maximized;
     private Rect _restoredBounds;
+    private NativeWindowPlacement _restoredPlacement;
     private PointF _dragStartWindowOrigin;
     private PointF _dragStartScreenPointer;
     private bool _anchorReady;
@@ -1131,18 +1133,39 @@ class FramelessWindowTitleBar : TitleBar
             _maximized = false;
             setMaximized(false);
             if (_window.fullscreen()) _window.toggleFullscreen();
-            if (!_restoredBounds.empty) _window.setWindowBounds(_restoredBounds);
+            if (!_restoredBounds.empty)
+            {
+                if (!_window.prepareResizeFrame(_restoredBounds, _restoredPlacement))
+                {
+                    _maximized = true;
+                    setMaximized(true);
+                    return;
+                }
+                _window.setWindowPlacement(_restoredPlacement);
+            }
             return;
         }
 
         Rect current;
-        if (_window.windowBounds(current)) _restoredBounds = current;
+        if (_window.windowPlacement(_restoredPlacement))
+        {
+            current = _restoredPlacement.logicalBounds;
+            _restoredBounds = current;
+        }
         _maximized = true;
         setMaximized(true);
         Rect workArea;
         if (_window.queryWorkArea(Point(current.x, current.y), workArea) &&
             !workArea.empty)
+        {
+            if (!_window.prepareResizeFrame(workArea))
+            {
+                _maximized = false;
+                setMaximized(false);
+                return;
+            }
             _window.setWindowBounds(workArea);
+        }
         else
             _window.toggleFullscreen();
     }
@@ -1190,7 +1213,9 @@ class FramelessWindowTitleBar : TitleBar
         _maximized = false;
         setMaximized(false);
         if (wasFullscreen) _window.toggleFullscreen();
-        if (!_restoredBounds.empty) _window.setWindowBounds(_restoredBounds);
+        if (!_restoredBounds.empty &&
+            _window.prepareResizeFrame(_restoredBounds, _restoredPlacement))
+            _window.setWindowPlacement(_restoredPlacement);
 
         Rect restored;
         _window.windowBounds(restored);
@@ -1279,7 +1304,8 @@ class FramelessWindowTitleBar : TitleBar
         if (_maximized && !_window.fullscreen())
         {
             Rect current;
-            if (_window.windowBounds(current)) _restoredBounds = current;
+            if (_window.windowPlacement(_restoredPlacement))
+                _restoredBounds = _restoredPlacement.logicalBounds;
         }
         _window.setWindowBounds(bounds);
     }
