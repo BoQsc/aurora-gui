@@ -100,6 +100,15 @@ full Pro orchestration stack remain Pro features.
 | P69 | Session rename/delete/Undo dialogs use centered placement. | sessionlist popup placement | focused suite; live rail flow |
 | P70 | Styling is token-driven: scene colors and presets come from `design.colors`; components resolve the same palette. | lite.scene.json, design.d, messageview, markdown, plan_card, settings_modal, widgets | `verify.py` token checks; `run_v2_features_test.py` paint |
 | P71 | The conversation surface is a reloadable `host.module` generation with session rendering, scrolling, and state restored across swaps. | conversation_module.d, build_conversation_module.py, lite.scene.json | `run_v2_features_test.py`; live generation swap; screenshot |
+| P72 | Source changes rebuild and swap the live conversation/controller generation without closing the window; failures keep the last good generation. | live_dev.py, build_conversation_module.py, conversation_module.d | `run_conversation_live_swap_test.py`; `live-status` label |
+| P73 | The session rail is a reloadable `host.module` generation with sections, search results, selection, and controller actions. | sessions_module.d, build_sessions_module.py, lite.scene.json | `run_sessions_module_test.py`; live screenshot |
+| P74 | The commands button and searchable popup are a reloadable `host.module` generation using the module popup contract. | commands_module.d, build_commands_module.py, ui_module_abi.d | `run_commands_module_test.py`; live screenshot |
+| P75 | The settings button and settings form are a reloadable `host.module` generation using the module popup contract. | settings_module.d, build_settings_module.py, ui_module_abi.d | `run_settings_module_test.py`; live screenshot |
+| P76 | The conversation module renders GFM tables and clickable Markdown links through the host link-open callback. | conversation_module.d, ui_module_abi.d, ui_module.d | conversation screenshot; full gate |
+| P77 | Pointer semantics follow the Lite UI standards: hand for actions, text for fields, arrow for static/disabled, enforced by hover tests. | UI-STANDARDS.md, module cursor handling, GuiWindow pointer cursor | `run_ui_standards_test.py` |
+| P78 | Composition follows the UI standards: centered readable content, card-based starters, human metadata, no clipped visible nodes, no hidden-node audit noise. | UI-STANDARDS.md, scene layout, sessions/conversation modules, layout audit | `run_visual_standards_test.py`; screenshots |
+| P79 | Window movement is owner-driven; the OS modal move loop and black/pre-drag drag frames are forbidden. | UI-STANDARDS.md, titlebar.d, filedialog.d, win32.d | `check_drag_standards.py`; drag review |
+| P80 | Repeated real window moves keep a present, non-black frame instead of a pre-drag snapshot. | titlebar move path, win32 SetWindowPos, control moveWindow | `run_drag_move_test.py` |
 
 ## Development-workflow expectations
 
@@ -123,7 +132,7 @@ Lite is itself a live host application.
 
 ## Acceptance status
 
-- P1–P71 are implemented in the current source. The behavioral checks cover the
+- P1–P80 are implemented in the current source. The behavioral checks cover the
   session lifecycle, Markdown, streaming/stop/retry, fresh-key state, search,
   copy, model discovery, import, delete, controller isolation, and packaging.
   The settings modal’s Save/Clear/preset interactions and the Help/About status
@@ -133,8 +142,8 @@ Lite is itself a live host application.
   switch assertion is manual during live inspection, while the store fields and
   thinking toggle are exercised by the v2 test.
 - Current results: `verify.py --dev` passes with the live host PID unchanged;
-  `verify.py --full` passes with standalone startup median `204.3 ms`, including
-  the conversation module generation.
+  `verify.py --full` passes with standalone startup median `149.5 ms`, including
+  the conversation, session, commands, and settings module generations.
 - Release-only: P2 and the crash-journal relaunch test (`run_run_journal_test.py`)
   intentionally exercise process close/activation behavior; they are not part of
   the live development loop.

@@ -3,13 +3,13 @@ module conversation_module;
 import aurorahost.ui_module_abi;
 import opencodelite.store : LiteMessage, LiteSession, SessionStore, loadStore,
     sessionIndex, sessionsPath;
-import std.algorithm : canFind, max;
+import std.algorithm : canFind, max, min;
 import std.conv : to;
 import std.datetime : SysTime;
 import std.file : exists, timeLastModified;
 import std.json : JSONType, JSONValue, parseJSON;
-import std.string : fromStringz, indexOf, lastIndexOf, splitLines,
-    startsWith, strip, toStringz;
+import std.string : endsWith, fromStringz, indexOf, lastIndexOf, split,
+    splitLines, startsWith, strip, toStringz;
 import std.utf : toUTF8;
 
 private enum int Normal = 0;
@@ -18,15 +18,21 @@ private enum int Italic = 2;
 private enum int Code = 3;
 private enum int Link = 4;
 
+version (ConversationProbe)
+    private enum bool probeBuild = true;
+else
+    private enum bool probeBuild = false;
+
 private struct TextRun
 {
     string text;
     int style;
+    string target;
 }
 
 private struct Hit
 {
-    int kind; // 1 thinking, 2 latest, 3 menu, 4 message
+    int kind; // 1 thinking, 2 latest, 3 menu, 4 message, 5 link
     int x, y, width, height;
     string data;
 }
@@ -169,7 +175,26 @@ private bool hitContains(const Hit hit, int x, int y)
         y < hit.y + hit.height;
 }
 
-private void addRun(ref TextRun[] runs, string text, int style)
+private void requestCursor(int kind)
+{
+    if (host !is null && host.setCursor !is null)
+        host.setCursor(cast(void*) host.context, kind);
+}
+
+private void updateCursor(int x, int y)
+{
+    foreach (hit; hits)
+        if ((hit.kind == 1 || hit.kind == 2 || hit.kind == 3 ||
+            hit.kind == 5) && hitContains(hit, x, y))
+        {
+            requestCursor(1);
+            return;
+        }
+    requestCursor(0);
+}
+
+private void addRun(ref TextRun[] runs, string text, int style,
+    string target = "")
 {
     if (text.length == 0)
         return;
@@ -178,7 +203,7 @@ private void addRun(ref TextRun[] runs, string text, int style)
         runs[$ - 1].text ~= text;
         return;
     }
-    runs ~= TextRun(text, style);
+    runs ~= TextRun(text, style, target);
 }
 
 private TextRun[] parseInline(string value)
@@ -236,7 +261,9 @@ private TextRun[] parseInline(string value)
                 {
                     addRun(runs, normal, Normal);
                     normal = "";
-                    addRun(runs, value[index + 1 .. index + 1 + close], Link);
+                    addRun(runs, value[index + 1 .. index + 1 + close], Link,
+                        value[index + 1 + close + 2 ..
+                            index + 1 + close + 2 + end]);
                     index += close + end + 4;
                     continue;
                 }
@@ -329,6 +356,8 @@ private int renderRuns(CanvasApi* canvas, TextRun[] runs, int x0, int y0,
                     // rule under the token instead.
                     canvas.fillRect(canvas.context, x, y + lineHeight - 2,
                         tokenWidth, 1, foreground);
+                    if (run.target.length > 0)
+                        addHit(5, x, y, tokenWidth, lineHeight, run.target);
                 }
             }
             x += tokenWidth;
@@ -355,6 +384,102 @@ private int renderCode(CanvasApi* canvas, string[] lines, int x, int y,
     return height + 8;
 }
 
+private bool isTableRow(string line)
+{
+    return line.indexOf('|') >= 0;
+}
+
+private string[] tableCells(string line)
+{
+    string value = line.strip;
+    if (value.startsWith("|"))
+        value = value[1 .. $];
+    if (value.endsWith("|"))
+        value = value[0 .. $ - 1];
+    string[] cells;
+    foreach (cell; value.split("|"))
+        cells ~= cell.strip;
+    return cells;
+}
+
+private bool isTableDelimiter(string line)
+{
+    string[] cells = tableCells(line);
+    if (cells.length == 0)
+        return false;
+    foreach (cell; cells)
+    {
+        auto value = cell;
+        if (value.startsWith(":"))
+            value = value[1 .. $];
+        if (value.endsWith(":"))
+            value = value[0 .. $ - 1];
+        if (value.length == 0)
+            return false;
+        foreach (character; value)
+            if (character != '-')
+                return false;
+    }
+    return true;
+}
+
+private ModuleAlignment tableAlignment(string cell)
+{
+    const left = cell.startsWith(":");
+    const right = cell.endsWith(":");
+    if (left && right)
+        return ModuleAlignment.center;
+    if (right)
+        return ModuleAlignment.right;
+    return ModuleAlignment.left;
+}
+
+private int renderTable(CanvasApi* canvas, string[] rows,
+    ModuleAlignment[] alignments, int x, int y, int width, int pixelSize,
+    uint baseColor, bool draw)
+{
+    int columns;
+    foreach (row; rows)
+        columns = max(columns, cast(int) tableCells(row).length);
+    if (columns == 0)
+        return 0;
+    const rowHeight = 24;
+    const columnWidth = max(48, width / columns);
+    const height = cast(int) rows.length * rowHeight + 2;
+    if (draw)
+        canvas.roundedRect(canvas.context, x, y, width, height, 5,
+            color("$codePanel", 0xff1a1a20),
+            color("$border", 0xff3a3a45), 1);
+    foreach (rowIndex, row; rows)
+    {
+        const top = y + 1 + cast(int) rowIndex * rowHeight;
+        const cells = tableCells(row);
+        if (draw && rowIndex == 0)
+            canvas.fillRect(canvas.context, x + 1, top, width - 2, rowHeight,
+                color("$codeBg", 0xff1e2a24));
+        if (draw && rowIndex > 0)
+            canvas.fillRect(canvas.context, x + 1, top, width - 2, 1,
+                color("$border", 0xff3a3a45));
+        foreach (columnIndex; 0 .. columns)
+        {
+            const left = x + 1 + cast(int) columnIndex * columnWidth;
+            if (draw && columnIndex > 0)
+                canvas.fillRect(canvas.context, left, top, 1, rowHeight,
+                    color("$border", 0xff3a3a45));
+            if (columnIndex >= cells.length)
+                continue;
+            const alignment = columnIndex < alignments.length
+                ? alignments[cast(size_t) columnIndex] : ModuleAlignment.left;
+            if (draw)
+                text(canvas, left + 6, top, columnWidth - 12, rowHeight,
+                    cells[cast(size_t) columnIndex],
+                    rowIndex == 0 ? color("$boldText", 0xfff4f4f8) : baseColor,
+                    rowIndex == 0 ? pixelSize : pixelSize - 1, alignment);
+        }
+    }
+    return height + 8;
+}
+
 private int renderMarkdown(CanvasApi* canvas, string value, int x, int y0,
     int width, int pixelSize, uint baseColor, bool draw)
 {
@@ -374,8 +499,10 @@ private int renderMarkdown(CanvasApi* canvas, string value, int x, int y0,
         paragraph = "";
     }
 
-    foreach (line; value.splitLines)
+    const lines = value.splitLines;
+    for (size_t lineIndex = 0; lineIndex < lines.length; ++lineIndex)
     {
+        const line = lines[lineIndex];
         const trimmed = line.strip;
         if (trimmed.startsWith("```") || trimmed.startsWith("~~~"))
         {
@@ -401,6 +528,27 @@ private int renderMarkdown(CanvasApi* canvas, string value, int x, int y0,
         if (trimmed.length == 0)
         {
             flushParagraph();
+            continue;
+        }
+        if (isTableRow(trimmed) && lineIndex + 1 < lines.length &&
+            isTableDelimiter(lines[lineIndex + 1].strip))
+        {
+            flushParagraph();
+            ModuleAlignment[] alignments;
+            foreach (cell; tableCells(lines[lineIndex + 1].strip))
+                alignments ~= tableAlignment(cell);
+            string[] tableRows;
+            tableRows ~= trimmed;
+            size_t next = lineIndex + 2;
+            while (next < lines.length && isTableRow(lines[next]) &&
+                lines[next].strip.length > 0)
+            {
+                tableRows ~= lines[next].strip;
+                ++next;
+            }
+            y += renderTable(canvas, tableRows, alignments, x, y, width,
+                pixelSize, baseColor, draw);
+            lineIndex = next - 1;
             continue;
         }
         if (trimmed.startsWith("#"))
@@ -701,11 +849,20 @@ export extern(C) void aurora_ui_module_paint(const(CanvasApi)* api,
 
     if (messages.length == 0)
     {
-        text(canvas, 28, 24, width - 56, 28, "Start a conversation",
-            color("$muted", 0xff8b94a7), 18, ModuleAlignment.left);
-        text(canvas, 28, 56, width - 56, 22,
+        const contentWidth = min(540, max(220, width - 48));
+        const left = (width - contentWidth) / 2;
+        const top = max(24, height / 2 - 58);
+        canvas.fillRect(canvas.context, left + contentWidth / 2 - 24, top,
+            48, 2, color("$accent", 0xff4f8cff));
+        text(canvas, left, top + 16, contentWidth, 30,
+            "Start a conversation", color("$text", 0xffe8ecf4), 22,
+            ModuleAlignment.center);
+        text(canvas, left, top + 52, contentWidth, 22,
             "Ask a question, or choose a starter above.",
-            color("$muted", 0xff8b94a7), 13, ModuleAlignment.left);
+            color("$muted", 0xff8b94a7), 13, ModuleAlignment.center);
+        text(canvas, left, top + 76, contentWidth, 20,
+            "You can also type below and press Enter.",
+            color("$faint", 0xff5f6878), 12, ModuleAlignment.center);
         return;
     }
 
@@ -744,12 +901,19 @@ export extern(C) void aurora_ui_module_paint(const(CanvasApi)* api,
             color("$muted", 0xff8b94a7));
     }
 
+    if (probeBuild)
+        canvas.fillRect(canvas.context, 0, 0, width, 4, 0xffff00ff);
     drawMenu(canvas, width, height);
 }
 
 export extern(C) int aurora_ui_module_input(int kind, int x, int y,
     int button, int wheel, int width, int height, int key, uint modifiers)
 {
+    if (kind == ModuleInputKind.pointerMove)
+    {
+        updateCursor(x, y);
+        return 0;
+    }
     if (menuOpen)
     {
         if (kind == ModuleInputKind.pointerDown && button == 1)
@@ -821,6 +985,13 @@ export extern(C) int aurora_ui_module_input(int kind, int x, int y,
                 if (hit.kind == 1)
                 {
                     toggleExpanded(hit.data);
+                    return 1;
+                }
+                if (hit.kind == 5)
+                {
+                    if (host !is null && host.openPath !is null)
+                        host.openPath(cast(void*) host.context,
+                            toStringz(hit.data));
                     return 1;
                 }
                 if (hit.kind == 2)

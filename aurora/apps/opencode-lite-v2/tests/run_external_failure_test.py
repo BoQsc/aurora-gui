@@ -103,7 +103,9 @@ def main() -> int:
             [str(CONTROLLER), "--port", str(PORT)], cwd=str(APP),
             env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True)
-        time.sleep(0.8)
+        # The host loads four UI-module generations lazily; give the external
+        # controller time to connect and settle before driving it.
+        time.sleep(5.0)
         client = socket.create_connection(("127.0.0.1", PORT), timeout=5)
         next_id = [0]
         try:

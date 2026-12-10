@@ -331,6 +331,7 @@ class NodeRegistry
             auto found = id in _widgets;
             if (found is null) continue;
             auto w = *found;
+            if (!w.visible()) continue;
             const b = w.bounds();
             const type = _types[id];
             if ((type == "button" || type == "menu") && b.height > 0 &&
@@ -352,6 +353,7 @@ class NodeRegistry
                 if (childFound is null) continue;
                 auto child = *childFound;
                 if (child.parent() !is w) continue;
+                if (!child.visible()) continue;
                 if (id != "root") continue;
 
                 auto parentOrigin = w.globalOrigin();

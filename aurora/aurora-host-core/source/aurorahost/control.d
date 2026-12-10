@@ -551,6 +551,9 @@ class ControlServer
                 case "uiMove":
                     uiMove(requestId, document);
                     break;
+                case "moveWindow":
+                    moveWindow(requestId, document);
+                    break;
                 case "tooltipState":
                     tooltipState(requestId);
                     break;
@@ -607,6 +610,7 @@ class ControlServer
         extra["protocol"] = JSONValue(cast(long) ProtocolVersion);
         extra["renderer"] = JSONValue(_window.rendererName());
         extra["nodes"] = JSONValue(cast(long) _registry.length());
+        extra["cursor"] = JSONValue(cast(long) _window.pointerCursor());
 
         JSONValue[string] window;
         const size = _window.logicalClientSize();
@@ -1300,6 +1304,24 @@ class ControlServer
         JSONValue[string] extra;
         extra["x"] = JSONValue(x);
         extra["y"] = JSONValue(y);
+        respond(id, true, null, extra);
+    }
+
+    private void moveWindow(long id, JSONValue document)
+    {
+        const dx = optionalInt(document, "dx", 0);
+        const dy = optionalInt(document, "dy", 0);
+        Rect current;
+        if (!_window.windowBounds(current))
+        {
+            respond(id, false, "window bounds are unavailable");
+            return;
+        }
+        _window.setWindowPosition(Point(cast(int) (current.x + dx),
+            cast(int) (current.y + dy)));
+        JSONValue[string] extra;
+        extra["x"] = JSONValue(cast(long) current.x + dx);
+        extra["y"] = JSONValue(cast(long) current.y + dy);
         respond(id, true, null, extra);
     }
 

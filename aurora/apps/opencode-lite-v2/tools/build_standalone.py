@@ -54,6 +54,30 @@ def main() -> int:
         print(module_build.stdout + module_build.stderr, file=sys.stderr)
         return module_build.returncode
     print(module_build.stdout, end="")
+    sessions_build = subprocess.run(
+        [sys.executable, "-B", "tools/build_sessions_module.py",
+         "--out", str(APP / "build" / "sessions.dll")],
+        cwd=APP, capture_output=True, text=True, timeout=300)
+    if sessions_build.returncode != 0:
+        print(sessions_build.stdout + sessions_build.stderr, file=sys.stderr)
+        return sessions_build.returncode
+    print(sessions_build.stdout, end="")
+    commands_build = subprocess.run(
+        [sys.executable, "-B", "tools/build_commands_module.py",
+         "--out", str(APP / "build" / "commands.dll")],
+        cwd=APP, capture_output=True, text=True, timeout=300)
+    if commands_build.returncode != 0:
+        print(commands_build.stdout + commands_build.stderr, file=sys.stderr)
+        return commands_build.returncode
+    print(commands_build.stdout, end="")
+    settings_build = subprocess.run(
+        [sys.executable, "-B", "tools/build_settings_module.py",
+         "--out", str(APP / "build" / "settings.dll")],
+        cwd=APP, capture_output=True, text=True, timeout=300)
+    if settings_build.returncode != 0:
+        print(settings_build.stdout + settings_build.stderr, file=sys.stderr)
+        return settings_build.returncode
+    print(settings_build.stdout, end="")
     linker = subprocess.run(
         ["dub", "build", "--config=link", "--compiler=dmd"],
         cwd=COFF, capture_output=True, text=True, timeout=600)

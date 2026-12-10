@@ -21,6 +21,7 @@ import std.file : exists, mkdirRecurse, readText, thisExePath, write;
 import std.path : buildPath, dirName;
 import std.process : environment;
 import std.json : JSONType, parseJSON;
+import core.sys.windows.windows : GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN;
 
 
 private enum EmbeddedScene = import("lite.scene.json");
@@ -71,6 +72,15 @@ private void restoreWindowState(ref SceneWindow sceneWindow)
                 ? designedHeight : minimumHeight;
         if (sceneWindow.width > 10000) sceneWindow.width = 10000;
         if (sceneWindow.height > 10000) sceneWindow.height = 10000;
+        // A maximized client size saved as a normal size leaves the resize
+        // edges off-screen and makes the window effectively immovable. Fall
+        // back to the designed size when the saved size exceeds the desktop.
+        const screenWidth = GetSystemMetrics(SM_CXSCREEN);
+        const screenHeight = GetSystemMetrics(SM_CYSCREEN);
+        if (screenWidth > 0 && sceneWindow.width > screenWidth - 80)
+            sceneWindow.width = designedWidth;
+        if (screenHeight > 0 && sceneWindow.height > screenHeight - 120)
+            sceneWindow.height = designedHeight;
     }
     catch (Exception)
     {

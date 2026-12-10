@@ -3,21 +3,23 @@ module aurorahost.ui_module;
 import aurorahost.console : errLine;
 import aurorahost.ui_module_abi;
 
-import aurora : Canvas, Color, CursorKind, Event, FontRole, HorizontalAlign,
-    Point, Rect, Size, TextLayout, TextLayoutOptions, VerticalAlign, Widget,
-    maxInt;
+import aurora : Canvas, Color, CursorKind, Event, FileDialogOptions, FontRole,
+    GuiWindow, HorizontalAlign, Point, Rect, Size, TextLayout,
+    TextLayoutOptions, Theme, VerticalAlign, Widget, maxInt,
+    runFileDialogWindow;
 import aurora.widgets.texteditor : TextArea;
+import aurora.widgets.popup : PopupOverlay, PopupPlacement, showPopup;
 import core.time : MonoTime, msecs;
 import core.sys.windows.windows : FreeLibrary, GetProcAddress, HMODULE,
-    GetCurrentProcessId, LoadLibraryW, SetErrorMode;
+    GetCurrentProcessId, LoadLibraryW, SetErrorMode, WinExec;
 import std.conv : to;
 import std.datetime : SysTime;
 import std.exception : enforce;
 import std.file : copy, exists, removeFile = remove, tempDir,
     thisExePath, timeLastModified;
-import std.path : buildPath, dirName, isAbsolute;
-import std.string : fromStringz, startsWith, toStringz;
-import std.utf : toUTF16z, toUTF32;
+import std.path : baseName, buildPath, dirName, isAbsolute;
+import std.string : fromStringz, replace, startsWith, toStringz;
+import std.utf : toUTF16z, toUTF32, toUTF8;
 
 private struct CanvasContext
 {
@@ -110,6 +112,58 @@ private extern(C) uint moduleColor(void* context, const(char)* token)
     return widget.tokenColor(fromStringz(token).idup).argb();
 }
 
+private extern(C) void moduleDispatch(void* context, const(char)* action)
+{
+    auto widget = cast(ModuleWidget) context;
+    if (widget is null || action is null)
+        return;
+    widget.dispatchAction(fromStringz(action).idup);
+}
+
+private extern(C) int modulePopupOpen(void* context, const(char)* modulePath,
+    int width, int height, const(char)* state)
+{
+    auto widget = cast(ModuleWidget) context;
+    if (widget is null || modulePath is null)
+        return 0;
+    return widget.openModulePopup(fromStringz(modulePath).idup, width, height,
+        state is null ? "" : fromStringz(state).idup) ? 1 : 0;
+}
+
+private extern(C) void modulePopupClose(void* context)
+{
+    auto widget = cast(ModuleWidget) context;
+    if (widget !is null)
+        widget.closeModulePopup();
+}
+
+private extern(C) int moduleOpenPath(void* context, const(char)* target)
+{
+    if (target is null)
+        return 0;
+    auto path = fromStringz(target).idup;
+    path = path.replace("\"", "");
+    const command = "rundll32 url.dll,FileProtocolHandler \"" ~ path ~ "\"";
+    return WinExec(toStringz(command), 1) > 31 ? 1 : 0;
+}
+
+private extern(C) int moduleChooseFolder(void* context, const(char)* initial,
+    char* output, int capacity)
+{
+    auto widget = cast(ModuleWidget) context;
+    if (widget is null)
+        return 0;
+    return widget.chooseFolder(initial is null ? "" : fromStringz(initial).idup,
+        output, capacity);
+}
+
+private extern(C) void moduleSetCursor(void* context, int cursor)
+{
+    auto widget = cast(ModuleWidget) context;
+    if (widget !is null)
+        widget.setCursor(cast(CursorKind) cursor);
+}
+
 /**
  * Host-owned widget that delegates painting and input to a reloadable UI
  * module. The host renderer, input routing, and font stack stay in this process;
@@ -130,6 +184,12 @@ final class ModuleWidget : Widget
     private ModuleRestore _restore;
     private HostApi _hostApi;
     private Color delegate(string) _token;
+    private void delegate(string) _dispatch;
+    private string _assetBase;
+    private string _initialState;
+    private PopupOverlay _popup;
+    private GuiWindow _window;
+    private static long _instanceSerial;
     private SysTime _stamp;
     private long _generation;
     private bool _loading;
@@ -138,22 +198,39 @@ final class ModuleWidget : Widget
     private string _lastError;
 
     this(string path, string assetBase,
-        Color delegate(string) token = null)
+        Color delegate(string) token = null,
+        void delegate(string) dispatch = null,
+        string initialState = "",
+        GuiWindow window = null)
     {
         if (path.startsWith("@exe/"))
             _sourcePath = buildPath(dirName(thisExePath()), path[5 .. $]);
         else
             _sourcePath = isAbsolute(path) ? path : buildPath(assetBase, path);
         _token = token;
+        _dispatch = dispatch;
+        _assetBase = assetBase;
+        _initialState = initialState;
+        _window = window;
+        ++_instanceSerial;
         _cachePrefix = buildPath(tempDir(), "aurora-ui-module-" ~
-            to!string(GetCurrentProcessId()));
+            to!string(GetCurrentProcessId()) ~ "-" ~ baseName(_sourcePath) ~
+            "-" ~ to!string(_instanceSerial));
         _hostApi.context = cast(void*) this;
         _hostApi.log = &moduleLog;
         _hostApi.copyText = &moduleCopyText;
         _hostApi.color = &moduleColor;
+        _hostApi.dispatch = &moduleDispatch;
+        _hostApi.popupOpen = &modulePopupOpen;
+        _hostApi.popupClose = &modulePopupClose;
+        _hostApi.openPath = &moduleOpenPath;
+        _hostApi.chooseFolder = &moduleChooseFolder;
+        _hostApi.setCursor = &moduleSetCursor;
         _loadStart = MonoTime.currTime;
         setFocusable(true);
         setCursor(CursorKind.arrow);
+        if (initialState.length > 0)
+            reload();
     }
 
     string sourcePath() const
@@ -184,6 +261,57 @@ final class ModuleWidget : Widget
         return Color.rgba(0, 0, 0, 0);
     }
 
+    void dispatchAction(string action)
+    {
+        if (_dispatch !is null)
+            _dispatch(action);
+    }
+
+    bool openModulePopup(string path, int width, int height, string state)
+    {
+        auto popupWidget = new ModuleWidget(path, _assetBase, _token, _dispatch,
+            state, _window);
+        popupWidget.layoutHints().preferredWidth = width;
+        popupWidget.layoutHints().preferredHeight = height;
+        auto overlay = showPopup(this, Rect(0, 0, 1, 1), popupWidget,
+            PopupPlacement.below, Size(width, height));
+        if (overlay is null)
+            return false;
+        _popup = overlay;
+        popupWidget._popup = overlay;
+        popupWidget.requestFocus();
+        return true;
+    }
+
+    void closeModulePopup()
+    {
+        if (_popup !is null)
+        {
+            _popup.dismiss();
+            _popup = null;
+        }
+    }
+
+    int chooseFolder(string initial, char* output, int capacity)
+    {
+        if (_window is null || output is null || capacity <= 1)
+            return 0;
+        FileDialogOptions options;
+        options.selectFolders = true;
+        options.title = "Choose workspace";
+        options.initialPath = initial;
+        string path;
+        if (!runFileDialogWindow(_window, options, path, Theme.light()))
+            return 0;
+        const value = toUTF8(path);
+        if (value.length + 1 > capacity)
+            return 0;
+        foreach (index, character; value)
+            output[index] = character;
+        output[value.length] = 0;
+        return cast(int) value.length;
+    }
+
     bool loaded() const
     {
         return _paint !is null;
@@ -208,6 +336,11 @@ final class ModuleWidget : Widget
     bool reload()
     {
         _needsInitialLoad = false;
+        if (_popup !is null)
+        {
+            _popup.dismiss();
+            _popup = null;
+        }
         if (_loading)
             return false;
         _loading = true;
@@ -261,6 +394,11 @@ final class ModuleWidget : Widget
 
             if (previous.length > 0)
                 restore(toStringz(previous));
+            else if (_initialState.length > 0)
+            {
+                restore(toStringz(_initialState));
+                _initialState = "";
+            }
             if (_shutdown !is null)
                 _shutdown();
 
@@ -439,6 +577,8 @@ final class ModuleWidget : Widget
 
     ~this()
     {
+        if (_popup !is null)
+            _popup.dismiss();
         if (_shutdown !is null)
             _shutdown();
         // The module handle is intentionally not freed. See reload().

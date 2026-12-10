@@ -693,6 +693,11 @@ final class GuiWindow : WidgetHost, NativeWindowSink
      * Aurora-rendered synchronized pointer show the same kind, so a drag
      * never visibly swaps cursor styles mid-gesture.
      */
+    CursorKind pointerCursor() const @safe pure nothrow @nogc
+    {
+        return _pointerCursor;
+    }
+
     private void setActiveCursor(CursorKind cursor)
     {
         if (_native !is null) _native.setCursor(cursor);
@@ -785,10 +790,6 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         // must NOT take this path: nothing needs stretching, and the repositioned
         // window exposes previously off-screen regions the stretched image would
         // leave black. A move keeps presenting the real scene every tick.
-        if (_nativeResizeActive && liveResizeScalingSupported() &&
-            !_resizeRenderExactNow && !_native.liveResizeIsMove())
-            return true;
-
         if ((_nativeResizeActive || _resizeProxyOneShotActive) &&
             _resizeProxyActive && !_resizeRenderExactNow)
         {
@@ -839,14 +840,6 @@ final class GuiWindow : WidgetHost, NativeWindowSink
             if (_nativeResizeActive) ++_liveResizeExactFrames;
             _resizeRenderExactNow = false;
             _resizeProxyActive = false;
-            // On the non-scaling path, re-arm the stretched snapshot from the
-            // frame that just rendered so proxy frames between exact frames show
-            // current content instead of the pre-resize frame.
-            if (_nativeResizeActive && !liveResizeScalingSupported())
-            {
-                _resizeExactAccumulator = 0.0;
-                refreshResizeProxyFromScene();
-            }
         }
         if (!completed && _resizeProxyActive)
         {
@@ -1064,13 +1057,18 @@ final class GuiWindow : WidgetHost, NativeWindowSink
 
         if (_nativeResizeActive)
         {
-            // WM_SIZE itself stays constant-time. A timer-driven exact frame
-            // below reflows at the newest size, while WSI keeps the previous
-            // complete image covering the surface between those frames.
-            _resizeExactDirty = true;
-            if (_renderer !is null && _renderer.hardwareAccelerated() &&
+            // Interactive resize always reflows the retained scene at the new
+            // size. Never stretch the previous frame: that makes every control
+            // jump and distort until release.
+            _resizeProxyActive = false;
+            _resizeRenderExactNow = true;
+            _resizeExactDirty = false;
+            if (_renderer !is null &&
                 _framebufferSize != previousFramebufferSize)
                 _renderer.resize(_framebufferSize);
+            if (_root !is null && _clientSize != previousClientSize)
+                _root.setBounds(Rect(0, 0, width, height));
+            _baseDirty = true;
             requestFrame();
             return;
         }
@@ -1110,20 +1108,12 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         _nativeResizeActive = true;
         if (_renderer !is null)
             _renderer.setLiveResize(true);
-        if (liveResizeScalingSupported())
-        {
-            // WSI scales the last presented image for the duration of the drag.
-            _resizeProxyActive = false;
-        }
-        else
-        {
-            // Software and Vulkan drivers without surface scaling keep a
-            // snapshot so WM_SIZE can fill the client area without waiting on
-            // rasterization or swapchain recreation.
-            refreshResizeProxyFromScene();
-        }
+        // Interactive resize is exact-layout only. No resize snapshot or WSI
+        // stretch is permitted: those are the frames that visibly distort all
+        // contents until the drag is released.
+        _resizeProxyActive = false;
         _resizeProxyOneShotActive = false;
-        _resizeRenderExactNow = false;
+        _resizeRenderExactNow = true;
         _resizeExactDirty = false;
         _resizeFinalFramePending = false;
         _resizeFinalizePending = false;

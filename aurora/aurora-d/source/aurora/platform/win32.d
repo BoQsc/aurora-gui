@@ -1670,10 +1670,10 @@ else version (Windows)
 
         override bool beginSystemMove()
         {
-            if (_hwnd is null || _fullscreen) return false;
-            ReleaseCapture();
-            SendMessageW(_hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
-            return true;
+            // The Win32 modal move loop freezes Aurora presentation and lets
+            // DWM show a stale or black pre-drag surface. Host windows must be
+            // moved by their owner while the normal frame loop keeps painting.
+            return false;
         }
 
         override void setFullscreen(bool value)

@@ -35,6 +35,21 @@ def build_conversation_module() -> None:
          "--out", str(APP / "build" / "conversation.dll")])
 
 
+def build_sessions_module() -> None:
+    run([PYTHON, "-B", "tools/build_sessions_module.py",
+         "--out", str(APP / "build" / "sessions.dll")])
+
+
+def build_commands_module() -> None:
+    run([PYTHON, "-B", "tools/build_commands_module.py",
+         "--out", str(APP / "build" / "commands.dll")])
+
+
+def build_settings_module() -> None:
+    run([PYTHON, "-B", "tools/build_settings_module.py",
+         "--out", str(APP / "build" / "settings.dll")])
+
+
 def standalone_running() -> bool:
     try:
         result = subprocess.run(
@@ -199,7 +214,7 @@ def main() -> int:
                      "model-menu", "thinking-toggle", "tools-toggle",
                      "write-toggle", "plan-toggle", "tools-hint",
                      "commands-button", "model-filter", "model-meta",
-                     "connection-latency",
+                     "connection-latency", "live-status",
                      "session-list", "lite-search", "workspace-label",
                      "session-title", "session-meta", "connection-title",
                      "connection-hint", "conversation-widget", "lite-input",
@@ -244,6 +259,9 @@ def main() -> int:
         # never rebuild the locked standalone EXE or disturb the running host.
         run([DUB, "build", "--config=plugin", f"--compiler={COMPILER}"])
         build_conversation_module()
+        build_sessions_module()
+        build_commands_module()
+        build_settings_module()
         run([PYTHON, "-B", "tools/check_no_desktop_automation.py"])
         run([PYTHON, "-B", "tools/live_v2_check.py"])
         print("Lite live check passed: controller DLL rebuilt and scene "
@@ -259,6 +277,9 @@ def main() -> int:
     run([PYTHON, "-B", "tests/run_http_smoke.py"])
     run([PYTHON, "-B", "tests/run_session_smoke.py"])
     build_conversation_module()
+    build_sessions_module()
+    build_commands_module()
+    build_settings_module()
     run([DUB, "build", "--config=host-lite", f"--compiler={COMPILER}"])
     if not controller_running():
         run([DUB, "build", "--config=controller", f"--compiler={COMPILER}"])
@@ -267,12 +288,21 @@ def main() -> int:
               flush=True)
     run([PYTHON, "-B", "tests/run_v2_features_test.py"])
     run([PYTHON, "-B", "tests/run_enter_submit_test.py"])
+    if not dev:
+        run([PYTHON, "-B", "tests/run_conversation_live_swap_test.py"])
+        run([PYTHON, "-B", "tests/run_sessions_module_test.py"])
+        run([PYTHON, "-B", "tests/run_commands_module_test.py"])
+        run([PYTHON, "-B", "tests/run_settings_module_test.py"])
+        run([PYTHON, "-B", "tests/run_ui_standards_test.py"])
+        run([PYTHON, "-B", "tests/run_visual_standards_test.py"])
     run([DUB, "build", "--config=host-cli", f"--compiler={COMPILER}"])
     run([PYTHON, "-B", "tests/run_cli_control_test.py"])
     run([PYTHON, "-B", "tests/run_controller_supervisor_test.py"])
     run([PYTHON, "-B", "tests/run_external_controller_test.py"])
     run([PYTHON, "-B", "tests/run_external_failure_test.py"])
     run([PYTHON, "-B", "tools/check_no_desktop_automation.py"])
+    run([PYTHON, "-B", "tools/check_drag_standards.py"])
+    run([PYTHON, "-B", "tests/run_drag_move_test.py"])
     if dev:
         # The live PID/window must still be there after every isolated,
         # minimized test. This is the practical "never close the program" check.
@@ -286,6 +316,15 @@ def main() -> int:
     module = APP / "build" / "conversation.dll"
     if not module.is_file() or module.stat().st_size < 100000:
         raise RuntimeError("conversation module sidecar is missing")
+    sessions = APP / "build" / "sessions.dll"
+    if not sessions.is_file() or sessions.stat().st_size < 100000:
+        raise RuntimeError("session module sidecar is missing")
+    commands = APP / "build" / "commands.dll"
+    if not commands.is_file() or commands.stat().st_size < 100000:
+        raise RuntimeError("commands module sidecar is missing")
+    settings = APP / "build" / "settings.dll"
+    if not settings.is_file() or settings.stat().st_size < 100000:
+        raise RuntimeError("settings module sidecar is missing")
 
     size = EXE.stat().st_size
     subsystem, resource_rva, resource_size = pe_layout(EXE)

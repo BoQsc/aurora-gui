@@ -1245,7 +1245,11 @@ class FramelessWindowTitleBar : TitleBar
             rounded.x == bounds.x && rounded.y == bounds.y)
             return true;
         _window.setWindowPosition(rounded);
-        _window.redrawWindow();
+        // Do not force a synchronous full repaint for every pointer sample.
+        // SetWindowPos moves the already-presented surface with the HWND;
+        // forcing RedrawWindow here can present an erased/black frame or the
+        // pre-drag snapshot while the software renderer is busy. The normal
+        // tick loop repaints only when the frame actually changed.
         return true;
     }
 

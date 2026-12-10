@@ -14,7 +14,7 @@ receives only C data.
 - Component name: `host.module`
 - Props: `{"path": "relative/or/absolute/module.dll"}`
 - ABI: [`source/aurorahost/ui_module_abi.d`](source/aurorahost/ui_module_abi.d),
-  version `2`
+  version `3`
 - Colors: `0xAARRGGBB`
 - Text alignment: `0` left, `1` center, `2` right
 - Input kinds: `1` move, `2` pointer down, `3` pointer up, `4` wheel,
@@ -35,11 +35,20 @@ aurora_ui_module_state() -> const(char)*
 aurora_ui_module_restore(const(char)* state)
 ```
 
-`HostApi` supplies log, clipboard, and design-token color callbacks. `CanvasApi`
+`HostApi` supplies log, clipboard, design-token color, action-dispatch, and
+popup open/close callbacks. A module can open another module instance in a host
+popup: the popup module receives the supplied state and can close itself through
+`popupClose`. Module cache paths are unique per instance, so a button and its
+popup can load the same DLL safely. `CanvasApi`
 supplies `fillRect`, `roundedRect`, aligned/wrapped text, and text measurement;
 the host shapes and paints the text with its own font system. A tick callback
 lets the module invalidate itself when its store changes. Input carries pointer,
 wheel, and key/modifier state.
+
+`HostApi.setCursor` is mandatory for interactive module UI: call it on pointer
+moves with arrow `0`, hand `1`, or text `2` (the host `CursorKind` values).
+Lite's `UI-STANDARDS.md` and `run_ui_standards_test.py` enforce this for action
+targets, text fields, and static chrome.
 
 `state` returns a null-terminated JSON string owned by the module. The host
 copies it immediately. `restore` receives the previous generation's state before

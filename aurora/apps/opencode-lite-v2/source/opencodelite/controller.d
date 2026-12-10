@@ -1443,8 +1443,7 @@ final class LiteController
         safeSetVisible("connection-test", _connectionDetails);
         safeSetVisible("connection-latency", _connectionDetails);
         const workspace = _settings.workspace.strip;
-        safeSetHeight("connection-card", _connectionDetails ? 340 :
-            workspace.length == 0 ? 120 : 172);
+        safeSetHeight("connection-card", _connectionDetails ? 340 : 172);
         safeSetText("workspace-label", workspace.length == 0
             ? "No workspace"
             : exists(workspace) ? workspace : "Workspace missing");

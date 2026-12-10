@@ -28,6 +28,11 @@ V2 is a host-rendered, workspace-enabled OpenCode client:
 
 A complete single-window chat product built from the Aurora v2 host core.
 
+UI behavior follows [UI-STANDARDS.md](UI-STANDARDS.md): pointer semantics,
+hover/press/focus, popup behavior, spacing, type, contrast, and module-state
+continuity are enforced by the full gate, including real hover-cursor checks.
+Window movement is owner-driven; black or pre-drag snapshot frames are forbidden.
+
 ## Architecture
 
 The standard GUI belongs to `aurora-host-core`, not this app:
@@ -58,18 +63,54 @@ too.
 
 ### Live conversation module
 
-The conversation surface is a `host.module` generation loaded from
-`conversation.dll` next to the executable. It reads `sessions.json`, renders
-messages and Markdown, owns scrolling/expanded-thinking state, and reports that
-state back to the host before a generation swap. Rebuild it with:
+The conversation surface, session rail, commands palette, and settings modal are
+`host.module` generations loaded from `conversation.dll`, `sessions.dll`,
+`commands.dll`, and `settings.dll` next to the executable. The
+conversation module reads `sessions.json`, renders messages and Markdown, owns
+scrolling/expanded-thinking state, and reports that state back to the host
+before a generation swap. The session module renders sections, search results,
+selection, and its context actions, then dispatches the same controller actions
+as before. The commands module renders the header button and its searchable
+popup, then dispatches controller commands. The settings module renders the
+settings button and connection/workspace form, saves directly, and dispatches
+`settings-changed`. Rebuild them with:
 
 ```text
 python -B tools/build_conversation_module.py
+python -B tools/build_sessions_module.py
+python -B tools/build_commands_module.py
+python -B tools/build_settings_module.py
 ```
 
 The running host watches the DLL and swaps the next generation without closing
-the window. The standalone product is now the host EXE plus that module sidecar;
-`tools/build_standalone.py` builds both.
+the window. The standalone product is now the host EXE plus those four module sidecars;
+`tools/build_standalone.py` builds all of them.
+
+### Automatic live loop
+
+Run the source watcher while the host is open:
+
+```text
+python -B tools/live_dev.py
+```
+
+It watches `source/`, rebuilds the UI modules and the controller plugin
+after a debounce, and writes `build/live-status.json`. The `live-status` scene
+label updates to `live · building`, `live · gen N`, or `live · error`. A failed
+build leaves the previous DLL and generation in place. `--once` builds without
+watching; `--target conversation|sessions|commands|settings|controller|all` narrows the work. The controller
+swaps live only when the host was started with `--plugin`.
+
+For the canonical live-controller session, launch through:
+
+```text
+python -B tools/run_live.py
+```
+
+It starts the host with the controller plugin and the four UI sidecars, so both
+controller and UI source changes can swap without restarting. Sidecar
+distribution is the chosen packaging model; `tools/build_standalone.py` emits
+the host EXE plus the module DLLs.
 
 Lite uses an OpenAI-compatible `/chat/completions` endpoint and a bounded
 workspace tool loop (`list_files`, `read_file`, `search_files`, `write_file`).
@@ -299,8 +340,8 @@ Latest measured release result:
   `user32`, `winhttp`, `winmm`, `ws2_32`;
 - PE subsystem: `2` (WINDOWS);
 - embedded icon: `1`;
-- warm startup: median `204.3 ms` (window created before the conversation
-  module generation finishes loading).
+- warm startup: median `149.5 ms` (window created before the UI module
+  generations finish loading).
 
 ## Expectations and development workflow
 

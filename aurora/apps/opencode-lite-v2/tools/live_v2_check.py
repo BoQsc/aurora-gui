@@ -65,7 +65,7 @@ def main() -> int:
     required = ["file-menu", "model-menu", "thinking-toggle", "tools-toggle",
                 "write-toggle", "plan-toggle", "tools-hint",
                 "commands-button", "model-filter", "model-meta",
-                "connection-latency",
+                "connection-latency", "live-status",
                 "workspace-label", "session-list", "lite-search",
                 "session-title", "session-meta", "connection-title",
                 "conversation-widget", "lite-input", "lite-send",

@@ -243,7 +243,7 @@ def main() -> int:
             texts, buffer = node_texts(sock, buffer, ids)
             for required in ("session-list", "session-title", "session-meta",
                              "conversation-widget", "lite-input", "lite-send",
-                             "app-status", "settings-button"):
+                             "app-status", "settings-button", "live-status"):
                 if required not in texts:
                     raise RuntimeError(f"missing control {required}")
             exchange(sock, buffer, ids, "setText",

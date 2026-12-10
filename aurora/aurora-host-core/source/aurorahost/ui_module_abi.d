@@ -12,7 +12,7 @@ module aurorahost.ui_module_abi;
  * it without linking host code.
  */
 
-enum ModuleAbiVersion = 2;
+enum ModuleAbiVersion = 3;
 
 enum ModuleInputKind
 {
@@ -64,6 +64,14 @@ struct HostApi
     extern(C) void function(void* context, const(char)* message) log;
     extern(C) int function(void* context, const(char)* text) copyText;
     extern(C) uint function(void* context, const(char)* token) color;
+    extern(C) void function(void* context, const(char)* action) dispatch;
+    extern(C) int function(void* context, const(char)* modulePath, int width,
+        int height, const(char)* state) popupOpen;
+    extern(C) void function(void* context) popupClose;
+    extern(C) int function(void* context, const(char)* target) openPath;
+    extern(C) int function(void* context, const(char)* initial, char* output,
+        int capacity) chooseFolder;
+    extern(C) void function(void* context, int cursor) setCursor;
 }
 
 struct CanvasApi

@@ -15,6 +15,8 @@
       "menubar": "#0b0d12",
       "panel": "#12151d",
       "panelRaised": "#151b25",
+      "selection": "#315b99",
+      "railSelection": "#223a5e",
       "rail": "#10141c",
       "text": "#e8ecf4",
       "muted": "#8b94a7",
@@ -84,7 +86,7 @@
       {
         "id": "menu-bar",
         "type": "row",
-        "height": 30,
+        "height": 0,
         "padding": 2,
         "spacing": 0,
         "children": [
@@ -202,6 +204,16 @@
             "preset": "faint"
           },
           {
+            "id": "live-status",
+            "type": "label",
+            "text": "",
+            "width": 112,
+            "height": 22,
+            "scale": 1,
+            "allowTextClip": true,
+            "preset": "faint"
+          },
+          {
             "id": "model-menu",
             "type": "menu",
             "text": "deepseek-v4.1-flash",
@@ -219,11 +231,13 @@
           {
             "id": "commands-button",
             "type": "component",
-            "component": "opencode.commands",
+            "component": "host.module",
             "tooltip": "Searchable commands and actions",
             "width": 120,
             "height": 32,
-            "props": {}
+            "props": {
+              "path": "@exe/commands.dll"
+            }
           },
           {
             "id": "new-session",
@@ -239,11 +253,13 @@
           {
             "id": "settings-button",
             "type": "component",
-            "component": "opencode.settings",
+            "component": "host.module",
             "tooltip": "Provider, key, and workspace settings",
             "width": 116,
             "height": 34,
-            "props": {}
+            "props": {
+              "path": "@exe/settings.dll"
+            }
           }
         ],
         "preset": "panel"
@@ -251,15 +267,15 @@
       {
         "id": "session-bar",
         "type": "row",
-        "height": 38,
+        "height": 46,
         "padding": 8,
         "spacing": 8,
         "children": [
           {
             "id": "session-controls-label",
             "type": "label",
-            "text": "Session controls",
-            "width": 116,
+            "text": "Mode",
+            "width": 44,
             "height": 24,
             "scale": 1,
             "preset": "muted"
@@ -386,14 +402,16 @@
                 "id": "session-list",
                 "type": "component",
                 "tooltip": "Conversations; right-click to pin, archive, duplicate, rename, or delete",
-                "component": "opencode.sessions",
+                "component": "host.module",
                 "flex": 1,
-                "props": {}
+                "props": {
+                  "path": "@exe/sessions.dll"
+                }
               },
               {
                 "id": "connection-card",
                 "type": "column",
-                "height": 170,
+                "height": 172,
                 "padding": 8,
                 "spacing": 4,
                 "radius": 6,
@@ -458,7 +476,7 @@
                     "text": "Set workspace",
                     "tooltip": "Open Settings to choose a workspace folder",
                     "action": "settings-open",
-                    "width": 268,
+                    "width": 258,
                     "height": 28,
                     "style": "flat"
                   },
@@ -523,7 +541,7 @@
                     "text": "Test connection",
                     "tooltip": "Test the provider connection",
                     "action": "test-connection",
-                    "width": 268,
+                    "width": 258,
                     "height": 30,
                     "style": "toolbar"
                   },
@@ -545,6 +563,10 @@
               }
             ],
             "preset": "panel"
+          },
+          {
+            "type": "separator",
+            "orientation": "vertical"
           },
           {
             "type": "column",
@@ -591,14 +613,21 @@
               {
                 "id": "empty-starters",
                 "type": "row",
-                "height": 80,
-                "padding": 6,
-                "spacing": 8,
+                "height": 112,
+                "padding": 0,
+                "spacing": 12,
                 "children": [
                   {
+                    "type": "spacer",
+                    "flex": 1
+                  },
+                  {
                     "type": "column",
-                    "flex": 1,
-                    "spacing": 2,
+                    "width": 210,
+                    "padding": 10,
+                    "spacing": 6,
+                    "radius": 10,
+                    "preset": "raised",
                     "children": [
                       {
                         "id": "starter-explain",
@@ -623,8 +652,11 @@
                   },
                   {
                     "type": "column",
-                    "flex": 1,
-                    "spacing": 2,
+                    "width": 210,
+                    "padding": 10,
+                    "spacing": 6,
+                    "radius": 10,
+                    "preset": "raised",
                     "children": [
                       {
                         "id": "starter-plan",
@@ -649,8 +681,11 @@
                   },
                   {
                     "type": "column",
-                    "flex": 1,
-                    "spacing": 2,
+                    "width": 210,
+                    "padding": 10,
+                    "spacing": 6,
+                    "radius": 10,
+                    "preset": "raised",
                     "children": [
                       {
                         "id": "starter-summarize",
@@ -673,9 +708,13 @@
                         "preset": "muted"
                       }
                     ]
+                  },
+                  {
+                    "type": "spacer",
+                    "flex": 1
                   }
                 ],
-                "preset": "panel"
+                "preset": "page"
               },
               {
                 "id": "conversation-widget",

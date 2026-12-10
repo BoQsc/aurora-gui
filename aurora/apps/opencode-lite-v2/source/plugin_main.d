@@ -37,12 +37,18 @@ final class PluginView : LiteView
 
     bool setVisible(string id, bool visible)
     {
-        return false;
+        if (api.setVisible is null)
+            return false;
+        api.setVisible(api.context, toStringz(id), visible ? 1 : 0);
+        return true;
     }
 
     bool setHeight(string id, int height)
     {
-        return false;
+        if (api.setHeight is null)
+            return false;
+        api.setHeight(api.context, toStringz(id), height);
+        return true;
     }
 
     bool setActive(string id, bool active)

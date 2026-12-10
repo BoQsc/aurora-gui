@@ -7,8 +7,8 @@ import aurora.icons : IconKind;
 import aurora.layout : HBox, VBox;
 import aurora.platform.base : WindowOptions;
 import aurora.theme : Theme;
-import aurora.types : HorizontalAlign, Insets, Orientation, Point, Rect, Size,
-    VerticalAlign, maxInt;
+import aurora.types : HorizontalAlign, Insets, Orientation, Point, PointF,
+    Rect, Size, VerticalAlign, maxInt;
 import aurora.widget : Widget;
 import aurora.widgets.button : Button, IconButton;
 import aurora.widgets.label : Label;
@@ -97,6 +97,8 @@ class FileDialogPanel : VBox
     void delegate(string path) onAccepted;
     void delegate() onCanceled;
     bool delegate() onWindowMoveRequested;
+    /** Owner-driven move; the OS modal move loop is forbidden in host UI. */
+    bool delegate(Point globalPosition, PointF delta) onWindowDragMoved;
 
     this(FileDialogOptions options)
     {
@@ -253,7 +255,14 @@ class FileDialogPanel : VBox
             return false;
         auto overlay = cast(FileDialogOverlay) parent();
         if (overlay is null)
-            return onWindowMoveRequested !is null && onWindowMoveRequested();
+        {
+            if (onWindowDragMoved is null)
+                return false;
+            _draggingDialog = true;
+            _lastDragPosition = event.globalPosition;
+            captureMouse();
+            return true;
+        }
         _draggingDialog = true;
         _lastDragPosition = event.globalPosition;
         captureMouse();
@@ -269,6 +278,8 @@ class FileDialogPanel : VBox
         auto overlay = cast(FileDialogOverlay) parent();
         if (overlay !is null)
             overlay.movePanelBy(dx, dy);
+        else if (onWindowDragMoved !is null)
+            onWindowDragMoved(event.globalPosition, PointF(dx, dy));
         return true;
     }
 
@@ -746,9 +757,15 @@ bool runFileDialogWindow(GuiWindow owner, FileDialogOptions options, out string 
     auto window = new GuiWindow(windowOptions, theme);
     auto panel = new FileDialogPanel(options);
     panel.setPanelDragging(true);
-    panel.onWindowMoveRequested = delegate()
+    panel.onWindowDragMoved = delegate(Point globalPosition, PointF delta)
     {
-        return window.beginSystemMove();
+        Rect current;
+        if (!window.windowBounds(current))
+            return false;
+        window.setWindowPosition(Point(
+            current.x + cast(int) delta.x,
+            current.y + cast(int) delta.y));
+        return true;
     };
     bool accepted;
     panel.onAccepted = delegate(string selected)

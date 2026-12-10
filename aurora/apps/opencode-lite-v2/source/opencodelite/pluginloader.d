@@ -24,6 +24,8 @@ struct LitePluginApi
     extern(C) void function(void*, const(char)*, const(char)*) setText;
     extern(C) const(char)* function(void*, const(char)*) getText;
     extern(C) void function(void*, const(char)*, int) setEnabled;
+    extern(C) void function(void*, const(char)*, int) setVisible;
+    extern(C) void function(void*, const(char)*, int) setHeight;
 }
 
 extern(C) private void pluginSetText(void* context, const(char)* node,
@@ -45,6 +47,20 @@ extern(C) private void pluginSetEnabled(void* context, const(char)* node,
 {
     auto self = cast(LitePlugin) context;
     self.registry.setEnabled(fromStringz(node).idup, enabled != 0);
+}
+
+extern(C) private void pluginSetVisible(void* context, const(char)* node,
+    int visible)
+{
+    auto self = cast(LitePlugin) context;
+    self.registry.setVisible(fromStringz(node).idup, visible != 0);
+}
+
+extern(C) private void pluginSetHeight(void* context, const(char)* node,
+    int height)
+{
+    auto self = cast(LitePlugin) context;
+    self.registry.setHeight(fromStringz(node).idup, height);
 }
 
 /// Loads an optional controller DLL. The host scene and window are never
@@ -77,6 +93,8 @@ final class LitePlugin
         _api.setText = &pluginSetText;
         _api.getText = &pluginGetText;
         _api.setEnabled = &pluginSetEnabled;
+        _api.setVisible = &pluginSetVisible;
+        _api.setHeight = &pluginSetHeight;
         // A malformed DLL must be rejected without Windows showing a loader
         // error dialog over the running host.
         SetErrorMode(0x0001 | 0x8000);

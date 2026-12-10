@@ -17,7 +17,8 @@ class CaptionDragEnforcer : FramelessWindowTitleBar
     {
         super(window);
         setDoubleClickMaximizes(true);
-        setSystemMoveOnDrag(true);
+        // Owner-driven drag is mandatory: the OS modal move loop freezes
+        // presentation and shows black/pre-drag frames.
     }
 
     override bool onMouseDown(ref Event event)

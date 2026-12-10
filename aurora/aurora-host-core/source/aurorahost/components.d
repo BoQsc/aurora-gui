@@ -44,6 +44,7 @@ void registerBuiltinComponents(ComponentRegistry registry)
                     if ((*found).type == JSONType.string)
                         path = (*found).str;
             enforce(path.length > 0, "host.module requires props.path");
-            return new ModuleWidget(path, context.assetBase, context.color);
+            return new ModuleWidget(path, context.assetBase, context.color,
+                context.dispatchAction, "", context.window);
         });
 }
