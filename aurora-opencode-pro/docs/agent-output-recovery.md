@@ -45,8 +45,10 @@ back off to 30 seconds instead of spinning. Only the latest repair directive is
 sent after a failure-only streak; the full saved graph remains intact.
 The newest pending repair survives a constrained control-history boundary until
 a tool result or new human instruction takes over. Compaction retains the actual
-user request when the remaining history contains only internal instructions, so
-the next provider request has a conversational turn and the current repair.
+user request whenever the remaining history no longer contains it, and the
+newest control instruction that opens an automatic turn is projected as a
+user-role turn. A provider request therefore never ends on the assistant's own
+answer with policy state only in system messages.
 
 Provider recovery defaults to persistent retries. Transport failures use a
 3–30 second backoff. Authentication, unavailable routes and quota errors without

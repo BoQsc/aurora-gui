@@ -82,7 +82,10 @@ private string submitPrompt(ref OffscreenUi ui, string message, bool verbose,
         if (sendWidget !is null)
         {
             auto button = cast(Button) sendWidget;
-            if (button.text() == "Send") break;
+            // "Continue" is the settled state for a turn whose recorded work
+            // remains open. Waiting only for "Send" made the console loop hang
+            // after every unfinished-plan turn even though the turn had ended.
+            if (button.text() == "Send" || button.text() == "Continue") break;
         }
     }
     if (showProgress) clearProgressLine();

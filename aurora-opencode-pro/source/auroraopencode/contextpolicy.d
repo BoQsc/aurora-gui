@@ -3,7 +3,8 @@ module auroraopencode.contextpolicy;
 import auroraopencode.core : ChatSession, ChatRequestMessage, OpenCodeToolDef, activeMessagePath;
 import auroraopencode.contextcheckpoint : requestMessageBytes, compactionBoundary, currentToolBatchStart;
 import auroraopencode.projectioncache : projectContext, RequestProjectionCache, ProjectionRevision;
-import auroraopencode.controlhistory : pendingRecoveryIndex;
+import auroraopencode.controlhistory : internalControlInstructionPrefix,
+    pendingRecoveryIndex;
 import auroraopencode.taskcontext : taskContext;
 import auroraopencode.taskpolicy : requiredEvidence;
 import auroraopencode.taskflow : taskInvestigation;
@@ -72,7 +73,10 @@ public string durableTaskPrompt(const ref ChatSession session,
     if (current.length && !sideRequestAnswered)
         state ~= "Current request: " ~ checkpointSnippet(current, 2200) ~ "\n";
     if (sideRequestAnswered)
-        state ~= "The user's latest request has already been answered in this conversation. Do not repeat that answer.\n";
+        state ~= "The user's latest request has already been answered in this conversation. Do not repeat that answer. " ~
+            (session.goal.length
+                ? "The active goal owns this turn: take the next concrete action toward it, or call goal_complete when its validated outcome is achieved.\n"
+                : "\n");
     if (session.goal.length) state ~= "Persistent goal (" ~ session.goalStatus ~ "): " ~ checkpointSnippet(session.goal, 1800) ~ "\n";
     // The rewrite that moved task state into taskStateContext dropped the
     // per-request directive. Without it the model reads an open checklist and
@@ -225,7 +229,8 @@ public size_t collapsibleToolGroupCount(
     {
         // Internal Continue and recovery controls are system messages;
         // they do not end the tool round being continued.
-        if (m.role == "user")
+        if (m.role == "user" &&
+            !m.content.startsWith(internalControlInstructionPrefix))
         {
             lastUser = i;
             haveUser = true;
@@ -270,7 +275,8 @@ public ChatRequestMessage[] collapseCompletedToolHistory(
 
     string objective = "Continue the user's current task.";
     foreach (m; messages)
-        if (m.role == "user")
+        if (m.role == "user" &&
+            !m.content.startsWith(internalControlInstructionPrefix))
         {
             const excerpt = checkpointSnippet(m.content, 700);
             if (excerpt.length > 0) objective = excerpt;
@@ -503,7 +509,9 @@ public ChatRequestMessage[] compactRequestMessages(
         // tool round leaves it outside the recent byte slice.
         size_t latestUser = result.length;
         foreach (i, m; result)
-            if (m.role == "user") latestUser = i;
+            if (m.role == "user" &&
+                !m.content.startsWith(internalControlInstructionPrefix))
+                latestUser = i;
         bool[] remove = new bool[](result.length);
         string[] userDetails;
         string[] completed;
@@ -519,7 +527,8 @@ public ChatRequestMessage[] compactRequestMessages(
             remove[i] = true;
             const excerpt = checkpointSnippet(m.content);
             if (excerpt.length == 0) continue;
-            if (m.role == "user")
+            if (m.role == "user" &&
+                !m.content.startsWith(internalControlInstructionPrefix))
             {
                 userDetails ~= excerpt;
                 if (userDetails.length > 8)
@@ -544,7 +553,8 @@ public ChatRequestMessage[] compactRequestMessages(
         auto checkpoint = appender!string();
         string objective = "Continue the user's current task.";
         foreach (m; result)
-            if (m.role == "user")
+            if (m.role == "user" &&
+                !m.content.startsWith(internalControlInstructionPrefix))
             {
                 const excerpt = checkpointSnippet(m.content, 700);
                 if (excerpt.length > 0) objective = excerpt;
@@ -789,20 +799,29 @@ public ChatRequestMessage[] checkpointRequestMessages(
             suffix ~= instruction;
         }
     }
-    bool conversation;
+    // Compaction must never hide the human request behind internal controls or
+    // a retained assistant comment. The model kept re-answering or stalling
+    // when its request carried only policy state; keep the actual request as a
+    // user turn whenever the suffix no longer contains it.
+    const humanRequest = latestActualUserRequest(session);
+    bool humanPresent;
     foreach (message; suffix)
-        if (message.role != "system" && message.role != "developer") conversation = true;
-    if (!conversation)
+        if (message.role == "user" && message.content == humanRequest)
+            humanPresent = true;
+    if (humanRequest.length && !humanPresent)
     {
-        // Compaction can retire the entire human/tool exchange, leaving only
-        // internal checkpoints. Preserve the actual request as a user message;
-        // a system-only request has no conversational turn for several chat
-        // templates and can trap the model in prose about using tools.
         ChatRequestMessage request;
         request.role = "user";
-        request.content = latestActualUserRequest(session);
-        if (!request.content.length)
-            request.content = "Application continuation: resume the user's request recorded in the checkpoint and current instructions.";
+        request.content = humanRequest;
+        result ~= request;
+    }
+    else if (!humanRequest.length)
+    {
+        // A restored conversation can predate user-message ids. Preserve a
+        // conversational turn instead of sending only system instructions.
+        ChatRequestMessage request;
+        request.role = "user";
+        request.content = "Application continuation: resume the user's request recorded in the checkpoint and current instructions.";
         result ~= request;
     }
     result ~= suffix;

@@ -1,6 +1,7 @@
 module auroraopencode.requestbuilder;
 
-import auroraopencode.core : ChatSession, ChatRequestMessage, activeMessagePath;
+import auroraopencode.core : ChatMessage, ChatSession, ChatRequestMessage,
+    activeMessagePath;
 import auroraopencode.imagehistory : requestHistoryImageIndices, isScreenshot;
 import auroraopencode.imagecontext : retiredImageIds, imageReferenceId;
 import std.algorithm : canFind;
@@ -8,10 +9,23 @@ import std.conv : to;
 import auroraopencode.outputguard : outputFailurePrefix, outputRecoveryMarker;
 import std.string : startsWith;
 import auroraopencode.grepformat : compactGrepHistory;
-import auroraopencode.controlhistory : controlHistoryBoundary, turnControlState;
+import auroraopencode.controlhistory : controlHistoryBoundary,
+    durableTaskCheckpointPrefix, internalControlInstructionPrefix,
+    turnControlState;
 
 
 // Wire projection is independent of widgets, settings, and provider I/O.
+/// A control record that can open the current automatic turn: a goal resume or
+/// continuation, an output-recovery directive, or progress guidance. Task-state
+/// checkpoints and compaction boundaries are history, not instructions.
+private bool liveControlInstruction(const ref ChatMessage message)
+{
+    if (!message.internal || message.images.length) return false;
+    if (message.content.startsWith(durableTaskCheckpointPrefix) ||
+        message.content.startsWith(controlHistoryBoundary)) return false;
+    return turnControlState(message);
+}
+
 public ChatRequestMessage[] projectRequestMessages(
         const ref ChatSession session, string afterMessageId = "",
         bool orchestratorSummaryView = false, size_t imageLimit = 2,
@@ -42,6 +56,28 @@ public ChatRequestMessage[] projectRequestMessages(
         auto historyImages = requestHistoryImageIndices(session, path, slot,
             imageLimit);
         const retired = retiredImageIds(session, path);
+        // An automatic turn is opened by an internal control instruction, and
+        // that message is normally filtered as superseded policy state. When it
+        // follows the last user/assistant/tool message it is the only thing
+        // saying why this request exists. Deliver the newest such instruction as
+        // the turn's user message: a system-only tail left the request ending on
+        // the assistant's own answer, so chat templates that hoist system
+        // content showed the model no new turn. The reported goal resume then
+        // reasoned "There is no user" and answered "Nothing further changed",
+        // and recovery prompts were re-answered instead of acted on.
+        size_t lastConversation = size_t.max;
+        foreach_reverse (index; path)
+            if (!session.messages[index].internal)
+            { lastConversation = index; break; }
+        size_t liveInstruction = size_t.max;
+        if (lastConversation != size_t.max &&
+            session.messages[lastConversation].role != "user")
+            foreach_reverse (index; path)
+            {
+                if (index <= lastConversation) break;
+                if (liveControlInstruction(session.messages[index]))
+                { liveInstruction = index; break; }
+            }
         while (slot < path.length)
         {
             const message = session.messages[path[slot]];
@@ -49,7 +85,9 @@ public ChatRequestMessage[] projectRequestMessages(
             // One current native state replaces policy-bearing checkpoints.
             // The append-only saved transcript is never rewritten.
             if (turnControlState(message) || (message.internal && message.content.startsWith(controlHistoryBoundary)))
-            { ++slot; continue; }
+            {
+                if (path[slot] != liveInstruction) { ++slot; continue; }
+            }
             // Keep failed output in the transcript, but do not teach recovery
             // requests to imitate leaked XML or looping prose.
             if (message.role == "assistant" && message.failed &&
@@ -132,10 +170,11 @@ public ChatRequestMessage[] projectRequestMessages(
             // messages are folded together by the client and most vision chat
             // templates accept image parts only on user messages.
             const internalImage = message.internal && message.images.length > 0;
+            const liveTurn = path[slot] == liveInstruction;
             request.role = message.internal && !internalImage
-                ? "system" : message.role;
+                ? (liveTurn ? "user" : "system") : message.role;
             request.content = message.internal && !internalImage
-                ? "Internal agent-control instruction:\n" ~ message.content
+                ? internalControlInstructionPrefix ~ "\n" ~ message.content
                 : message.content;
             if (message.role == "assistant")
                 request.reasoningContent = message.reasoning;

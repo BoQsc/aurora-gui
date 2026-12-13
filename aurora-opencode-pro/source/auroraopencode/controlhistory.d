@@ -2,12 +2,17 @@ module auroraopencode.controlhistory;
 
 import auroraopencode.core : ChatSession, ChatMessage, activeMessagePath;
 import auroraopencode.taskcontinuation : taskContinuationMarker;
+import auroraopencode.planreminder : planContinuationMarker, planReminderMarker;
 import std.string : startsWith;
 
 enum durableTaskCheckpointPrefix =
     "Durable task-state checkpoint. This supersedes earlier task-state " ~
     "checkpoints; keep the transcript and tool results in their original order.";
 enum controlHistoryBoundary = "Internal control-history boundary.\n";
+/// Wire prefix for application control sent as a user turn so the request keeps
+/// a conversational turn. It is not a human instruction and must not end the
+/// tool round or become protected dialogue during compaction.
+enum internalControlInstructionPrefix = "Internal agent-control instruction:";
 enum progressGuidancePrefix = "Progress guidance: ";
 enum controlHistoryLimit = 32;
 
@@ -27,7 +32,9 @@ ControlStateKind controlStateKind(const ref ChatMessage message)
         return ControlStateKind.continuation;
     if (message.content.startsWith(progressGuidancePrefix) ||
         message.content.startsWith("Plan progress checkpoint: ") ||
-        message.content.startsWith("Plan review reminder: "))
+        message.content.startsWith("Plan review reminder: ") ||
+        message.content.startsWith(planReminderMarker) ||
+        message.content.startsWith(planContinuationMarker))
         return ControlStateKind.progress;
     return ControlStateKind.none;
 }

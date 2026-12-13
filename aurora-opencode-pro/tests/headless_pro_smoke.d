@@ -6851,13 +6851,22 @@ int main(string[] args)
     auto recoveryRequest = root.requestMessagesForTesting();
     assert(recoveryRequest.length > 0,
         "repeated-failure guidance produced no outgoing request");
-    // Progress guidance is durable replay state; the request projection folds
-    // internal control state into the system prompt and must never leak the
-    // note as something the user said.
+    // Progress guidance is durable replay state. The request projection keeps
+    // the newest trailing control so the automatic turn has a conversational
+    // instruction, but it must stay explicitly marked as application control
+    // rather than prose the user said.
+    int liveGuidance;
     foreach (message; recoveryRequest)
-        assert(message.content.indexOf("Progress guidance") < 0,
-            "Internal progress guidance leaked into the request as a " ~
-            message.role ~ " message");
+        if (message.content.indexOf("Progress guidance") >= 0)
+        {
+            assert(message.role == "user" &&
+                message.content.indexOf("Internal agent-control instruction:") == 0,
+                "internal progress guidance leaked as unmarked " ~
+                message.role ~ " prose");
+            ++liveGuidance;
+        }
+    assert(liveGuidance == 1,
+        "the live progress guidance was dropped from the automatic turn or stacked");
     writeln("Repeated failures execute and receive hidden guidance");
 
     // Let the earlier real workers settle before starting the sequential

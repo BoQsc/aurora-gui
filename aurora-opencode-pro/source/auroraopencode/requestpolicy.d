@@ -3,8 +3,8 @@ module auroraopencode.requestpolicy;
 import auroraopencode.core : ChatSession, ChatRequestMessage, OpenCodeToolDef;
 import auroraopencode.contextcheckpoint : requestMessageBytes;
 import auroraopencode.contextpolicy : checkpointOnActivePath, compactRequestMessages,
-    compactionBudgetBytes, compactionSummaryCapacity, prepareCompactedRequest,
-    sessionInstructionsBlock;
+    compactionBudgetBytes, compactionSummaryCapacity, durableTaskPrompt,
+    prepareCompactedRequest, sessionInstructionsBlock;
 import auroraopencode.desktoproute : desktopRoute;
 import auroraopencode.planmode : planModeEnabledBySetting, planModePromptBlock;
 
@@ -138,8 +138,15 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
         }
     }
 
+    // One fresh task state follows the conversation. It carries the current
+    // objective, plan, goal and pending checks without replaying historical
+    // checkpoints, and it reserves its own bytes so compaction cannot push the
+    // request past the selected context target.
+    const currentStateText = durableTaskPrompt(session, policy.nestedPlans);
+    const stateBytes = currentStateText.length
+        ? currentStateText.length + "system".length + 16 : 0;
     auto fixedBytes = requestMessageBytes(result.messages) +
-        requestToolDefinitionBytesFallback(result.tools) + 64;
+        requestToolDefinitionBytesFallback(result.tools) + 64 + stateBytes;
     ChatRequestMessage[] history;
     bool created, fallback;
     if (policy.forceCompact)
@@ -193,6 +200,16 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     result.oldSummary = result.oldAnchor.length ? session.compactionSummary : "";
     result.summaryByteBudget = compactionSummaryCapacity(policy.contextLimit, fixedBytes);
     result.operationDispatch = false;
+    // A live compaction checkpoint already carries the authoritative task
+    // context; appending the same state again would double it and crowd the
+    // current working set out of the selected window.
+    if (currentStateText.length && !checkpointOnActivePath(session))
+    {
+        ChatRequestMessage currentState;
+        currentState.role = "system";
+        currentState.content = currentStateText;
+        result.messages ~= currentState;
+    }
     return result;
 }
 

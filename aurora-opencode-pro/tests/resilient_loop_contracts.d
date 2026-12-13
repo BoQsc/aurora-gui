@@ -6,6 +6,7 @@ import auroraopencode.agentloop;
 import auroraopencode.requestbuilder : projectRequestMessages;
 import auroraopencode.contextpolicy : checkpointRequestMessages;
 import auroraopencode.controlhistory : controlHistoryBoundary, durableTaskCheckpointPrefix;
+import auroraopencode.planreminder : planContinuationLimit, planContinuationMarker;
 import auroraopencode.turnpolicy;
 import auroraopencode.executioncontrol : executionState;
 import auroraopencode.taskmutation : planReplacementError;
@@ -41,24 +42,32 @@ int main()
     s.contract.currentIntent = "implementation"; s.verificationStatus = "required";
     TurnPolicy policy; policy.toolsEnabled = true;
     s.taskSteps = [TaskStep("Deliver behavior", "in_progress")];
+    int continuations;
+    TurnDecision settled;
     foreach (i; 0 .. 20)
     {
         add(s, "assistant", "Same unsupported completion answer");
         const next = decideTurn(s, policy);
-        assert(next.action == TurnAction.request && next.turnStatus == "running");
+        if (next.action != TurnAction.request) { settled = next; break; }
+        assert(next.turnStatus == "running");
         assert(next.recoveryDelayMs >= 0 && next.recoveryDelayMs <= 30_000);
+        assert(next.guidance.indexOf(planContinuationMarker) >= 0,
+            "an unfinished plan continued without its recorded instruction");
+        ++continuations;
         add(s, "user", next.guidance, true);
     }
+    assert(continuations == planContinuationLimit,
+        "an unfinished plan did not bound its continuation: " ~ to!string(continuations));
+    assert(settled.action == TurnAction.settle && settled.taskStatus == "active",
+        "settling an open plan reported it complete or failed the turn");
     const wire = projectRequestMessages(s);
-    int repairPrompts;
     foreach (message; wire)
-    {
-        assert(message.content != "Same unsupported completion answer", "Stalled prose poisoned recovery context");
-        if (message.content.indexOf("cause=unfinished_outcome") >= 0) ++repairPrompts;
-    }
-    assert(repairPrompts == 1, "Failure-only directives filled the working context");
-    assert(s.messages.length == 41, "Recovery projection deleted durable history");
-    assert(decideTurn(s, policy).recoveryDelayMs > 0, "Repeated failures spun without a delay");
+        assert(message.content.indexOf(planContinuationMarker) < 0,
+            "a superseded continuation filled the next working context");
+    assert(s.messages.length == 1 + 3 + continuations,
+        "bounded continuation deleted saved history");
+    assert(decideTurn(s, policy).action == TurnAction.settle,
+        "A settled open plan restarted without user input");
     policy.cancelled = true;
     assert(decideTurn(s, policy).action == TurnAction.interrupted);
 

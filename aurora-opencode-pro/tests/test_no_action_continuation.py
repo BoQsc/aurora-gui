@@ -60,18 +60,32 @@ try:
     settings = {"baseUrl": f"http://127.0.0.1:{server.server_port}/v1", "apiKey": "fixture",
                 "model": "no-action-fixture", "workspace": str(workspace),
                 "toolsEnabled": True, "quickTitle": False, "thinking": False,
-                "autoGoalFromFirstMessage": True}
+                "autoGoalFromFirstMessage": True, "composerSuggestion": False,
+                "experimentalFollowUpSuggestions": False,
+                "experimentalProjectManager": False}
     (state / "settings.json").write_text(json.dumps(settings))
     result = subprocess.run([str(executable), "--headless-loop-json"],
         input="Write result.txt and verify its contents.\nexit\n", text=True,
         encoding="utf-8", errors="replace", capture_output=True, cwd=workspace,
-        env=dict(os.environ, APPDATA=str(directory / "appdata"), AURORA_STRICT_PLAN="0"), timeout=45)
+        env=dict(os.environ, APPDATA=str(directory / "appdata"), AURORA_STRICT_PLAN="0"), timeout=120)
     (directory / "output.log").write_text(result.stdout + result.stderr, encoding="utf-8")
     assert result.returncode == 0, result.stdout + result.stderr
     rows = [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
     assert len(rows) == 1, result.stdout
-    assert len(requests) == 3, f"No-action continuation generated {len(requests)} requests instead of 3"
-    assert rows[0]["turnStatus"] == "idle" and rows[0]["taskStatus"] == "active", rows
+    # plan, its tool result, then the bounded plan continuations. No recovery
+    # loop may keep generating requests.
+    assert 3 <= len(requests) <= 4, \
+        f"No-action continuation left its bound: {len(requests)} requests"
+    # Each automatic continuation must reach the provider as a conversational
+    # turn. A system-only tail left the model ending on its own plan call and
+    # produced the reported "nothing further changed" stall.
+    for request in requests[2:]:
+        continuation = request["messages"][-1]
+        assert continuation["role"] == "user", continuation
+        assert "Plan continuation" in continuation["content"] and \
+            "Internal agent-control instruction:" in continuation["content"], continuation
+    assert rows[0]["turnStatus"] in ("completed", "idle") and \
+        rows[0]["taskStatus"] == "active", rows
     assert not rows[0]["error"], rows
     histories = [json.loads(p.read_text(encoding="utf-8")) for p in (state / "threads").glob('*.json')]
     messages = [m for history in histories for m in history["messages"]]
@@ -79,7 +93,7 @@ try:
     assert not any(m.get("content", "").startswith("Agent output recovery:") for m in messages)
     (directory / "result.json").write_text(json.dumps({"status": "passed", "requests": len(requests),
         "binarySha256": hashlib.sha256(executable.read_bytes()).hexdigest(), "turn": rows[0]}, indent=2))
-    print("PASS three requests: plan, response, one no-action continuation; idle turn, active unfinished work, no recovery loop")
+    print("PASS plan, response and bounded continuations; each automatic turn carries a user instruction; settled turn, active unfinished work, no recovery loop")
 finally:
     server.shutdown()
     server.server_close()

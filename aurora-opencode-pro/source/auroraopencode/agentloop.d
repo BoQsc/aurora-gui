@@ -69,6 +69,12 @@ struct ObservationRecovery
     bool focused() const { return repeats >= 3 && notices >= 1; }
 }
 
+/// Prefix of the guidance this module emits. The observation scan must
+/// recognize its own notice, or it re-injects the same diagnosis on every call
+/// without any new activity. The older cause marker stays readable so saved
+/// histories keep their meaning.
+private enum stagnantObservationMarker = "Observation state: ";
+
 /// Identify repeated information independently of JSON argument order and read
 /// defaults. Different ranges/results remain different observations. A process
 /// poll, real edit, novel check or execution failure ends this streak.
@@ -151,7 +157,8 @@ ObservationRecovery observationRecovery(const ref ChatSession session)
     {
         const ref message = session.messages[index];
         if (message.role == "user" && !message.internal) break;
-        if (message.internal && message.content.indexOf("cause=unchanged_tool_results") >= 0)
+        if (message.internal && (message.content.indexOf("cause=unchanged_tool_results") >= 0 ||
+            message.content.startsWith(stagnantObservationMarker)))
         { ++result.notices; latestNotice = true; }
         if (message.role != "tool") continue;
         if (++inspected > 128) break;

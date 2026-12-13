@@ -50,8 +50,14 @@ int main()
         RequestPolicy policy; policy.toolsEnabled=policy.compactionEnabled=true; policy.contextLimit=32000;
         policy.availableTools=nativeOnlyToolDefinitions();
         auto minimal=prepareAgentRequest(s,policy);
-        const fixed=requestMessageBytes(minimal.messages[0..2])+requestToolDefinitionBytes(minimal.tools)+64;
-        assert(fixed<53_000);
+        // Non-batch overhead only: the tool schemas and the fresh task state.
+        // The completed batch's own reasoning/arguments are what must be
+        // preserved, so counting the first assistant message here would make
+        // the fixture depend on the batch size instead of the fixed window cost.
+        size_t fixed=requestToolDefinitionBytes(minimal.tools)+64;
+        foreach(m;minimal.messages)
+            if(m.role=="system") fixed+=requestMessageBytes([m]);
+        assert(fixed<53_000, "fixed overhead " ~ to!string(fixed));
         policy.baseSystemPrompt="S".replicate(53_000-fixed);
         const saved=s.messages.dup;
         const prepared=prepareAgentRequest(s,policy);

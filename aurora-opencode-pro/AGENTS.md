@@ -58,8 +58,10 @@ the pending message's explicit Send now action remains an interruption.
   beneath each outcome using its ID. Merge ordinary updates; keep completed
   work and evidence. See [two-level planning](docs/two-level-planning.md).
 - Keep recovery policy in the shared owner. Historical control messages stay
-  saved, but provider requests contain one fresh task state rather than stacked
-  checkpoint instructions. See [agent control](docs/agent-control-rewrite.md).
+  saved, but provider requests never stack them: only the newest control
+  instruction that opens an automatic turn (goal resume/continuation, recovery,
+  plan reminder) reaches the provider, as a user-role turn, and the human's
+  latest request survives compaction. See [agent control](docs/agent-control-rewrite.md).
 - Ordinary direct test commands produce verification receipts. Use a tracked
   custom check once when needed; do not rerun passing commands through another
   framework solely to make their results count.
