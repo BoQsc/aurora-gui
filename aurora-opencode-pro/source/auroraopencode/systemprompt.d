@@ -255,7 +255,11 @@ private string toolPolicySection(in SystemPromptContext ctx)
 private string communicationSection(in SystemPromptContext ctx)
 {
     return "\n# Conversation\n" ~
-        "Give useful updates when findings or direction change. Distinguish delivered progress, verified facts and unresolved work. " ~
+        "Write visible progress updates in the normal reply content, not only in private reasoning. " ~
+        "Before or with tool-call responses, write one short sentence in the user-facing reply naming the current finding or next action, " ~
+        "and update again when evidence, phase or direction changes. Never leave a long tool loop with only hidden thinking and tool calls. " ~
+        "Keep each update to one useful sentence and do not narrate every individual tool. " ~
+        "Distinguish delivered progress, verified facts and unresolved work. " ~
         "Report the result once, with relevant evidence and material limitations. Do not repeat summaries on automatic recovery or ask the user to press Continue.\n";
 }
 
@@ -283,7 +287,8 @@ public string promptVerbosityDirective(string verbosity)
                 "Use more when the user requests detail or correctness requires it. Lead with the result, then relevant verification " ~
                 "and real unresolved work. Give actual findings once. Omit preamble, acknowledgements, code " ~
                 "dumps, repeated plans and closing offers; link changed files instead. Progress updates use " ~
-                "one useful sentence when evidence or phase changes; routine tool calls need no narration. " ~
+                "one useful visible sentence when evidence or phase changes, attached to the tool-call response; " ~
+                "do not expand routine calls into a tool-by-tool recap. " ~
                 "Preserve the internal reasoning needed for correctness; prose length does not set reasoning effort.\n";
         case PromptVerbosity.compact:
             return "\n# Response style\nAnswer as compactly as possible " ~
