@@ -31194,7 +31194,7 @@ private void pollButtonSuggestionRequest()
 
         auto chatRedesignRow = new HBox(8);
         chatRedesignRow.layoutHints().preferredHeight = 32;
-        auto chatRedesignCheck = new CheckBox("Highly experimental chat redesign");
+        auto chatRedesignCheck = new CheckBox("Compact activity groups in chat");
         chatRedesignCheck.setId("oc-chatredesign");
         chatRedesignCheck.setChecked(_settings.experimentalChatRedesign, false);
         chatRedesignCheck.onChanged = delegate(bool value)
@@ -36008,10 +36008,18 @@ private void pollButtonSuggestionRequest()
                 auto owner = turnOwnerSessionIndex();
                 if (owner < 0) owner = _processingRuntimeSession;
                 if (owner < 0 || owner >= cast(int) _sessions.length) return;
-                setTurnInFlight(false);
+                // An orphaned turn also owns the wall-clock timer. Leaving it
+                // running kept turnIsBusy() true, so the activity row fell
+                // back to "checking turn…" forever and the composer never
+                // recovered. Fail the turn visibly instead: partial output
+                // stays in place and the failed reply offers Retry/Continue.
                 _execution.toolContinuationPending = false;
                 _execution.missingWorkSince = MonoTime.init;
-                clearActivity();
+                failAssistantMessage("Execution stalled: no active operation " ~
+                    "remains for this turn. Your messages and completed tool " ~
+                    "results were preserved. Retry to continue.", false);
+                _activeRequestId = 0;
+                _activeRequestSession = -1;
                 refreshBubbleActions();
                 updateSendButton();
                 return;

@@ -1,23 +1,25 @@
 # Chat presentation
 
-## Default: classic transcript; redesign is opt-in
+## Default: compact chronological transcript; classic is opt-in
 
-The classic transcript before commit `4880315` is the default presentation:
-original assistant thinking and prose, original collapsible tool groups, and the
-latest-action tail behavior. No experimental activity batch wraps these rows.
-Unrelated correctness and history fixes remain in place.
+The compact chronological transcript is the default presentation: original
+assistant prose stays in message order at the chat edge, and settled tools and
+reasoning fold into a compact activity disclosure between prose updates. The
+final answer remains the last prose row. Plain conversations get no empty
+activity disclosure.
 
-Settings includes **Highly experimental chat redesign**, off by default, persisted
+Settings includes **Compact activity groups in chat**, on by default, persisted
 as `experimentalChatRedesign`. Switching immediately rebuilds the presentation
-without altering stored messages, branches or versions. The experimental layout
-retains compact activity disclosures, nested Thinking indentation and the lighter
-background for first-level expanded activity. Disabling it restores intrinsic
-row visibility and normal tool-group behavior and removes presentation-only
-reasoning copies from search routing.
+without altering stored messages, branches or versions. The layout retains
+compact activity disclosures, nested Thinking indentation and the lighter
+background for first-level expanded activity. Disabling it restores the classic
+transcript with intrinsic row visibility and normal tool-group behavior, and
+removes presentation-only reasoning copies from search routing.
 
-Default-off, both switch directions, search, reload, and history checks passed
-in `build/architecture-checks-j7o9ldjr/`. The default screenshot is
-`build/chat-classic-default-review.png`.
+Settings schema version 6 migrates installations from earlier builds — which
+persisted `experimentalChatRedesign: false` by default — to the compact default
+once. An explicit classic opt-out saved by version 6 is preserved on later
+loads.
 
 ## Experimental: chronological conversation
 

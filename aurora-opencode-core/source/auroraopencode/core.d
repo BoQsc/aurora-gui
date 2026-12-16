@@ -1859,7 +1859,9 @@ public struct Settings
     // Small rectangles under the plan card, one per retained plan revision;
     // hovering one previews that revision in the card. On by default.
     bool planHistoryStrip = true;
-    bool experimentalChatRedesign; // highly experimental presentation, off by default
+    // Compact chronological transcript with activity groups; on by default.
+    // Turning it off keeps the classic transcript as an explicit opt-out.
+    bool experimentalChatRedesign = true;
     bool experimentalFollowUpDivider = true; // collapsible automatic follow-up UI, on by default
     bool experimentalNestedPlans = true; // legacy setting; two-level planning is now standard
     // experimental: planmode - stricter, non-templating plan upkeep. Off by
@@ -2681,6 +2683,12 @@ public Settings loadSettings()
                 // still being improved. The Settings dialog can turn it on.
                 if (settingsVersion < 5)
                     settings.experimentalFollowUpSuggestions = false;
+                // Version 6 makes the compact chronological transcript the
+                // default. Earlier builds persisted `false` for every user by
+                // default, so migrate that old default once. An explicit
+                // opt-out saved by this build (version 6) stays off.
+                if (settingsVersion < 6)
+                    settings.experimentalChatRedesign = true;
             }
         }
         catch (Exception error)
@@ -2744,7 +2752,7 @@ public void saveSettings(const ref Settings settings, bool strictIO = false)
 {
     ensureStateDirectory();
     JSONValue root;
-    root["settingsVersion"] = 5;
+    root["settingsVersion"] = 6;
     root["baseUrl"] = settings.baseUrl;
     root["apiKey"] = settings.apiKey;
     JSONValue providerKeys = JSONValue(string[].init);
@@ -3052,6 +3060,41 @@ unittest
     saved.apiKey = "app-key";
     saveSettings(saved);
     assert(loadSettings().apiKey == "app-key");
+}
+
+unittest
+{
+    // Version 6 makes the compact chronological transcript the default.
+    // Earlier builds persisted false by default, so that old default migrates
+    // once; an explicit classic opt-out saved by this build stays off.
+    const dir = buildPath(tempDir(), "aurora-opencode-chat-presentation-test");
+    if (exists(dir)) rmdirRecurse(dir);
+    mkdirRecurse(dir);
+    scope (exit)
+    {
+        setOpencodeStateDirectoryForTesting("");
+        if (exists(dir)) rmdirRecurse(dir);
+    }
+    setOpencodeStateDirectoryForTesting(dir);
+    const path = buildPath(dir, "settings.json");
+
+    write(path, `{"settingsVersion":5,"baseUrl":"http://127.0.0.1:1/v1",` ~
+        `"experimentalChatRedesign":false}`);
+    assert(loadSettings().experimentalChatRedesign,
+        "the old classic default did not migrate to the compact transcript");
+
+    write(path, `{"settingsVersion":6,"baseUrl":"http://127.0.0.1:1/v1",` ~
+        `"experimentalChatRedesign":false}`);
+    assert(!loadSettings().experimentalChatRedesign,
+        "an explicit classic transcript opt-out did not survive");
+
+    Settings saved;
+    saved.baseUrl = "http://127.0.0.1:1/v1";
+    saved.experimentalChatRedesign = false;
+    saveSettings(saved);
+    assert(!loadSettings().experimentalChatRedesign);
+    assert(Settings.init.experimentalChatRedesign,
+        "a fresh settings value must default to the compact transcript");
 }
 
 // ---------------------------------------------------------------------------

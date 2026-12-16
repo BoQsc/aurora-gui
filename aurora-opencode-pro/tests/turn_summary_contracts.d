@@ -58,14 +58,22 @@ int main()
     root.streamContentForTesting("The chat now groups work beneath each request. Full activity remains available.");
     root.finishStreamForTesting();
     foreach (_; 0 .. 3) { root.tickTree(0.02); assert(driver.paint()); }
-    assert(find(root, "oc-activity-batch") is null,
-        "Chat redesign must be off by default");
-    assert(root.messageCountForTesting() == 8 && root.toolMessageCountForTesting() == 3);
-    window.saveScreenshot("build/chat-classic-default.ppm");
-    root.setExperimentalChatRedesignForTesting(true);
-    foreach (_; 0 .. 3) { root.tickTree(0.02); assert(driver.paint()); }
+    assert(find(root, "oc-activity-batch") !is null,
+        "Compact chronological transcript must be on by default");
     assert(find(root, "oc-turn-work") is null, "Outer turn container remains");
     assert(find(root, "oc-timeline-commentary") is null, "A duplicate commentary projection remains");
+    assert(root.messageCountForTesting() == 8 && root.toolMessageCountForTesting() == 3);
+    window.saveScreenshot("build/chat-compact-default.ppm");
+    // The classic transcript remains available as an explicit opt-out.
+    root.setExperimentalChatRedesignForTesting(false);
+    foreach (_; 0 .. 3) { root.tickTree(0.02); assert(driver.paint()); }
+    assert(find(root, "oc-activity-batch") is null &&
+        find(root, "oc-activity-reasoning") is null,
+        "Classic opt-out left compact activity rows in the transcript");
+    assert(root.messageCountForTesting() == 8 && root.toolMessageCountForTesting() == 3);
+    window.saveScreenshot("build/chat-classic-optout.ppm");
+    root.setExperimentalChatRedesignForTesting(true);
+    foreach (_; 0 .. 3) { root.tickTree(0.02); assert(driver.paint()); }
     assert(root.messageCountForTesting() == 8 && root.toolMessageCountForTesting() == 3);
     TurnWorkSummary[] batches;
     auto first = cast(TurnWorkSummary) find(root, "oc-activity-batch");
@@ -107,7 +115,7 @@ int main()
     foreach (_; 0 .. 3) { root.tickTree(0.02); assert(driver.paint()); }
     assert(find(root, "oc-activity-batch") is null &&
         find(root, "oc-activity-reasoning") is null,
-        "Disabling redesign left experimental rows in the classic transcript");
+        "Disabling compact activity groups left compact rows in the classic transcript");
     assert(root.messageCountForTesting() == 8 && root.toolMessageCountForTesting() == 3);
     root.setExperimentalChatRedesignForTesting(true);
     foreach (_; 0 .. 3) { root.tickTree(0.02); assert(driver.paint()); }
