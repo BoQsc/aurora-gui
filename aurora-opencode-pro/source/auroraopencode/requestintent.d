@@ -781,6 +781,7 @@ RequestIntent requestIntent(string text)
             `(?:[\\/]|\b[\w.-]+\.[a-z][a-z0-9]*\b|` ~
             `\b(?:file|directory|folder|repository|repo|project|package|module|app|application|program|software|code|parser|` ~
             `database|printer|panel|widget|button|icon|categories|window|menu|layout|settings|elements|fps|` ~
+            `tests?|checks?|build|green|passing|stable|working|running|errors?|warnings?|regressions?|coverage|` ~
             `work|outcomes?|deliverables?|requirements)\b|` ~
             `\b(?:it|this|that)\s*[.!?]*$)`)) return RequestIntent.changeRequest;
         return RequestIntent.analysis;
@@ -960,14 +961,32 @@ public bool holdRequest(string text)
 {
     text = requestInstructions(text);
     const value = paddedLower(text);
+    const stripped = value.strip;
+    // A hold phrase inside a message that still asks for implementation work
+    // is context, not an instruction to stop ("wait a moment; fix the build").
+    const intent = requestIntent(text);
+    const actionable = intent == RequestIntent.implementation ||
+        (intent == RequestIntent.changeRequest && artifactChangeRequested(text));
     foreach (phrase; [" hold off ", " hold on ", " hold that ", " hold the work ",
-            " not yet ", " not now ", " don't do anything ", " dont do anything ",
-            " do nothing ", " leave it for now ", " stay put ", " wait for now ",
-            " wait a moment ", " wait a bit ", " wait a minute ", " let me check ",
-            " let me look ", " let me think ", " give me a moment ", " one moment ",
-            " stop for now ", " stand by ", " pause for now ", " pause this ",
-            " pause the work "])
-        if (value.canFind(phrase)) return true;
+            " don't do anything ", " dont do anything ",
+            " do nothing ", " leave it for now ", " stay put ",
+            " wait for now ", " stop for now ", " stand by ", " pause for now ",
+            " pause this ", " pause the work "])
+        if (value.canFind(phrase) && !actionable) return true;
+    // "The tests are not yet passing" is a status update, not a hold. Only a
+    // standalone leading "not yet" directive pauses the work.
+    if (!actionable && stripped.startsWith("not yet"))
+    {
+        auto rest = stripped["not yet".length .. $].strip;
+        while (rest.length && ".,;:!?".canFind(rest[0])) rest = rest[1 .. $].strip;
+        foreach (allowed; ["", "please", "thanks", "thank you", "stop", "wait", "hold", "pause"])
+            if (rest == allowed) return true;
+    }
+    foreach (phrase; [" not now ", " wait a moment ", " wait a bit ", " wait a minute ",
+            " let me check ", " let me look ", " let me think ",
+            " give me a moment ", " one moment "])
+        if (value.canFind(phrase) && !actionable && stripped.startsWith(phrase.strip))
+            return true;
     return false;
 }
 

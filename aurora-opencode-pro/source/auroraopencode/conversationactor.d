@@ -41,7 +41,7 @@ import auroraopencode.taskflow : acceptTaskRequest, taskInvestigation, restoreBr
 import auroraopencode.taskmutation : applyTaskPlan, applyTaskSubplan;
 import auroraopencode.taskpolicy : verificationScope;
 import auroraopencode.goalmode : goalActive, recordGoalSet, recordGoalOutcome, clampGoalText,
-    goalContinuationInstruction, goalIsAnswerTurn, goalStallInstruction;
+    goalContinuationInstruction, goalResumeInstruction, goalIsAnswerTurn, goalStallInstruction;
 import auroraopencode.planhistory : recordPlanHistory;
 // experimental: planmode - delete with source/auroraopencode/planmode.d
 import auroraopencode.planmode : experimentalPlanModeEnabled;
@@ -959,7 +959,14 @@ public final class ConversationActor
                 {
                     if (running || waitingChildren) { session.queuedGuidance ~= "The user updated the persistent goal:\n" ~ goal; metadata(); }
                     else if (!session.messages.length) userRequest(goal);
-                    else { internalNote(goalContinuationInstruction(session)); engine.turnCancelled = false; request(); }
+                    else
+                    {
+                        internalNote((changed
+                            ? "The user replaced the persistent goal. Use this completion condition from now on:\n" ~ goal
+                            : "The user started the saved persistent goal again.") ~ "\n" ~
+                            goalResumeInstruction(session));
+                        engine.turnCancelled = false; request();
+                    }
                 }
                 break;
             case ActorCommandKind.pauseGoal:
@@ -975,8 +982,17 @@ public final class ConversationActor
                 session.goalStatus = "active"; recordGoalOutcome(session, "active", frameUnix); metadata();
                 if (!preserveInputs)
                 {
-                    if (running || waitingChildren) { session.queuedGuidance ~= goalContinuationInstruction(session); metadata(); }
-                    else { internalNote(goalContinuationInstruction(session)); engine.turnCancelled = false; request(); }
+                    if (running || waitingChildren)
+                    {
+                        session.queuedGuidance ~= "The user resumed the saved persistent goal.\n" ~
+                            goalResumeInstruction(session); metadata();
+                    }
+                    else
+                    {
+                        internalNote("The user resumed the saved persistent goal.\n" ~
+                            goalResumeInstruction(session));
+                        engine.turnCancelled = false; request();
+                    }
                 }
                 break;
             case ActorCommandKind.snapshot:

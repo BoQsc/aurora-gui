@@ -147,7 +147,7 @@ import auroraopencode.outputrecovery : answerReplayed, outputRecoveryCount,
     outputRecoveryAllowed, unfinishedTaskRecoveryInstruction;
 import auroraopencode.transcriptpresenter : TranscriptPresenter, StableRowCache, DeferredTranscriptRow,
     transcriptVirtualThreshold;
-import auroraopencode.turnsummary : TurnWorkSummary;
+import auroraopencode.turnsummary : TurnWorkSummary, TurnActivityControls;
 import auroraopencode.buttonsuggest : ButtonSuggestion,
     conversationDigest, parseSuggestionResponse, recentConversationPaths,
     suggestionsForPaths,
@@ -5892,6 +5892,189 @@ private string actionGroupSummary(const(string)[] toolNames, bool live)
     return capitalizeFirst(summary);
 }
 
+/// One settled tool action inside a compact activity batch.
+private struct ActivityOutcome
+{
+    string toolName;
+    string toolArgs;
+    string errorText;
+    bool failed;
+    bool recovered;
+}
+
+private static void addActivityPreviewText(ref string[] values, string value)
+{
+    if (value.length == 0) return;
+    foreach (existing; values)
+        if (existing == value) return;
+    values ~= value;
+}
+
+/// Collapse whitespace, keep the first useful line, and bound the text without
+/// splitting a UTF-8 code point.
+private static string activitySampleText(string text, size_t maxChars)
+{
+    auto builder = appender!string();
+    bool pendingSpace;
+    foreach (char ch; text)
+    {
+        if (ch == '\r') continue;
+        if (ch == '\n')
+        {
+            if (builder.data.length > 0) break;
+            continue;
+        }
+        if (ch == ' ' || ch == '\t')
+        {
+            if (builder.data.length > 0) pendingSpace = true;
+            continue;
+        }
+        if (pendingSpace)
+        {
+            builder.put(' ');
+            pendingSpace = false;
+        }
+        builder.put(ch);
+    }
+    auto trimmed = builder.data.strip;
+    auto chars = toUTF32(trimmed);
+    if (chars.length <= maxChars) return trimmed;
+    return to!string(chars[0 .. maxChars]) ~ "…";
+}
+
+private static string activityActionPhrase(const ref ActivityOutcome action,
+    size_t subtitleLimit)
+{
+    const title = humanToolTitle(action.toolName);
+    const subtitle = activitySampleText(
+        humanToolSubtitle(action.toolName, action.toolArgs), subtitleLimit);
+    return subtitle.length > 0 ? title ~ " " ~ subtitle : title;
+}
+
+/// Outcome-oriented batch title: name the files, searches, and commands that
+/// happened instead of falling back to a bare action count whenever possible.
+private static string activityOutcomeLabel(const(ActivityOutcome)[] actions)
+{
+    int edits, commands, explores, plans, others;
+    bool onlyReads = true;
+    string[] editTargets, exploreTargets, commandTargets, otherNames;
+    foreach (action; actions)
+    {
+        if (action.failed) continue;
+        const subtitle = activitySampleText(
+            humanToolSubtitle(action.toolName, action.toolArgs), 32);
+        switch (actionKindOf(action.toolName))
+        {
+            case ActionKind.edit:
+                ++edits;
+                addActivityPreviewText(editTargets, subtitle);
+                break;
+            case ActionKind.command:
+                ++commands;
+                addActivityPreviewText(commandTargets, subtitle);
+                break;
+            case ActionKind.explore:
+                ++explores;
+                addActivityPreviewText(exploreTargets, subtitle);
+                if (action.toolName != "read") onlyReads = false;
+                break;
+            case ActionKind.plan:
+                ++plans;
+                break;
+            case ActionKind.other:
+                ++others;
+                addActivityPreviewText(otherNames, humanToolTitle(action.toolName));
+                break;
+            default:
+                break;
+        }
+    }
+    string[] pieces;
+    if (edits > 0)
+    {
+        if (editTargets.length == 1)
+            pieces ~= "Edited " ~ editTargets[0];
+        else if (editTargets.length > 1)
+            pieces ~= "Edited " ~ to!string(editTargets.length) ~ " files";
+        else
+            pieces ~= edits == 1 ? "Edited a file"
+                : "Edited " ~ to!string(edits) ~ " files";
+    }
+    if (commands > 0)
+    {
+        if (commands == 1 && commandTargets.length == 1)
+            pieces ~= "Ran " ~ commandTargets[0];
+        else
+            pieces ~= commands == 1 ? "Ran a command"
+                : "Ran " ~ to!string(commands) ~ " commands";
+    }
+    if (explores > 0)
+    {
+        if (onlyReads && exploreTargets.length == 1)
+            pieces ~= "Read " ~ exploreTargets[0];
+        else if (exploreTargets.length > 0)
+            pieces ~= "Explored " ~ to!string(exploreTargets.length) ~
+                (exploreTargets.length == 1 ? " target" : " targets");
+        else
+            pieces ~= "Explored " ~ to!string(explores) ~
+                (explores == 1 ? " action" : " actions");
+    }
+    if (plans > 0) pieces ~= "Updated the plan";
+    if (others > 0)
+    {
+        if (otherNames.length == 1)
+            pieces ~= otherNames[0];
+        else
+            pieces ~= others == 1 ? "Used a tool"
+                : "Used " ~ to!string(others) ~ " tools";
+    }
+    string summary;
+    foreach (index, piece; pieces)
+    {
+        if (index > 0) summary ~= ", ";
+        summary ~= piece;
+    }
+    return summary;
+}
+
+/// Collapsed preview line: concrete targets (up to three) plus the first
+/// failure reason, so a collapsed batch still says what happened and whether
+/// anything needs attention.
+private static string activityOutcomePreview(const(ActivityOutcome)[] actions,
+    string failureTitle, int failures)
+{
+    string[] phrases;
+    foreach (action; actions)
+    {
+        if (action.failed) continue;
+        addActivityPreviewText(phrases, activityActionPhrase(action, 30));
+    }
+    string success;
+    foreach (index, phrase; phrases)
+    {
+        if (index >= 3)
+        {
+            success ~= " · +" ~ to!string(phrases.length - 3) ~ " more";
+            break;
+        }
+        if (index > 0) success ~= " · ";
+        success ~= phrase;
+    }
+    if (failures == 0) return success;
+    string failure;
+    foreach (action; actions)
+        if (action.failed)
+        {
+            const detail = activitySampleText(action.errorText, 80);
+            failure = detail.length > 0 ? "Failed: " ~ detail
+                : (failureTitle.length > 0 ? failureTitle : "Failed action");
+            break;
+        }
+    if (failure.length == 0)
+        failure = failureTitle.length > 0 ? failureTitle : "Failed action";
+    return success.length > 0 ? success ~ " · " ~ failure : failure;
+}
+
 /// Format an elapsed turn duration like Codex's completion separator: compact
 /// seconds below a minute, then zero-padded seconds ("8s", "1m 07s").
 /// Whole seconds; never negative.
@@ -8172,6 +8355,7 @@ private final class ToolGroupBubble : Widget
     private TranscriptPresenter _details;
     private int _detailsHeight;
     private bool _collapsed = true;
+    private bool _transientReveal;
     private bool _flat;
     private bool _showTail;
     private bool _hover;
@@ -8234,14 +8418,14 @@ private final class ToolGroupBubble : Widget
     }
 
     int partCount() const { return cast(int) _parts.length; }
-    bool collapsed() const { return _collapsed; }
-    bool collapsedForTesting() const { return _collapsed; }
+    bool collapsed() const { return effectiveCollapsed(); }
+    bool collapsedForTesting() const { return effectiveCollapsed(); }
     string headerTextForTesting() const { return headerText(); }
 
     private bool partVisible(Widget part)
     {
         // A collapsed history group must still show every action in progress.
-        return _flat || !_collapsed || (_live && cast(LiveToolRow) part !is null) ||
+        return _flat || !effectiveCollapsed() || (_live && cast(LiveToolRow) part !is null) ||
             (_showTail && _parts.length > 0 && part is _parts[$ - 1]);
     }
 
@@ -8274,15 +8458,43 @@ private final class ToolGroupBubble : Widget
 
     void setCollapsed(bool value)
     {
-        if (_collapsed == value) return;
+        const before = effectiveCollapsed();
         _collapsed = value;
+        _transientReveal = false;
+        const after = effectiveCollapsed();
+        if (before == after) return;
         syncParts();
         if (onCollapseChanged !is null) onCollapseChanged(_collapsed);
         if (onSizeChanged !is null) onSizeChanged();
         invalidate();
     }
 
-    void toggle() { setCollapsed(!_collapsed); }
+    private bool effectiveCollapsed() const
+    {
+        return _collapsed && !_transientReveal;
+    }
+
+    /// Temporary search reveal: visible without changing the reader's saved
+    /// expand/collapse choice.
+    void revealTransiently()
+    {
+        if (_transientReveal) return;
+        _transientReveal = true;
+        syncParts();
+        if (onSizeChanged !is null) onSizeChanged();
+        invalidate();
+    }
+
+    void clearTransientReveal()
+    {
+        if (!_transientReveal) return;
+        _transientReveal = false;
+        syncParts();
+        if (onSizeChanged !is null) onSizeChanged();
+        invalidate();
+    }
+
+    void toggle() { setCollapsed(!effectiveCollapsed()); }
 
     /// Append an in-flight child row after construction: the live path learns
     /// about a running call only after the settled children are built.
@@ -8412,7 +8624,7 @@ private final class ToolGroupBubble : Widget
             else if (auto deferred = cast(DeferredTranscriptRow) part)
                 if (deferred.toolFailed) ++failed;
         if (failed > 0) summary ~= " · " ~ to!string(failed) ~ " failed";
-        return (_collapsed ? "▸" : "▾") ~ " " ~ summary;
+        return (effectiveCollapsed() ? "▸" : "▾") ~ " " ~ summary;
     }
 
     /// Sum the child rows' added/removed line counts so the group header can
@@ -8510,8 +8722,8 @@ private final class ToolGroupBubble : Widget
         // the same height as a sibling Thinking / Shell / Read header row.
         double height = _flat ? 0 : 2 * padV + headerHeight();
         _detailsHeight = 0;
-        _details.setVisible(_flat || !_collapsed || _live || _showTail);
-        if (_flat || !_collapsed || _live || _showTail)
+        _details.setVisible(_flat || !effectiveCollapsed() || _live || _showTail);
+        if (_flat || !effectiveCollapsed() || _live || _showTail)
         {
             const childWidth = maxInt(0, width - (_flat ? 0 : 2 * padH));
             _detailsHeight = _details.measure(Size(childWidth, available.height)).height;
@@ -15113,6 +15325,11 @@ public final class OpenCodeRoot : VBox
     private bool[string] _groupCollapsed;
     private TurnWorkSummary[string] _turnWorkSummaries;
     private MessageBubble[string] _activityReasoning;
+    private TurnWorkSummary[] _searchRevealedBatches;
+    private ToolGroupBubble[] _searchRevealedGroups;
+    // Temporary "Preview classic" mode that does not overwrite the saved
+    // Chat display choice.
+    private bool _previewClassicTranscript;
     private PopupOverlay _activePopup;
     // "New buttons from recent chats" dialog and its one-shot generation.
     private PopupOverlay _suggestDialog;
@@ -21154,6 +21371,23 @@ private string _suggestExcludeId;
         rebuildMessageColumnNow();
     }
 
+    private bool compactChatEnabled() const
+    {
+        return _settings.experimentalChatRedesign && !_previewClassicTranscript;
+    }
+
+    private void setClassicTranscriptPreview(bool value)
+    {
+        if (_previewClassicTranscript == value) return;
+        _previewClassicTranscript = value;
+        if (_current >= 0) rebuildMessageColumn();
+        _messageColumn.invalidate();
+        _messagesScroll.invalidate();
+        updateStatus(value
+            ? "Classic transcript preview — right-click a message to return to compact view."
+            : "Compact activity groups restored.");
+    }
+
     /// The rebuild itself, bypassing the busy-turn coalescing so the tick that
     /// owns a queued rebuild always runs it exactly once.
     private void rebuildMessageColumnNow()
@@ -21197,10 +21431,12 @@ private string _suggestExcludeId;
             if (auto bubble = cast(MessageBubble) row) bubble._reasoningInActivity = false;
         foreach (row; messageColumnVisuals())
             if (auto group = cast(ToolGroupBubble) row) group.setFlat(false);
-        if (!_settings.experimentalChatRedesign)
+        if (!compactChatEnabled())
         {
             _turnWorkSummaries = null;
             _activityReasoning = null;
+            _searchRevealedBatches = null;
+            _searchRevealedGroups = null;
         }
         // Stage the next painter order while retaining unchanged subtrees.
         _messageColumn.beginProjection();
@@ -21688,10 +21924,10 @@ private string _suggestExcludeId;
         // event before any reply exists) stay at the end of the column.
         if (isLive && !liveRowsAdded)
             addLiveToolRows(_messageColumn, "live");
-        if (_settings.experimentalChatRedesign) groupTurnWorkProjection(*session, path);
+        if (compactChatEnabled()) groupTurnWorkProjection(*session, path);
         foreach (child; messageColumnVisuals())
             if (auto group = cast(ToolGroupBubble) child) group.setShowTail(false);
-        if (!_settings.experimentalChatRedesign)
+        if (!compactChatEnabled())
             foreach_reverse (child; messageColumnVisuals())
             {
                 if (auto group = cast(ToolGroupBubble) child)
@@ -22544,7 +22780,8 @@ private void pollButtonSuggestionRequest()
         Widget[] result;
         void collect(Widget node)
         {
-            if (node.id() == "oc-activity-reasoning") return;
+            if (node.id() == "oc-activity-reasoning" ||
+                node.id() == "oc-turn-activity-controls") return;
             if (auto deferred = cast(DeferredTranscriptRow) node)
                 result ~= deferred.materialized() !is null ? deferred.materialized() : node;
             else if (auto nest = cast(VBox) node)
@@ -22600,9 +22837,54 @@ private void pollButtonSuggestionRequest()
             }
             if (activeRows(row)) liveHost = precedingAssistant;
         }
+        string currentTurnId = "";
+        string batchTurnId;
+        string[][string] turnBatchKeys;
+        void recordTurnBatch(string turnId, string key)
+        {
+            auto existing = turnId in turnBatchKeys;
+            if (existing is null)
+                turnBatchKeys[turnId] = [key];
+            else if (!(*existing).canFind(key))
+                *existing ~= key;
+        }
+        // Stable identity for a projected row, used when a batch starts from a
+        // tool group/nest instead of a message bubble. Falling back to the
+        // projected row index would move expansion state when history pages in.
+        string stableRowId(Widget row)
+        {
+            if (auto deferred = cast(DeferredTranscriptRow) row)
+            {
+                const idx = deferred.messageIndex;
+                if (idx >= 0 && idx < cast(long) session.messages.length)
+                    return session.messages[cast(size_t) idx].id;
+            }
+            if (auto bubble = cast(MessageBubble) row)
+            {
+                const idx = bubble.messageIndex();
+                if (idx >= 0 && idx < cast(int) session.messages.length)
+                    return session.messages[cast(size_t) idx].id;
+            }
+            foreach (child; row.children())
+            {
+                const id = stableRowId(child);
+                if (id.length > 0) return id;
+            }
+            return "";
+        }
+        void addBatchRow(Widget row)
+        {
+            if (batchRows.length == 0) batchTurnId = currentTurnId;
+            batchRows ~= row;
+        }
         void flushBatch()
         {
-            if (batchRows.length == 0) { batchId = ""; return; }
+            if (batchRows.length == 0)
+            {
+                batchId = "";
+                batchTurnId = "";
+                return;
+            }
             bool visible;
             foreach (row; batchRows) visible |= row.visible();
             if (!visible)
@@ -22610,86 +22892,131 @@ private void pollButtonSuggestionRequest()
                 projected ~= batchRows;
                 batchRows = null;
                 batchId = "";
+                batchTurnId = "";
                 return;
             }
-                string[] names;
-                int failures, recovered;
-                bool reasoning;
-                string failureTitle;
-                void inspect(Widget row)
+            string[] names;
+            int failures, recovered;
+            bool reasoning;
+            string failureTitle;
+            ActivityOutcome[] actions;
+            void inspect(Widget row)
+            {
+                if (auto group = cast(ToolGroupBubble) row) group.setFlat(true);
+                if (auto deferred = cast(DeferredTranscriptRow) row)
                 {
-                    if (auto group = cast(ToolGroupBubble) row) group.setFlat(true);
-                    if (auto deferred = cast(DeferredTranscriptRow) row)
+                    const idx = cast(int) deferred.messageIndex;
+                    const valid = idx >= 0 &&
+                        idx < cast(int) session.messages.length;
+                    const args = valid
+                        ? session.messages[cast(size_t) idx].toolArgs : "";
+                    const errorText = valid
+                        ? session.messages[cast(size_t) idx].content : "";
+                    if (deferred.toolFailed)
                     {
-                        if (deferred.toolFailed)
+                        ++failures;
+                        failureTitle = humanToolTitle(deferred.toolName) ~ " failed";
+                        const isRecovered = valid &&
+                            session.messages[cast(size_t) idx].id in recoveredResults;
+                        if (isRecovered) ++recovered;
+                        actions ~= ActivityOutcome(deferred.toolName, args,
+                            errorText, true, isRecovered);
+                    }
+                    else if (deferred.toolName.length > 0)
+                    {
+                        names ~= deferred.toolName;
+                        actions ~= ActivityOutcome(deferred.toolName, args,
+                            "", false, false);
+                    }
+                    return;
+                }
+                if (auto bubble = cast(MessageBubble) row)
+                {
+                    reasoning |= bubble.hasThinking();
+                    if (bubble._role == "tool")
+                    {
+                        const idx = bubble.messageIndex();
+                        const valid = idx >= 0 &&
+                            idx < cast(int) session.messages.length;
+                        const args = bubble._toolArgs.length > 0
+                            ? bubble._toolArgs
+                            : (valid ? session.messages[cast(size_t) idx].toolArgs : "");
+                        const errorText = valid
+                            ? session.messages[cast(size_t) idx].content : "";
+                        if (bubble._failed)
                         {
                             ++failures;
-                            failureTitle = humanToolTitle(deferred.toolName) ~ " failed";
-                            const index = cast(int) deferred.messageIndex;
-                            if (index >= 0 && index < session.messages.length &&
-                                session.messages[cast(size_t) index].id in recoveredResults)
-                                ++recovered;
+                            failureTitle = humanToolTitle(bubble._toolName) ~ " failed";
+                            const isRecovered = valid &&
+                                session.messages[cast(size_t) idx].id in recoveredResults;
+                            if (isRecovered) ++recovered;
+                            actions ~= ActivityOutcome(bubble._toolName, args,
+                                errorText, true, isRecovered);
                         }
-                        else if (deferred.toolName.length > 0)
-                            names ~= deferred.toolName;
-                        return;
-                    }
-                    if (auto bubble = cast(MessageBubble) row)
-                    {
-                        reasoning |= bubble.hasThinking();
-                        if (bubble._role == "tool")
+                        else
                         {
-                            if (bubble._failed)
-                            {
-                                ++failures;
-                                failureTitle = humanToolTitle(bubble._toolName) ~ " failed";
-                                const index = bubble.messageIndex();
-                                if (index >= 0 && index < session.messages.length &&
-                                    session.messages[cast(size_t) index].id in recoveredResults)
-                                    ++recovered;
-                            }
-                            else names ~= bubble._toolName;
+                            names ~= bubble._toolName;
+                            actions ~= ActivityOutcome(bubble._toolName, args,
+                                "", false, false);
                         }
                     }
-                    foreach (child; row.children()) inspect(child);
                 }
-                foreach (row; batchRows) inspect(row);
-                string label = names.length > 0 ? actionGroupSummary(names, false) :
+                foreach (child; row.children()) inspect(child);
+            }
+            foreach (row; batchRows) inspect(row);
+            string label = names.length > 0 ? activityOutcomeLabel(actions) : "";
+            if (label.length == 0)
+                label = names.length > 0 ? actionGroupSummary(names, false) :
                     failures > 0 ? failureTitle :
                     reasoning ? "Reasoning and notes" : "Activity details";
-                if (label == "Worked")
-                    label = names.length == 1 && names[0] == "view_image" ?
-                        "Inspected an image" : "Completed " ~ to!string(names.length) ~
-                        (names.length == 1 ? " action" : " actions");
-                if (failures > 0 && names.length > 0) label ~= " · " ~ to!string(failures) ~
-                    (failures == 1 ? " failed action" : " failed actions");
-                if (recovered > 0 && recovered == failures) label ~= " · recovered";
-                const batchKey = "activity:" ~ session.id ~ ":" ~ batchId;
-                auto existing = batchKey in _turnWorkSummaries;
-                auto batch = existing is null ? new TurnWorkSummary(true) : *existing;
-                if (existing is null)
+            if (label == "Worked")
+                label = names.length == 1 && names[0] == "view_image" ?
+                    "Inspected an image" : "Completed " ~ to!string(names.length) ~
+                    (names.length == 1 ? " action" : " actions");
+            if (failures > 0 && names.length > 0) label ~= " · " ~ to!string(failures) ~
+                (failures == 1 ? " failed action" : " failed actions");
+            if (recovered > 0 && recovered == failures) label ~= " · recovered";
+            const stableId = batchId.length > 0 ? batchId
+                : stableRowId(batchRows[0]);
+            const idKey = stableId.length > 0
+                ? stableId : "row:" ~ to!string(projected.length);
+            const batchKey = "activity:" ~ session.id ~ ":" ~ idKey;
+            const preview = activityOutcomePreview(actions, failureTitle, failures);
+            const attention = failures > 0 && recovered < failures;
+            auto existing = batchKey in _turnWorkSummaries;
+            auto batch = existing is null ? new TurnWorkSummary(true) : *existing;
+            if (existing is null)
+            {
+                batch.onCollapseChanged = delegate(bool value)
                 {
-                    batch.onCollapseChanged = delegate(bool value)
-                    {
-                        ChatScrollView.holdPositionForNextLayout(batch);
-                        _groupCollapsed[batchKey] = value;
-                        _messageColumn.invalidate();
-                        _messagesScroll.invalidate();
-                    };
-                    if (auto saved = batchKey in _groupCollapsed) batch.setCollapsed(*saved);
-                    _turnWorkSummaries[batchKey] = batch;
-                }
-                batch.update(batchRows, label, "", false);
+                    ChatScrollView.holdPositionForNextLayout(batch);
+                    _groupCollapsed[batchKey] = value;
+                    _messageColumn.invalidate();
+                    _messagesScroll.invalidate();
+                };
+                _turnWorkSummaries[batchKey] = batch;
+            }
+            batch.setPresentationKey(batchKey);
+            batch.update(batchRows, label, preview, attention);
             projected ~= batch;
             used[batchKey] = true;
+            recordTurnBatch(batchTurnId, batchKey);
             batchRows = null;
-                batchId = "";
+            batchId = "";
+            batchTurnId = "";
         }
         foreach (row; rows)
         {
             if (auto bubble = cast(MessageBubble) row)
             {
                 const index = bubble.messageIndex();
+                if (bubble._role == "user")
+                {
+                    if (index >= 0 && index < cast(int) session.messages.length)
+                        currentTurnId = session.messages[cast(size_t) index].id;
+                    else
+                        currentTurnId = "row:" ~ to!string(projected.length);
+                }
                 if (bubble._role == "assistant" && row !is liveHost &&
                     row !is _streamBubble && !bubble._failed &&
                     index >= 0 && index < session.messages.length)
@@ -22728,7 +23055,7 @@ private void pollButtonSuggestionRequest()
                             if (to!string(reasoning._thinking) != message.reasoning)
                                 reasoning.setThinking(message.reasoning);
                             reasoning.setSearchQuery(_searchQuery);
-                            batchRows ~= reasoning;
+                            addBatchRow(reasoning);
                             used[reasoningKey] = true;
                         }
                         if (message.toolCalls.length == 0)
@@ -22739,7 +23066,7 @@ private void pollButtonSuggestionRequest()
                         continue;
                     }
                     if (batchRows.length == 0) batchId = message.id;
-                    batchRows ~= row;
+                    addBatchRow(row);
                     continue;
                 }
             }
@@ -22747,8 +23074,8 @@ private void pollButtonSuggestionRequest()
                 (cast(TurnNest) row !is null || cast(ToolGroupBubble) row !is null))
             {
                 if (batchRows.length == 0 && batchId.length == 0)
-                    batchId = "row:" ~ to!string(projected.length);
-                batchRows ~= row;
+                    batchId = stableRowId(row);
+                addBatchRow(row);
             }
             else
             {
@@ -22765,8 +23092,118 @@ private void pollButtonSuggestionRequest()
         foreach (key; _activityReasoning.keys)
             if (key !in used) staleReasoning ~= key;
         foreach (key; staleReasoning) _activityReasoning.remove(key);
+
+        // A trailing batch with no prose after it is the step that just
+        // settled. Keep it open (unless the reader chose otherwise) so live
+        // rows do not vanish the moment they complete; once a prose row or
+        // final answer arrives, it folds back into the compact timeline.
+        string trailingBatchKey;
+        bool proseAfterTrailing;
+        foreach (row; projected)
+        {
+            if (auto summary = cast(TurnWorkSummary) row)
+            {
+                if (summary.id() == "oc-activity-batch")
+                {
+                    foreach (key, candidate; _turnWorkSummaries)
+                        if (candidate is summary && key in used)
+                        {
+                            trailingBatchKey = key;
+                            break;
+                        }
+                    proseAfterTrailing = false;
+                }
+                continue;
+            }
+            if (auto bubble = cast(MessageBubble) row)
+            {
+                if (bubble._role == "user")
+                {
+                    trailingBatchKey = "";
+                    proseAfterTrailing = true;
+                }
+                else if (bubble._role == "assistant" && bubble._content.length > 0)
+                    proseAfterTrailing = true;
+            }
+        }
+        foreach (key, batch; _turnWorkSummaries)
+        {
+            if (key !in used) continue;
+            if (auto saved = key in _groupCollapsed)
+            {
+                batch.setAutoCollapsed(*saved);
+                continue;
+            }
+            batch.setAutoCollapsed(!(key == trailingBatchKey &&
+                !proseAfterTrailing && turnIsBusy()));
+        }
+
+        Widget makeTurnControls(string[] keys)
+        {
+            auto keysCopy = keys.dup;
+            auto controls = new TurnActivityControls(cast(int) keysCopy.length);
+            controls.setId("oc-turn-activity-controls");
+            controls.onExpandAll = delegate()
+            {
+                applyTurnActivityCollapse(keysCopy, false);
+            };
+            controls.onCollapseAll = delegate()
+            {
+                applyTurnActivityCollapse(keysCopy, true);
+            };
+            return controls;
+        }
+        Widget[] withControls;
+        string scanTurnId = "";
+        foreach (row; projected)
+        {
+            if (auto bubble = cast(MessageBubble) row)
+                if (bubble._role == "user")
+                {
+                    if (auto previous = scanTurnId in turnBatchKeys)
+                    {
+                        if ((*previous).length > 1)
+                            withControls ~= makeTurnControls(*previous);
+                        turnBatchKeys.remove(scanTurnId);
+                    }
+                    const index = bubble.messageIndex();
+                    scanTurnId = index >= 0 &&
+                        index < cast(int) session.messages.length
+                        ? session.messages[cast(size_t) index].id
+                        : "row:" ~ to!string(withControls.length);
+                }
+            withControls ~= row;
+        }
+        if (auto last = scanTurnId in turnBatchKeys)
+            if ((*last).length > 1)
+                withControls ~= makeTurnControls(*last);
         _messageColumn.clearChildren();
-        foreach (row; projected) _messageColumn.add(row);
+        foreach (row; withControls) _messageColumn.add(row);
+    }
+
+    private void applyTurnActivityCollapse(const(string)[] keys, bool collapsed)
+    {
+        foreach (key; keys)
+        {
+            _groupCollapsed[key] = collapsed;
+            if (auto batch = key in _turnWorkSummaries)
+            {
+                ChatScrollView.holdPositionForNextLayout(*batch);
+                (*batch).setCollapsed(collapsed);
+            }
+        }
+        _messageColumn.invalidate();
+        _messagesScroll.invalidate();
+    }
+
+    private void clearTransientSearchReveals()
+    {
+        foreach (summary; _searchRevealedBatches)
+            if (summary !is null) summary.clearTransientReveal();
+        foreach (group; _searchRevealedGroups)
+            if (group !is null) group.clearTransientReveal();
+        _searchRevealedBatches = null;
+        _searchRevealedGroups = null;
     }
 
     // -- quick search (Ctrl+F) ---------------------------------------------
@@ -22804,6 +23241,7 @@ private void pollButtonSuggestionRequest()
             _searchBar.setVisible(false);
             _searchBar.setQuery("");
         }
+        clearTransientSearchReveals();
         applySearchQueryToBubbles();
         updateStatus("");
     }
@@ -22838,6 +23276,7 @@ private void pollButtonSuggestionRequest()
         _searchMatchInBody.length = 0;
         _searchMatchInReasoning.length = 0;
         _searchCurrent = -1;
+        clearTransientSearchReveals();
         if (_current >= 0 && _searchQuery.length > 0)
         {
             auto session = &_sessions[_current];
@@ -22899,6 +23338,7 @@ private void pollButtonSuggestionRequest()
     {
         if (_searchCurrent < 0 ||
             _searchCurrent >= cast(int) _searchMatchMessages.length) return;
+        clearTransientSearchReveals();
         const slot = cast(size_t) _searchCurrent;
         const messageIndex = _searchMatchMessages[slot];
         _messagesScroll.follow = false;
@@ -22923,14 +23363,23 @@ private void pollButtonSuggestionRequest()
             bubble.toolNameForTesting().length > 0)
             bubble.setCollapsed(false);
         // A tool row lives inside a collapsed action group, so open every group
-        // above it or the row would not be on screen at all.
+        // above it transiently. Search must not overwrite the reader's own
+        // collapse choices; closing or moving to another match restores them.
         for (auto parent = bubble.parent(); parent !is null;
             parent = parent.parent())
         {
             if (auto group = cast(ToolGroupBubble) parent)
-                group.setCollapsed(false);
+            {
+                group.revealTransiently();
+                if (!_searchRevealedGroups.canFind(group))
+                    _searchRevealedGroups ~= group;
+            }
             if (auto summary = cast(TurnWorkSummary) parent)
-                summary.setCollapsed(false);
+            {
+                summary.revealTransiently();
+                if (!_searchRevealedBatches.canFind(summary))
+                    _searchRevealedBatches ~= summary;
+            }
         }
         // Revealing a match is a deliberate move away from the live end of the
         // transcript, so automatic scrolling hands over (the jump-to-latest pill
@@ -31192,19 +31641,59 @@ private void pollButtonSuggestionRequest()
         planModeRow.add(planModeCheck);
         optionsBody.add(planModeRow);
 
-        auto chatRedesignRow = new HBox(8);
-        chatRedesignRow.layoutHints().preferredHeight = 32;
-        auto chatRedesignCheck = new CheckBox("Compact activity groups in chat");
-        chatRedesignCheck.setId("oc-chatredesign");
-        chatRedesignCheck.setChecked(_settings.experimentalChatRedesign, false);
-        chatRedesignCheck.onChanged = delegate(bool value)
+        auto chatDisplaySeparator = optionsBody.add(
+            new Separator(Orientation.horizontal));
+        auto chatDisplayCaption = optionsBody.add(new Label("Chat display"));
+        chatDisplayCaption.setScale(1);
+        chatDisplayCaption.setColor(opencodeText);
+        auto chatDisplayHint = optionsBody.add(new Label(
+            "Compact folds completed tools and reasoning into activity groups " ~
+            "between prose updates. Classic shows every detailed row expanded."));
+        chatDisplayHint.setScale(1);
+        chatDisplayHint.setColor(opencodeMuted);
+
+        auto compactChatRow = new HBox(8);
+        compactChatRow.layoutHints().preferredHeight = 32;
+        auto compactChatCheck = new CheckBox("Compact activity groups (default)");
+        compactChatCheck.setId("oc-chatredesign");
+        compactChatCheck.setChecked(_settings.experimentalChatRedesign, false);
+        auto classicChatRow = new HBox(8);
+        classicChatRow.layoutHints().preferredHeight = 32;
+        auto classicChatCheck = new CheckBox("Classic transcript (details expanded)");
+        classicChatCheck.setId("oc-chatclassic");
+        classicChatCheck.setChecked(!_settings.experimentalChatRedesign, false);
+        compactChatCheck.onChanged = delegate(bool value)
         {
-            _settings.experimentalChatRedesign = value;
+            if (!value)
+            {
+                compactChatCheck.setChecked(true, false);
+                return;
+            }
+            _settings.experimentalChatRedesign = true;
+            _previewClassicTranscript = false;
             saveSettingsNow();
+            classicChatCheck.setChecked(false, false);
             if (_current >= 0) rebuildMessageColumn();
+            updateStatus("Chat display: compact activity groups.");
         };
-        chatRedesignRow.add(chatRedesignCheck);
-        optionsBody.add(chatRedesignRow);
+        classicChatCheck.onChanged = delegate(bool value)
+        {
+            if (!value)
+            {
+                classicChatCheck.setChecked(true, false);
+                return;
+            }
+            _settings.experimentalChatRedesign = false;
+            _previewClassicTranscript = false;
+            saveSettingsNow();
+            compactChatCheck.setChecked(false, false);
+            if (_current >= 0) rebuildMessageColumn();
+            updateStatus("Chat display: classic transcript.");
+        };
+        compactChatRow.add(compactChatCheck);
+        optionsBody.add(compactChatRow);
+        classicChatRow.add(classicChatCheck);
+        optionsBody.add(classicChatRow);
 
 
         // experimental: orchestrator - delete with
@@ -34025,6 +34514,13 @@ private void pollButtonSuggestionRequest()
                         }
                     });
         }
+        if (_previewClassicTranscript)
+            items ~= ContextMenuItem.command("Return to compact transcript",
+                delegate() { setClassicTranscriptPreview(false); });
+        else if (_settings.experimentalChatRedesign)
+            items ~= ContextMenuItem.command(
+                "Preview classic transcript (temporary)",
+                delegate() { setClassicTranscriptPreview(true); });
         showContextMenu(_messageColumn, globalPosition, items);
     }
 
@@ -41039,9 +41535,25 @@ private void pollButtonSuggestionRequest()
 
     public void setExperimentalChatRedesignForTesting(bool value)
     {
+        _previewClassicTranscript = false;
         _settings.experimentalChatRedesign = value;
         saveSettingsNow();
         if (_current >= 0) rebuildMessageColumn();
+    }
+
+    public bool compactChatEnabledForTesting() const
+    {
+        return compactChatEnabled();
+    }
+
+    public bool classicTranscriptPreviewForTesting() const
+    {
+        return _previewClassicTranscript;
+    }
+
+    public void setClassicTranscriptPreviewForTesting(bool value)
+    {
+        setClassicTranscriptPreview(value);
     }
 
 

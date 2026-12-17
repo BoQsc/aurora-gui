@@ -265,6 +265,15 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
             if (!openWork)
                 foreach (item; session.contract.workItems)
                     if (item.step.status != "completed") { openWork = true; break; }
+            // A goal whose task has not yet been anchored, or whose start or
+            // resume interval has recorded no substantive work, is still open.
+            // Settling here left an active goal idle after one prose reply.
+            if (!openWork && session.goal.length && session.contract.goal == session.goal)
+            {
+                import auroraopencode.goalmode : goalRequestWithoutNewEvidence;
+                if (!session.contract.id.length || goalRequestWithoutNewEvidence(session))
+                    openWork = true;
+            }
             if (openWork && !session.contract.dependency.length && state.attempts < 2)
             {
                 const attempts = goalContinuationAttempts(session);
