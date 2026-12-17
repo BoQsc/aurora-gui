@@ -1,5 +1,24 @@
 # AGENTS.md
 
+## Start here: Sibling Aurora Host / Lite live development
+
+**First check on startup:** before editing, launching, or checking anything
+else, check whether a live development host is already running and attach to
+it (Lite: `python -B tools/live_v2_check.py` on control port 8792; Host:
+control `ping` / `tools/live_cli.py`). Only if no live host is running, announce
+and open one; never begin with a fresh host launch or a second window.
+
+When a task touches sibling `../aurora/` projects (Aurora Host, host-core,
+OpenCode Lite, or other host-rendered apps), follow [AURORA.md](AURORA.md) and
+[docs/sibling-live-development.md](docs/sibling-live-development.md). The
+expected loop is one long-lived live host window: attach to the running host
+(control port / `tools/live_v2_check.py`), apply scene/module/controller edits
+live (watchers or live rebuild), and verify through the control channel or
+headless host. Do not launch/kill/relaunch visible host windows per edit or
+check, do not use `--no-single-instance` for visible development, and do not
+rebuild the standalone EXE until final delivery. Keep each instruction file
+under the 16 KiB prompt cap.
+
 Guidance for AI coding agents working in this repository (Aurora OpenCode).
 
 This project is written in **D** and built with **DUB**. Packages:
