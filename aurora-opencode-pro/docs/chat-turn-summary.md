@@ -8,40 +8,13 @@ reasoning fold into a compact activity disclosure between prose updates. The
 final answer remains the last prose row. Plain conversations get no empty
 activity disclosure.
 
-Settings includes a **Chat display** choice between **Compact activity groups
-(default)** and **Classic transcript (details expanded)**, persisted as
-`experimentalChatRedesign`. Switching immediately rebuilds the presentation
-without altering stored messages, branches or versions. Right-clicking a message
-also offers **Preview classic transcript (temporary)**, which previews the
-classic layout without changing the saved choice and can be returned from the
-same menu. The layout retains
+Settings includes **Compact activity groups in chat**, on by default, persisted
+as `experimentalChatRedesign`. Switching immediately rebuilds the presentation
+without altering stored messages, branches or versions. The layout retains
 compact activity disclosures, nested Thinking indentation and the lighter
 background for first-level expanded activity. Disabling it restores the classic
 transcript with intrinsic row visibility and normal tool-group behavior, and
 removes presentation-only reasoning copies from search routing.
-
-## Compact activity flow
-
-- The trailing activity batch with no prose after it stays expanded until the
-  next assistant prose update or final answer arrives, so just-settled live rows
-  do not disappear abruptly. Reader collapse choices still win.
-- Collapsed batch labels name outcome targets where possible (**Edited
-  appui.d**, **Ran git status**, **Read appui.d**) instead of a bare action count.
-  A collapsed preview lists the concrete actions (up to three, then **+N
-  more**) and surfaces the first failure reason in the error color.
-- Each turn with multiple activity batches ends with compact **Expand all activity** and
-  **Collapse all activity** controls. Keyboard users focus the row, move between
-  the actions with the arrow keys, and activate with Enter or Space. Batch
-  headers are focusable and toggle with Enter or Space, with a visible focus ring.
-- Batch identity comes from stable message ids (including legacy tool-only
-  batches) rather than projected row indices, so expansion state does not move
-  when history pages or rows rebuild.
-- Ctrl+F reveals stay temporary: search opens enclosing batches and tool groups
-  without overwriting the reader's saved collapse choice, and moving to another
-  match, clearing search, or closing search restores that choice.
-- Collapsed previews and active-batch updates occur during the normal retained
-  projection, while the scroll view keeps its existing bottom-follow and
-  scrolled-up row-anchor behavior across height changes.
 
 Settings schema version 6 migrates installations from earlier builds — which
 persisted `experimentalChatRedesign: false` by default — to the compact default
