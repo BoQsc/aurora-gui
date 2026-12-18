@@ -2,7 +2,6 @@ module auroraopencode.turnpolicy;
 
 import auroraopencode.core : ChatSession, activeMessagePath;
 import auroraopencode.planmode : planModeProposalPending;
-import auroraopencode.planreminder : planContinuationDue, planContinuationText;
 
 import auroraopencode.executioncontrol : executionState, executionShouldContinue;
 import auroraopencode.taskcontinuation : taskAwaitingInput;
@@ -346,22 +345,9 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
         }
     }
 
-    // A delivered reply must not walk away from the plan it recorded for this
-    // request. Spend the bounded continuation rounds finishing the open steps
-    // or reconciling the checklist; otherwise the turn ended with a stale plan
-    // and the next request inherited unfinished rows. planContinuationDue
-    // already exempts direct questions, explain-only restrictions and a
-    // completed plan, and its marker bounds the repeats.
-    if (usable && !ownsGoal && planContinuationDue(session))
-    {
-        result.action = TurnAction.request;
-        result.turnStatus = "running";
-        result.taskStatus = "active";
-        result.guidance = planContinuationText(session);
-        result.status = "Continuing the recorded plan…";
-        return result;
-    }
-
+    // A delivered reply settles here. An open checklist stays recorded as
+    // unfinished active work (Continue), but it never restarts the turn on its
+    // own after the model has written its final answer.
     result.action = TurnAction.settle;
     result.turnStatus = "completed";
     // An open plan means the task is not finished, even when the reply stops

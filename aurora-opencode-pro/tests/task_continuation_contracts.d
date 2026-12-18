@@ -3,7 +3,7 @@ import auroraopencode.core;
 import auroraopencode.taskcontinuation;
 import auroraopencode.taskflow : acceptTaskRequest;
 import auroraopencode.requestintent;
-import auroraopencode.turnpolicy : decideTurn, TurnPolicy, TurnAction, dropSupersededReply;
+import auroraopencode.turnpolicy : decideTurn, TurnPolicy, TurnAction;
 import std.conv : to;
 import std.stdio : writeln;
 import std.string : indexOf;
@@ -99,16 +99,17 @@ int main()
     TurnPolicy doublePolicy;
     doublePolicy.toolsEnabled = true;
     const doubleDecision = decideTurn(doubleReply, doublePolicy);
-    // An open outcome now gets the bounded plan continuation instead of
-    // settling on a stale checklist; completion remains refused.
-    assert(doubleDecision.action == TurnAction.request &&
-        doubleDecision.guidance.indexOf("Plan continuation: unfinished steps") == 0 &&
+    // An open outcome refuses completion but settles on the final reply; it
+    // never auto-starts another round.
+    assert(doubleDecision.action == TurnAction.settle &&
+        doubleDecision.guidance.length == 0 &&
         doubleDecision.taskStatus == "active",
-        "An open outcome settled instead of continuing its recorded plan");
+        "An open outcome auto-started another round or settled completed");
     assert(doubleDecision.supersedeReply == false,
         "A settling turn reported a reply to supersede");
-    assert(dropSupersededReply(doubleReply) == 1 && doubleReply.messages.length == 1,
-        "The superseded answer stayed in the transcript");
+    assert(doubleReply.messages.length == 2 &&
+        doubleReply.messages[$ - 1].content == "Done: the feature is implemented.",
+        "The delivered final answer was dropped");
     writeln("PASS recurring recovery, focused required input, verification/questions and Stop boundaries");
     return 0;
 }

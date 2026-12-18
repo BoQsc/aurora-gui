@@ -13,7 +13,8 @@ import auroraopencode.executioncontrol : executionRecoveryMarker, executionState
 import auroraopencode.goalmode : goalAnswerDelivered, goalCompletionError,
     goalIsAnswerTurn, goalOutstandingWork, maxGoalContinuationRecoveryTurns;
 import auroraopencode.outputguard : outputRecoveryMarker;
-import auroraopencode.requestintent : explicitlyNewTask, holdRequest, workRestrictionRequest;
+import auroraopencode.requestintent : controlInstructionText, explicitlyNewTask,
+    holdRequest, workRestrictionRequest;
 import auroraopencode.taskflow : acceptTaskRequest, taskInvestigation;
 import auroraopencode.turnpolicy : TurnAction, TurnDecision, TurnPolicy, decideTurn;
 import std.conv : to;
@@ -658,6 +659,13 @@ int main()
             "an amendment paused or replaced the active goal: " ~ text);
     }
 
+    // Reported from the Aurora Host review thread: a goal replacement delivered
+    // as queued guidance during a live turn must remain hidden control input,
+    // not become a normal user request that rewrites task scope.
+    require(controlInstructionText(
+        "The user replaced the persistent goal. Use this completion condition from now on:\n" ~
+        actionGoal), "a mid-turn goal replacement leaked as a normal user message");
+
     // Reported false refusal: an answer goal is proven by its reply itself.
     // goal_complete must not demand a mutation receipt from the start turn.
     {
@@ -778,6 +786,37 @@ int main()
             decision.taskStatus == "active" && session.goalStatus == "active" &&
             decision.status.indexOf("blocked on a recorded dependency") >= 0,
             "a recorded dependency was bypassed or completed the active goal");
+    }
+
+    // The goal engine is turn/progress based, not wall-clock limited. Simulate
+    // 120 productive turns spanning a full hour; the active goal must keep
+    // continuing without settling, pausing, or completing early.
+    {
+        auto session = sessionWith("Fix the parser crash");
+        session.contract.id = "task-long-goal";
+        session.contract.goal = session.goal;
+        session.taskSteps = [TaskStep("Finish the long goal", "in_progress",
+            "long-step", "edit", "Delivered", [])];
+        long simulatedSeconds;
+        foreach (turn; 0 .. 120)
+        {
+            const decision = decide(session);
+            require(decision.continues() && decision.advanceGoal,
+                "the active goal stopped during simulated turn " ~ to!string(turn));
+            require(decision.settleGoal.length == 0 &&
+                session.goalStatus == "active" && decision.taskStatus == "active",
+                "the active goal paused or completed during a simulated turn");
+            appendLinked(session, msg("user", decision.guidance, true));
+            appendLinked(session, msg("assistant",
+                "Working through turn " ~ to!string(turn) ~ "."));
+            ChatMessage progress = msg("tool",
+                "Observed progress " ~ to!string(turn), false, "read");
+            progress.toolCallId = "long-goal-call-" ~ to!string(turn);
+            appendLinked(session, progress);
+            simulatedSeconds += 30;
+        }
+        require(simulatedSeconds >= 3600,
+            "the simulated goal run did not cover at least an hour");
     }
 
     writeln("goal settle contracts passed");

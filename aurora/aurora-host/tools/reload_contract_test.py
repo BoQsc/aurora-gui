@@ -75,6 +75,16 @@ def node_crop(host, image, node_id):
     ))
 
 
+def hover_node(host, node_id):
+    rect = host.request("getBounds", node=node_id)["rect"]
+    host.request("uiMove", x=rect["x"] + rect["width"] // 2,
+                 y=rect["y"] + rect["height"] // 2)
+
+
+def tooltip_state(host):
+    return host.request("tooltipState")["tooltip"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", type=pathlib.Path)
@@ -90,7 +100,7 @@ def main():
 
     document = {
         "schemaVersion": 2,
-        "window": {"title": "Reload Contract", "width": 640, "height": 520, "theme": "dark"},
+        "window": {"title": "Reload Contract", "width": 640, "height": 680, "theme": "dark"},
         "root": {
             "id": "root",
             "type": "column",
@@ -121,6 +131,61 @@ def main():
                     ],
                 },
                 {
+                    "id": "nested-card",
+                    "type": "column",
+                    "padding": 10,
+                    "spacing": 6,
+                    "background": "#101827",
+                    "border": "#3b4a63",
+                    "radius": 8,
+                    "children": [
+                        {
+                            "id": "nested-row",
+                            "type": "row",
+                            "height": 30,
+                            "spacing": 8,
+                            "children": [
+                                {
+                                    "id": "nested-label",
+                                    "type": "label",
+                                    "text": "Nested label",
+                                    "height": 24,
+                                    "flex": 1,
+                                    "scale": 1,
+                                    "fontSize": 12,
+                                    "tooltip": "Tooltip for nested label",
+                                },
+                                {
+                                    "id": "nested-button",
+                                    "type": "button",
+                                    "text": "Nested action",
+                                    "action": "nested.action",
+                                    "height": 28,
+                                    "width": 130,
+                                    "tooltip": "Tooltip for nested button",
+                                },
+                            ],
+                        },
+                        {
+                            "id": "nested-inner",
+                            "type": "column",
+                            "spacing": 4,
+                            "children": [
+                                {
+                                    "id": "nested-note",
+                                    "type": "label",
+                                    "text": "Nested container inside a container",
+                                    "height": 20,
+                                    "scale": 1,
+                                    "fontSize": 11,
+                                    "textColor": "$textMuted",
+                                    "tooltip": "Nested tooltip text",
+                                }
+                            ],
+                        },
+                    ],
+                },
+                {
                     "id": "sky",
                     "type": "canvas",
                     "height": 120,
@@ -145,7 +210,40 @@ def main():
             assert node_text(tree, "notes") == "scene-notes"
             assert node_text(tree, "dynamic-label") == "scene-label"
             assert node_text(tree, "menu") == "Menu"
+            assert node_text(tree, "nested-label") == "Nested label"
             host.request("restoreWindow")
+            issues = host.request("layoutAudit", width=640, height=680)["issues"]
+            assert not issues, issues
+
+            def visible_tooltip(node_id):
+                tip = tooltip_state(host)
+                return tip if tip.get("visible") and tip.get("node") == node_id else None
+
+            # Hover tooltips on nested nodes; a live reload clears the open
+            # overlay and makes updated tooltip text available on hover.
+            hover_node(host, "nested-button")
+            tip = wait_for(lambda: visible_tooltip("nested-button"),
+                           label="nested button tooltip")
+            assert tip["text"] == "Tooltip for nested button", tip
+            nested_card = next(child for child in document["root"]["children"]
+                               if child.get("id") == "nested-card")
+            nested_row = nested_card["children"][0]
+            nested_label_node = nested_row["children"][0]
+            nested_button_node = nested_row["children"][1]
+            nested_label_node["text"] = "Nested label v2"
+            nested_button_node["tooltip"] = "Updated nested tooltip"
+            write_atomic(scene_path, json.dumps(document, indent=2) + "\n")
+            wait_for(lambda: node_text(host.request("tree"), "nested-label") == "Nested label v2",
+                     label="nested scene reload")
+            wait_for(lambda: not tooltip_state(host).get("visible"),
+                     label="tooltip cleared by scene reload")
+            hover_node(host, "nested-button")
+            tip = wait_for(lambda: visible_tooltip("nested-button"),
+                           label="updated nested tooltip")
+            assert tip["text"] == "Updated nested tooltip", tip
+            host.request("uiMove", x=4, y=4)
+            wait_for(lambda: not tooltip_state(host).get("visible"),
+                     label="tooltip hidden")
 
             host.request("setText", node="dynamic-label", text="runtime-label")
             host.request("setText", node="field", text="runtime field draft", notify=True)
@@ -345,6 +443,45 @@ def main():
             assert count_color(canvas_image, (0, 0, 255)) > 100, "canvas state lost across type change"
             assert count_color(canvas_image, (255, 0, 255)) == 0
             canvas_shot.unlink(missing_ok=True)
+
+            # 6. Nested subtree state survives nested removal/re-add, and
+            # tooltips are re-registered for the restored nested children.
+            host.request("setText", node="nested-label", text="runtime nested label")
+            host.request("setHeight", node="nested-note", height=30)
+            nested_card = next(child for child in document["root"]["children"]
+                               if child.get("id") == "nested-card")
+            nested_index = document["root"]["children"].index(nested_card)
+            document["root"]["children"].remove(nested_card)
+            write_atomic(scene_path, json.dumps(document, indent=2) + "\n")
+            wait_for(
+                lambda: not any(node["id"] in ("nested-card", "nested-label",
+                                                "nested-button", "nested-note")
+                                for node in host.request("tree")["nodes"]),
+                label="nested subtree removed",
+            )
+            document["root"]["children"].insert(nested_index, nested_card)
+            write_atomic(scene_path, json.dumps(document, indent=2) + "\n")
+            wait_for(
+                lambda: any(node["id"] == "nested-card"
+                            for node in host.request("tree")["nodes"]),
+                label="nested subtree re-added",
+            )
+            wait_for(
+                lambda: node_text(host.request("tree"), "nested-label") ==
+                "runtime nested label",
+                label="nested label state restored",
+            )
+            wait_for(
+                lambda: host.request("getBounds", node="nested-note")["rect"]["height"] == 30,
+                label="nested height restored",
+            )
+            hover_node(host, "nested-label")
+            tip = wait_for(lambda: visible_tooltip("nested-label"),
+                           label="nested tooltip after re-add")
+            assert tip["text"] == "Tooltip for nested label", tip
+            host.request("uiMove", x=4, y=4)
+            wait_for(lambda: not tooltip_state(host).get("visible"),
+                     label="tooltip hidden after re-add")
             menu_state = host.request("menu", node="menu")["menu"]
             assert [item["label"] for item in menu_state["items"]] == ["Runtime Menu"], \
                 menu_state
@@ -356,7 +493,7 @@ def main():
     print("reload contract passed: watcher retries same-timestamp failures; "
           "runtime text/editor/height/tabs/canvas state preserved across reloads, "
           "node removals and type changes; menu/chrome overrides preserved; "
-          "explicit scene edits win")
+          "nested layouts/tooltips verified; explicit scene edits win")
     return 0
 
 

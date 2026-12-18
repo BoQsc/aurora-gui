@@ -792,6 +792,138 @@ int main()
     require(contractOnly.taskArchive.length == 1 &&
         parseJSON(contractOnly.taskArchive[0])["taskContract"]["id"].str == "prior-analysis",
         "Replacing a goal lost an existing task contract with an empty display objective");
+
+    // Open-ended goals require real exploration and an independent satisfaction
+    // assessment grounded in that exploration; self-declared scope exclusions
+    // cannot waive the user's goal.
+    {
+        require(goalIsOpenEnded("Work until Aurora Host live development is natural to you."),
+            "an open-ended quality goal was not detected");
+        require(goalIsOpenEnded("complete what's needed, work until live development feels natural"),
+            "a vague work-until goal was not detected");
+        require(!goalIsOpenEnded("Fix the parser crash"),
+            "a concrete bugfix goal was misclassified as open-ended");
+        require(!goalIsOpenEnded("Ship the goal bar"),
+            "a concrete delivery goal was misclassified as open-ended");
+
+        ChatSession openGoal;
+        openGoal.id = "open-ended-goal";
+        openGoal.goal = "Work until Aurora Host live development is natural to you.";
+        openGoal.goalStatus = "active";
+        openGoal.taskStatus = "active";
+        openGoal.contract.id = "open-task";
+        openGoal.contract.intent = "implementation";
+        openGoal.contract.currentIntent = "implementation";
+        openGoal.contract.goal = openGoal.goal;
+        openGoal.contract.requestedOutcome = openGoal.goal;
+        openGoal.objective = openGoal.goal;
+        appendLinked(openGoal, msg("user", openGoal.goal));
+        ChatMessage openEdit = msg("tool", "Changed reload behavior");
+        openEdit.toolName = "edit";
+        openEdit.toolArgs = `{"filePath":"scene.d"}`;
+        openEdit.toolCallId = "open-edit";
+        openEdit.workspaceChanged = true;
+        appendLinked(openGoal, openEdit);
+        ChatMessage openRead = msg("tool", "Observed scenario A");
+        openRead.toolName = "read";
+        openRead.toolArgs = `{"filePath":"probe-a.txt"}`;
+        openRead.toolCallId = "open-read";
+        appendLinked(openGoal, openRead);
+        ChatMessage openRun = msg("tool", "Observed scenario B");
+        openRun.toolName = "run";
+        openRun.toolArgs = `{"program":"python","args":["-c","print(1)"]}`;
+        openRun.toolCallId = "open-run";
+        appendLinked(openGoal, openRun);
+
+        require(goalPromptBlock(openGoal).indexOf("exploration[]") >= 0 &&
+            goalPromptBlock(openGoal).indexOf("satisfaction{") >= 0,
+            "open-ended goal prompt omitted exploration/satisfaction contract");
+
+        const exploration = `[` ~
+            `{"question":"Does an edited scene keep state?","probe":"Edited text and reloaded","observation":"Editor state preserved","evidence":["open-read"]},` ~
+            `{"question":"Does removal and re-add restore state?","probe":"Removed and re-added a node then checked the reload","observation":"Keyed state restored","evidence":["open-run"]}` ~
+            `]`;
+        const satisfaction = `{"goal":"Work until Aurora Host live development is natural to you.",` ~
+            `"met":true,"assessment":"Two independent reload scenarios were probed and the live-development flow is natural and verified.",` ~
+            `"evidence":["open-read","open-run"]}`;
+
+        string openArgs(string explorationJson, string satisfactionJson)
+        {
+            auto args = parseJSON(`{"summary":"Aurora Host live development now feels natural.","evidence":["open-edit"]}`);
+            args["exploration"] = parseJSON(explorationJson);
+            args["satisfaction"] = parseJSON(satisfactionJson);
+            return args.toString();
+        }
+
+        const valid = assessedGoalCompletion(openGoal,
+            openArgs(exploration, satisfaction));
+        require(valid.length == 0,
+            "a fully evidenced open-ended completion was rejected: " ~ valid);
+
+        const missing = assessedGoalCompletion(openGoal,
+            `{"summary":"Done","evidence":["open-edit"]}`);
+        require(missing.indexOf("exploration") >= 0,
+            "open-ended goal completed without exploration probes: " ~ missing);
+
+        const singleExploration = `[{"question":"Q1","probe":"Did one thing","observation":"Saw one result","evidence":["open-read"]}]`;
+        require(assessedGoalCompletion(openGoal,
+            openArgs(singleExploration, satisfaction)).indexOf("at least 2") >= 0,
+            "open-ended goal accepted a single exploration probe");
+
+        const duplicateEvidence = `[` ~
+            `{"question":"Q1","probe":"Probe one","observation":"Obs A","evidence":["open-read"]},` ~
+            `{"question":"Q2","probe":"Probe two","observation":"Obs B","evidence":["open-read"]}` ~
+            `]`;
+        require(assessedGoalCompletion(openGoal,
+            openArgs(duplicateEvidence, satisfaction)).indexOf("distinct successful evidence") >= 0,
+            "two probes repeating one receipt satisfied exploration");
+
+        const editOnly = `[` ~
+            `{"question":"Q1","probe":"Probe one","observation":"Obs A","evidence":["open-edit"]},` ~
+            `{"question":"Q2","probe":"Probe two","observation":"Obs B","evidence":["open-edit"]}` ~
+            `]`;
+        require(assessedGoalCompletion(openGoal,
+            openArgs(editOnly, satisfaction)).indexOf("not only edits") >= 0,
+            "edit-only exploration evidence satisfied open-ended exploration");
+
+        const fakeExploration = `[` ~
+            `{"question":"Q1","probe":"Probe one","observation":"Obs A","evidence":["made-up"]},` ~
+            `{"question":"Q2","probe":"Probe two","observation":"Obs B","evidence":["open-read"]}` ~
+            `]`;
+        require(assessedGoalCompletion(openGoal,
+            openArgs(fakeExploration, satisfaction)).indexOf("not a successful recorded result") >= 0,
+            "invented exploration evidence was accepted");
+
+        require(assessedGoalCompletion(openGoal, openArgs(exploration,
+            `{"goal":"Work until it feels natural.","met":true,"assessment":"Looks natural.","evidence":["open-read"]}`))
+            .indexOf("quote the original goal") >= 0,
+            "satisfaction redefined the open-ended goal");
+        require(assessedGoalCompletion(openGoal, openArgs(exploration,
+            `{"goal":"Work until Aurora Host live development is natural to you.","met":false,"assessment":"Still shallow.","evidence":["open-read"]}`))
+            .indexOf("must be true") >= 0,
+            "open-ended goal accepted an unmet satisfaction assessment");
+        require(assessedGoalCompletion(openGoal, openArgs(exploration,
+            `{"goal":"Work until Aurora Host live development is natural to you.","met":true,"assessment":"Looks natural.","evidence":["open-edit"]}`))
+            .indexOf("grounded in actual exploration") >= 0,
+            "satisfaction evidence was not linked to exploration probes");
+
+        const scopeExcluded = `{"goal":"Work until Aurora Host live development is natural to you.",` ~
+            `"met":true,"assessment":"Reloads are natural; custom component identity changes remain a documented boundary outside this goal scope.",` ~
+            `"evidence":["open-read","open-run"]}`;
+        require(assessedGoalCompletion(openGoal,
+            openArgs(exploration, scopeExcluded)).indexOf("outside scope") >= 0,
+            "open-ended goal closed with a self-declared scope exclusion");
+
+        foreach (definitions; [nativeOnlyToolDefinitions(), builtinToolDefinitions()])
+            foreach (tool; definitions)
+                if (tool.name == "goal_complete")
+                {
+                    const schema = parseJSON(tool.parametersJson);
+                    auto properties = schema["properties"].object;
+                    require("exploration" in properties && "satisfaction" in properties,
+                        "goal_complete schema omitted open-ended exploration/satisfaction fields");
+                }
+    }
     writeln("goal mode contracts passed");
     return 0;
 }

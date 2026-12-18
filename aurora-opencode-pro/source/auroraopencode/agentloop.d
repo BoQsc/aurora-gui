@@ -190,5 +190,5 @@ string stagnantToolGuidance(const ref ChatSession session)
     if (state.repeats < 3 || (state.notices && state.sinceNotice < 3)) return "";
     return "Observation state: the same unchanged result was returned " ~ to!string(state.repeats) ~
         " times: " ~ state.tool ~ " " ~ taskExcerpt(state.arguments, 500) ~
-        ". Its retained evidence is available. Reassess the unresolved question rather than reconstructing the inventory.";
+        ". Its retained evidence is available. Run the next declared behavioral check or take a concrete action that advances the unresolved outcome rather than reconstructing the inventory.";
 }

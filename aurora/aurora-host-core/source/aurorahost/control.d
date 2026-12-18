@@ -182,6 +182,7 @@ class ControlServer
 
     void eventSceneReloaded()
     {
+        hideTooltip();
         JSONValue[string] event;
         event["event"] = JSONValue("sceneReloaded");
         emit("EVENT", event);

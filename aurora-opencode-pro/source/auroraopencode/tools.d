@@ -707,11 +707,15 @@ private OpenCodeToolDef goalCompleteToolDefinition()
     auto definition = taskToolDefinition();
     definition.name = "goal_complete";
     definition.description = "Complete the active persistent goal with the same outcome coverage and integration/design assessment as task complete. " ~
-        "Retain every requested outcome and current behavioral check; a blocker or incomplete result keeps the goal open.";
+        "Retain every requested outcome and current behavioral check; a blocker or incomplete result keeps the goal open. " ~
+        "For open-ended goals (quality, experience or unbounded conditions), include exploration[] with at least two distinct probes " ~
+        "and satisfaction{goal, met, assessment, evidence} grounded in those probes; do not waive known limitations or scope boundaries yourself.";
     auto schema = parseJSON(definition.parametersJson);
     schema["properties"].object.remove("action");
     schema["required"] = JSONValue(["summary"]);
     schema["properties"]["evidence"] = parseJSON(`{"type":"array","items":{"type":"string"}}`);
+    schema["properties"]["exploration"] = parseJSON(`{"type":"array","description":"For open-ended goals: at least two distinct exploration probes. Record the question, what was tried, what was observed, and successful tool-call IDs.","items":{"type":"object","properties":{"question":{"type":"string"},"probe":{"type":"string"},"observation":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}}},"required":["question","probe","observation","evidence"]}}`);
+    schema["properties"]["satisfaction"] = parseJSON(`{"type":"object","description":"For open-ended goals: an independent assessment against the original goal wording, grounded in exploration evidence. Scope exclusions and known limitations cannot be self-waived.","properties":{"goal":{"type":"string"},"met":{"type":"boolean"},"assessment":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}}},"required":["goal","met","assessment","evidence"]}`);
     definition.parametersJson = schema.toString();
     return definition;
 }

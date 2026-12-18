@@ -93,12 +93,23 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     PreparedRequest result;
     import auroraopencode.verificationstate : reconcileTaskVerification;
     reconcileTaskVerification(session);
+    import auroraopencode.agentloop : observationRecovery;
+    const applyFocusedRecovery = !policy.diagnosticReview &&
+        observationRecovery(session).focused();
+    const finalGoalReply = completedGoalFinalReply(session);
 
     string systemText = policy.baseSystemPrompt;
     if (session.planMode && planModeEnabledBySetting)
         systemText ~= planModePromptBlock();
 
     systemText ~= sessionInstructionsBlock(session) ~ policy.verbosity;
+    if (finalGoalReply)
+        systemText ~= "\nProduce the final response now using the recorded evidence; " ~
+            "do not start another audit or call tools.\n";
+    if (applyFocusedRecovery)
+        systemText ~= "\nFocused recovery: repeated unchanged inspection results are not progress. " ~
+            "Run the next declared acceptance check using the remaining productive tools; " ~
+            "do not repeat file tours or bookkeeping.\n";
     if (systemText.length)
     {
         ChatRequestMessage system;
@@ -107,11 +118,17 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
         result.messages ~= system;
     }
 
-    if (policy.toolsEnabled)
+    if (policy.toolsEnabled && !finalGoalReply)
     {
         const desktop = desktopRoute(session);
+        bool hasVerifyTool;
+        if (applyFocusedRecovery)
+            foreach (tool; policy.availableTools)
+                if (tool.name == "verify") { hasVerifyTool = true; break; }
         foreach (tool; policy.availableTools)
         {
+            if (applyFocusedRecovery && focusedRecoveryHidesTool(tool.name, hasVerifyTool))
+                continue;
             if (tool.name == "screen" && !desktop.observe && !desktop.capture) continue;
             if (tool.name == "computer" && !desktop.input) continue;
             result.tools ~= compactContextTool(tool, policy.contextLimit);
@@ -215,6 +232,28 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
         result.messages ~= currentState;
     }
     return result;
+}
+
+private bool completedGoalFinalReply(const ref ChatSession session)
+{
+    if (!session.goal.length || session.goalStatus != "completed") return false;
+    if (session.queuedGuidance.length) return false;
+    import auroraopencode.core : activeMessagePath;
+    foreach_reverse (index; activeMessagePath(session))
+    {
+        const ref message = session.messages[index];
+        if (message.role == "user" && !message.internal) return false;
+        if (message.role == "tool" && message.toolName == "goal_complete" && !message.failed)
+            return true;
+    }
+    return false;
+}
+
+private bool focusedRecoveryHidesTool(string name, bool hasVerify)
+{
+    if (name == "run") return hasVerify;
+    return ["read", "dshell", "grep", "glob", "update_plan", "update_subplan",
+        "read_plan", "read_history", "rebuild", "view_image"].canFind(name);
 }
 
 private size_t requestToolDefinitionBytesFallback(const OpenCodeToolDef[] tools)

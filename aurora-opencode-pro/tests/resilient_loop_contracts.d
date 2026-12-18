@@ -6,7 +6,7 @@ import auroraopencode.agentloop;
 import auroraopencode.requestbuilder : projectRequestMessages;
 import auroraopencode.contextpolicy : checkpointRequestMessages;
 import auroraopencode.controlhistory : controlHistoryBoundary, durableTaskCheckpointPrefix;
-import auroraopencode.planreminder : planContinuationLimit, planContinuationMarker;
+import auroraopencode.planreminder : planContinuationMarker;
 import auroraopencode.turnpolicy;
 import auroraopencode.executioncontrol : executionState;
 import auroraopencode.taskmutation : planReplacementError;
@@ -42,30 +42,18 @@ int main()
     s.contract.currentIntent = "implementation"; s.verificationStatus = "required";
     TurnPolicy policy; policy.toolsEnabled = true;
     s.taskSteps = [TaskStep("Deliver behavior", "in_progress")];
-    int continuations;
-    TurnDecision settled;
-    foreach (i; 0 .. 20)
-    {
-        add(s, "assistant", "Same unsupported completion answer");
-        const next = decideTurn(s, policy);
-        if (next.action != TurnAction.request) { settled = next; break; }
-        assert(next.turnStatus == "running");
-        assert(next.recoveryDelayMs >= 0 && next.recoveryDelayMs <= 30_000);
-        assert(next.guidance.indexOf(planContinuationMarker) >= 0,
-            "an unfinished plan continued without its recorded instruction");
-        ++continuations;
-        add(s, "user", next.guidance, true);
-    }
-    assert(continuations == planContinuationLimit,
-        "an unfinished plan did not bound its continuation: " ~ to!string(continuations));
+    add(s, "assistant", "Same unsupported completion answer");
+    const settled = decideTurn(s, policy);
     assert(settled.action == TurnAction.settle && settled.taskStatus == "active",
-        "settling an open plan reported it complete or failed the turn");
+        "settling an open plan reported it complete, failed or kept working");
+    assert(settled.guidance.length == 0,
+        "settling an open plan carried an automatic continuation");
     const wire = projectRequestMessages(s);
     foreach (message; wire)
         assert(message.content.indexOf(planContinuationMarker) < 0,
-            "a superseded continuation filled the next working context");
-    assert(s.messages.length == 1 + 3 + continuations,
-        "bounded continuation deleted saved history");
+            "a plan continuation filled the next context after a final answer");
+    assert(s.messages.length == 2,
+        "a final answer injected hidden continuation work");
     assert(decideTurn(s, policy).action == TurnAction.settle,
         "A settled open plan restarted without user input");
     policy.cancelled = true;

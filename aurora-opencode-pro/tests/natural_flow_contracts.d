@@ -38,11 +38,9 @@ void main()
     assert(decision.taskStatus == "completed", decision.taskStatus);
     assert(decision.guidance.length == 0, "no invented guidance");
 
-    // A delivered reply must not walk away from the plan it recorded for this
-    // request. While rows remain open the turn gets the bounded continuation
-    // rounds, then settles with the task still active for Continue. Before this
-    // was wired, the reply ended the turn and the next request inherited a
-    // stale checklist.
+    // A delivered reply settles. An open checklist stays recorded as active
+    // unfinished work for the user's Continue action, never an automatic new
+    // round after the final answer.
     ChatSession planned;
     ChatMessage planRequest; planRequest.id = "p1"; planRequest.role = "user";
     planRequest.content = "Implement the parser and verify it.";
@@ -56,35 +54,16 @@ void main()
     planned.taskSteps = [TaskStep("Update the parser", "completed", "edit", "edit"),
         TaskStep("Run the parser tests", "pending", "verify", "verify")];
     auto openPlan = decideTurn(planned, turn);
-    assert(openPlan.action == TurnAction.request,
-        "A reply with an open recorded plan settled the turn");
-    assert(openPlan.guidance.indexOf("Plan continuation: unfinished steps") == 0,
-        "The continuation did not carry the bounded plan marker: " ~ openPlan.guidance);
-    assert(openPlan.guidance.indexOf("Run the parser tests") >= 0,
-        "The continuation did not name the open step");
-    assert(openPlan.guidance.indexOf("narrows the scope") < 0,
-        "An ordinary request was described as a scope change");
-    ChatMessage continuation; continuation.role = "user"; continuation.internal = true;
-    continuation.id = "p2"; continuation.parentId = "pa1"; continuation.content = openPlan.guidance;
-    ChatMessage secondReply; secondReply.id = "pa2"; secondReply.parentId = "p2";
-    secondReply.role = "assistant"; secondReply.content = "The tests are still pending.";
-    planned.messages ~= continuation; planned.messages ~= secondReply;
-    planned.activeLeafId = "pa2";
-    auto repeated = decideTurn(planned, turn);
-    assert(repeated.action == TurnAction.request,
-        "The first ignored continuation was not repeated");
-    ChatMessage finalContinuation; finalContinuation.role = "user"; finalContinuation.internal = true;
-    finalContinuation.id = "p3"; finalContinuation.parentId = "pa2";
-    finalContinuation.content = repeated.guidance;
-    ChatMessage finalReply; finalReply.id = "pa3"; finalReply.parentId = "p3";
-    finalReply.role = "assistant"; finalReply.content = "I am stopping here.";
-    planned.messages ~= finalContinuation; planned.messages ~= finalReply;
-    planned.activeLeafId = "pa3";
-    auto capped = decideTurn(planned, turn);
-    assert(capped.action == TurnAction.settle,
-        "The plan continuation must stay bounded");
-    assert(capped.taskStatus == "active",
+    assert(openPlan.action == TurnAction.settle,
+        "A final reply auto-started another round for its open plan");
+    assert(openPlan.taskStatus == "active",
         "An open plan settled as completed");
+    assert(openPlan.guidance.length == 0,
+        "A settled reply carried an automatic continuation: " ~ openPlan.guidance);
+    assert(planned.messages.length == 3,
+        "A hidden continuation was appended after the final reply");
+    assert(decideTurn(planned, turn).action == TurnAction.settle,
+        "An open plan restarted without new user input");
 
     // A completed plan, and a direct question, still settle immediately.
     ChatSession done;
@@ -107,20 +86,21 @@ void main()
         TaskStep("Run the parser tests", "pending", "verify", "verify")];
     assert(decideTurn(asked, turn).action == TurnAction.settle,
         "A direct question was turned into another work round");
-    // A checklist restored from an earlier turn is the same task's plan, so it
-    // is enforced too; abandoning it was the reported stale-plan ending.
+    // An open checklist restored from an earlier turn still marks the task as
+    // unfinished, but does not restart the settled turn on its own.
     ChatSession restored;
     restored.messages = [planRequest, planReply];
     restored.activeLeafId = "pa1";
     restored.taskSteps = [TaskStep("Update the parser", "completed", "edit", "edit"),
         TaskStep("Run the parser tests", "pending", "verify", "verify")];
     const restoredDecision = decideTurn(restored, turn);
-    assert(restoredDecision.action == TurnAction.request &&
-        restoredDecision.guidance.indexOf("Plan continuation: unfinished steps") == 0,
-        "A plan from an earlier turn was abandoned at settle");
+    assert(restoredDecision.action == TurnAction.settle &&
+        restoredDecision.taskStatus == "active" &&
+        restoredDecision.guidance.length == 0,
+        "A plan from an earlier turn settled completed or auto-restarted");
 
-    // A scope change must reconcile stale outcomes, not carry them beside the
-    // new work (the reported old Pro step).
+    // A scope change also settles the reply while keeping the open checklist
+    // active for an explicit Continue.
     ChatSession narrowed;
     ChatMessage narrowedRequest; narrowedRequest.id = "n1"; narrowedRequest.role = "user";
     narrowedRequest.content = "Leave Aurora OpenCode Pro alone; finish the Lite widget alignment.";
@@ -130,9 +110,10 @@ void main()
     narrowed.activeLeafId = "na1";
     narrowed.taskSteps = [TaskStep("Align the Lite widgets", "pending", "align", "edit")];
     const narrowedDecision = decideTurn(narrowed, turn);
-    assert(narrowedDecision.action == TurnAction.request &&
-        narrowedDecision.guidance.indexOf("narrows the scope") >= 0,
-        "A scope change did not ask to reconcile stale outcomes: " ~ narrowedDecision.guidance);
+    assert(narrowedDecision.action == TurnAction.settle &&
+        narrowedDecision.taskStatus == "active" &&
+        narrowedDecision.guidance.length == 0,
+        "A scope change auto-started another round or settled completed");
 
     // Stop and queued steering remain explicit user boundaries.
     turn.cancelled = true;

@@ -894,6 +894,7 @@ bool controlInstructionText(string text)
         "Completion handoff requested",
         "The user resumed the",
         "The user started the",
+        "The user replaced the",
         "The user updated the"])
         if (value.startsWith(prefix)) return true;
     return false;

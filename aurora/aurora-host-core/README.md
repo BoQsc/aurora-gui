@@ -31,7 +31,9 @@ place while their type/component/props/surface-spec identity matches. Successful
 reloads emit `sceneReloaded`; `live_scene_app` calls
 `on_scene_reloaded(host, state)` when defined, otherwise `restore(host, state)`.
 Failed or partial scene writes are retried within a bounded window without
-advancing the accepted timestamp.
+advancing the accepted timestamp. Nested containers auto-size from their
+measured children when their main-axis size is unset; hover tooltips on nested
+nodes are re-registered after reload and an open tooltip overlay is cleared.
 
 Remaining boundary: when a custom component's name/props or a surface's
 spec/path changes, or a node's type changes, a new widget instance is created

@@ -57,6 +57,28 @@ public bool goalIsAnswerOnly(string goal)
     return false;
 }
 
+/// Open-ended goals name a quality, experience or unbounded condition rather
+/// than a concrete deliverable. They need real exploration and an independent
+/// satisfaction assessment before completion is credible.
+public bool goalIsOpenEnded(string goal)
+{
+    import std.string : split;
+    const words = goal.strip.toLower.split().join(" ");
+    if (!words.length) return false;
+    foreach (phrase; [
+            "complete what's needed", "what's needed", "work until",
+            "whatever it takes", "as good as possible", "best possible",
+            "good enough", "fix whatever", "find and fix", "explore",
+            "exploration", "care about", "works well", "work well",
+            "feels right", "feel right", "user experience", "ease of use"])
+        if (words.canFind(phrase)) return true;
+    if (matchFirst(words, regex(
+            `\b(?:naturalness|usable|usability|polish(?:ed)?|delight(?:ful)?|intuitive|seamless|robust|reliable|reliability|quality|thoughtful|caring|satisfying|beautiful|friendly|pleasant|nicer?|great|excellent|improv\w*|better|cleanup|clean\s+up)\b`)).length)
+        return true;
+    return matchFirst(words, regex(`\bnatural\b`)).length > 0 &&
+        !matchFirst(words, regex(`\bnatural\s+(?:language|language\s+processing)\b`)).length;
+}
+
 /// The reply the user asked for is already delivered on the active branch, so an
 /// answer-shaped goal is finished rather than interrupted. A tool-call turn or a
 /// failed reply is not a delivered answer.
@@ -313,13 +335,18 @@ public bool goalOutstandingWork(const ref ChatSession session)
 public string goalPromptBlock(const ref ChatSession session)
 {
     if (!session.goal.length) return "";
-    return "\n# Persistent goal\nStatus: " ~ session.goalStatus ~ "\nGoal: " ~ session.goal ~ "\n";
+    auto block = "\n# Persistent goal\nStatus: " ~ session.goalStatus ~ "\nGoal: " ~ session.goal ~ "\n";
+    if (goalIsOpenEnded(session.goal)) block ~= openEndedGoalInstruction ~ "\n";
+    return block;
 }
 
 /// Text appended as a hidden user turn when an active goal needs another turn.
 public string goalContinuationInstruction(const ref ChatSession session)
 {
-    return goalContinuationHeader(session) ~ "The user outcome remains open. Continue from the recorded scope, evidence and dependencies; assess delivery when it is achieved.";
+    auto instruction = goalContinuationHeader(session) ~
+        "The user outcome remains open. Continue from the recorded scope, evidence and dependencies; assess delivery when it is achieved.";
+    if (goalIsOpenEnded(session.goal)) instruction ~= openEndedGoalInstruction;
+    return instruction;
 }
 
 /// A resumed or started goal must take the next concrete action, not replay
@@ -340,8 +367,11 @@ public string goalResumeInstruction(const ref ChatSession session)
         : "Assess what actually remains and take the next concrete action. ";
     text ~= "Do not restate, summarize or repeat any earlier answer; work from new evidence or make the smallest verifiable step. " ~
         "If the goal is genuinely finished, call goal_complete with the current evidence instead of answering again.";
+    if (goalIsOpenEnded(session.goal)) text ~= openEndedGoalInstruction;
     return text;
 }
+
+public enum openEndedGoalInstruction = " This is an open-ended goal: explore multiple real scenarios and alternatives, record at least two distinct exploration probes with concrete tool evidence, and before calling goal_complete include exploration[] and satisfaction{goal, met, assessment, evidence}. Do not exclude known limitations or scope boundaries as outside scope; resolve them or record an evidenced user-approved dependency.";
 
 /// How many prose-only turns the goal may spend without a useful tool action.
 /// Codex suppresses the next automatic continuation when a continuation turn
@@ -659,6 +689,145 @@ private bool declaresDeferredWork(string text)
     return open(negativePattern, false) || open(positivePattern, true);
 }
 
+private string goalStringField(const ref JSONValue value, string key)
+{
+    if (value.type != JSONType.object) return "";
+    if (auto found = key in value.object)
+        if (found.type == JSONType.string) return found.str.strip();
+    return "";
+}
+
+private bool exploratoryProof(string proof)
+{
+    return proof == "research" || proof == "action" ||
+        proof.startsWith("verify|") || proof.startsWith("verify-current|") ||
+        proof.startsWith("verify-settled|");
+}
+
+private string normalizedGoalText(string text)
+{
+    import std.string : split;
+    return text.strip.toLower.split().join(" ");
+}
+
+/// An open-ended goal cannot be narrowed by its own completion assessment.
+/// Known limits and scope exclusions must be resolved or recorded as an
+/// explicit user decision/dependency instead of self-waived.
+private bool declaresScopeExclusion(string text)
+{
+    const plain = text.toLower.replace("*", "").replace("_", " ").splitLines.join(" ");
+    enum pattern =
+        `\b(?:outside|out\s+of|beyond)\s+(?:the\s+|this\s+|our\s+)?(?:goal\s+|task\s+)?scope\b|` ~
+        `\bnot\s+(?:in|within|part\s+of)\s+(?:the\s+|this\s+|our\s+)?(?:goal\s+|task\s+)?scope\b|` ~
+        `\b(?:not\s+part\s+of|excluded\s+from)\s+(?:the\s+|this\s+)?(?:goal|scope|task)\b|` ~
+        `\b(?:documented|remaining)\s+boundar(?:y|ies)\b|` ~
+        `\b(?:known|remaining|documented)\s+limitations?\b`;
+    foreach (found; matchAll(plain, regex(pattern)))
+    {
+        const position = found.pre.length;
+        const end = position + found.hit.length;
+        if (clauseNegatedBefore(plain, position)) continue;
+        if (declaredNoneAfter(plain, end)) continue;
+        return true;
+    }
+    return false;
+}
+
+private string openEndedGoalError(const ref ChatSession session,
+    const ref JSONValue value, string summary)
+{
+    import auroraopencode.taskflow : taskEvidenceIndex;
+    const minProbes = 2;
+    const recorded = taskEvidenceIndex(session, false);
+    auto exploration = "exploration" in value.object;
+    if (exploration is null || exploration.type != JSONType.array ||
+        exploration.array.length < minProbes)
+        return "Open-ended goals require exploration evidence: include an exploration array " ~
+            "with at least 2 distinct probes. Each probe must name the question, what was tried, " ~
+            "what was observed, and successful tool-call IDs.";
+    bool[string] probeKeys;
+    bool[string] explorationEvidence;
+    foreach (entry; exploration.array)
+    {
+        if (entry.type != JSONType.object)
+            return "Each exploration probe must be an object with question, probe, observation and evidence.";
+        const question = goalStringField(entry, "question");
+        const probe = goalStringField(entry, "probe");
+        const observation = goalStringField(entry, "observation");
+        if (!question.length || !probe.length || !observation.length)
+            return "Each exploration probe requires non-empty question, probe and observation text.";
+        auto evidence = "evidence" in entry.object;
+        if (evidence is null || evidence.type != JSONType.array || !evidence.array.length)
+            return "Exploration probe evidence must name at least one successful observation or check tool-call ID.";
+        bool useful;
+        foreach (item; evidence.array)
+        {
+            if (item.type != JSONType.string || !item.str.strip.length)
+                return "Exploration probe evidence must contain successful recorded tool-call IDs.";
+            const id = item.str.strip;
+            auto recordedProof = id in recorded;
+            if (recordedProof is null)
+                return "Exploration probe evidence '" ~ id ~ "' is not a successful recorded result on the active task.";
+            if (exploratoryProof(*recordedProof)) useful = true;
+            explorationEvidence[id] = true;
+        }
+        if (!useful)
+            return "Each exploration probe must cite an observation, action or check result, not only edits or bookkeeping.";
+        probeKeys[(question ~ "\n" ~ probe).toLower] = true;
+    }
+    if (probeKeys.length < minProbes)
+        return "Open-ended goals require at least 2 distinct exploration probes, each recording a different question and probe.";
+    if (explorationEvidence.length < minProbes)
+        return "Exploration probes must cite at least 2 distinct successful evidence IDs rather than repeating one receipt.";
+
+    auto satisfaction = "satisfaction" in value.object;
+    if (satisfaction is null || satisfaction.type != JSONType.object)
+        return "Open-ended goals require an independent satisfaction assessment: include " ~
+            "satisfaction{goal, met, assessment, evidence} grounded in the exploration probes.";
+    const claimedGoal = goalStringField(*satisfaction, "goal");
+    if (normalizedGoalText(claimedGoal) != normalizedGoalText(session.goal))
+        return "satisfaction.goal must quote the original goal wording; an open-ended goal cannot be redefined by the completion assessment.";
+    auto met = "met" in (*satisfaction).object;
+    if (met is null || met.type != JSONType.true_)
+        return "satisfaction.met must be true; an open-ended goal cannot complete while satisfaction is unmet or unassessed.";
+    const assessment = goalStringField(*satisfaction, "assessment");
+    if (!assessment.length)
+        return "satisfaction requires a concrete assessment against the original goal wording.";
+    auto satisfactionEvidence = "evidence" in (*satisfaction).object;
+    if (satisfactionEvidence is null || satisfactionEvidence.type != JSONType.array ||
+        !satisfactionEvidence.array.length)
+        return "satisfaction.evidence must cite exploration or check evidence supporting the goal assessment.";
+    bool linked;
+    foreach (entry; satisfactionEvidence.array)
+    {
+        if (entry.type != JSONType.string || !entry.str.strip.length)
+            return "satisfaction.evidence must contain successful recorded tool-call IDs.";
+        const id = entry.str.strip;
+        if ((id in recorded) is null)
+            return "satisfaction evidence '" ~ id ~ "' is not a successful recorded result on the active task.";
+        if (id in explorationEvidence) linked = true;
+    }
+    if (!linked)
+        return "satisfaction.evidence must include at least one recorded exploration probe ID so the assessment is grounded in actual exploration.";
+
+    string assessmentContext = summary ~ "\n" ~ assessment ~ "\n" ~ currentAnswerProse(session);
+    auto review = "review" in value.object;
+    if (review !is null && review.type == JSONType.object)
+        assessmentContext ~= "\n" ~ goalStringField(*review, "assessment");
+    auto coverage = "coverage" in value.object;
+    if (coverage !is null && coverage.type == JSONType.array)
+        foreach (row; coverage.array)
+            if (row.type == JSONType.object)
+                assessmentContext ~= "\n" ~ goalStringField(row, "outcome");
+    if (declaresUnmetGoal(assessmentContext) || declaredUnfinishedWork(assessmentContext).length ||
+        declaresDeferredWork(assessmentContext))
+        return "satisfaction.assessment still reports unresolved, deferred or unmet work; the open-ended goal remains active.";
+    if (declaresScopeExclusion(assessmentContext))
+        return "Open-ended goals cannot close by excluding a known limitation or part of the goal as outside scope. " ~
+            "Resolve that boundary, or record an explicit user-approved scope decision or evidenced dependency first.";
+    return "";
+}
+
 private enum goalResumeLead = "The user resumed the saved persistent goal.";
 private enum goalStartLead = "The user started the saved persistent goal again.";
 private enum goalReplaceLead = "The user replaced the persistent goal.";
@@ -898,6 +1067,11 @@ public string goalCompletionError(const ref ChatSession session, string argument
                 "deferred, postponed or not yet implemented. Finish that work with tools and " ~
                 "verify it, then call goal_complete again. The persistent goal never completes " ~
                 "with deferred work.";
+    }
+    if (goalIsOpenEnded(session.goal))
+    {
+        const openEndedError = openEndedGoalError(session, value, field("summary"));
+        if (openEndedError.length) return openEndedError;
     }
     if (taskCompletionNeeded(session) && !taskCompletionValid(session))
     {

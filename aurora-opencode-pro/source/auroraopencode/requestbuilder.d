@@ -17,12 +17,15 @@ import auroraopencode.controlhistory : controlHistoryBoundary,
 // Wire projection is independent of widgets, settings, and provider I/O.
 /// A control record that can open the current automatic turn: a goal resume or
 /// continuation, an output-recovery directive, or progress guidance. Task-state
-/// checkpoints and compaction boundaries are history, not instructions.
+/// checkpoints, compaction boundaries and retired plan-reconciliation
+/// checkpoints are history, not live instructions.
 private bool liveControlInstruction(const ref ChatMessage message)
 {
     if (!message.internal || message.images.length) return false;
     if (message.content.startsWith(durableTaskCheckpointPrefix) ||
-        message.content.startsWith(controlHistoryBoundary)) return false;
+        message.content.startsWith(controlHistoryBoundary) ||
+        message.content.startsWith("Plan progress checkpoint: ") ||
+        message.content.startsWith("Plan review reminder: ")) return false;
     return turnControlState(message);
 }
 

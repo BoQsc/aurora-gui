@@ -41,14 +41,12 @@ int main()
     {
         append(s, "assistant", "Everything is now fixed " ~ to!string(attempt));
         auto d = decideTurn(s,p);
-        // A reworded completion does not close the open outcome: the turn gets
-        // the bounded plan-continuation rounds instead of settling on a stale
-        // checklist.
-        assert(d.action == TurnAction.request &&
-            d.guidance.indexOf("Plan continuation: unfinished steps") == 0 &&
+        // A reworded completion does not close the open outcome, and it settles
+        // without auto-starting another work round.
+        assert(d.action == TurnAction.settle &&
+            d.guidance.length == 0 &&
             d.taskStatus != "completed",
             "A reworded completion closed an unresolved outcome");
-        append(s, "user", d.guidance, true);
         // New files, successful reads, edits and changed prose do not resolve
         // the selection outcome or erase the recovery interval.
         append(s,"tool","Different source " ~ to!string(attempt),false,"read");

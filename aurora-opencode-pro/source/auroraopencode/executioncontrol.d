@@ -426,9 +426,29 @@ ExecutionState executionState(const ref ChatSession session, bool strictPlan = f
         session.contract.currentIntent == "analysis" || session.contract.currentIntent == "clarification";
     state.verificationRequired = session.verificationStatus == "required" || session.verificationStatus == "failed" ||
         (responseScope && turnHasArtifactEdit(session) && !state.verified);
+    // A recorded plan with every outcome completed is finished work. Its
+    // update_plan completion passed the receipt check when it was recorded;
+    // legacy snapshots and restored checklists keep that position instead of
+    // asking for Continue after the answer. Required work items still count.
+    bool recordedPlan, openRecordedPlan;
+    foreach (step; session.taskSteps)
+    {
+        recordedPlan = true;
+        if (step.status != "completed") openRecordedPlan = true;
+    }
+    foreach (plan; session.nestedPlans)
+        foreach (step; plan.steps)
+        {
+            recordedPlan = true;
+            if (step.status != "completed") openRecordedPlan = true;
+        }
+    foreach (item; session.contract.workItems)
+        if (item.required && item.step.status != "completed") openRecordedPlan = true;
+    const completedPlan = recordedPlan && !openRecordedPlan;
     state.actionMissing = session.contract.id.length &&
         session.contract.intent != "analysis" && session.contract.intent != "clarification" &&
-        session.contract.intent != "conversation" && !taskHasActionEvidence(session);
+        session.contract.intent != "conversation" && !taskHasActionEvidence(session) &&
+        !completedPlan;
     if (state.actionMissing) state.remaining ~= "Perform the requested action; source inspection or compilation alone does not establish the requested behavior.\n";
     if (state.verificationRequired && missingVerificationInput(session).length)
         state.remaining ~= "Restore the missing tracked verification input: " ~ missingVerificationInput(session) ~ "\n";

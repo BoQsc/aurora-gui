@@ -54,7 +54,8 @@ public string currentResponseRequest(const ref ChatSession session)
 public string durableTaskPrompt(const ref ChatSession session,
     bool nestedEnabled, bool includeRecentEvidence = true)
 {
-    import auroraopencode.taskstate : taskStateContext;
+    import auroraopencode.taskcontext : taskContext, taskExcerpt;
+    import auroraopencode.taskstate : taskScopeIds;
     import auroraopencode.goalmode : goalContinuationActive;
     // A conversation with no recorded task owns no state block. Emitting one
     // anyway put an internal checkpoint ahead of the human's answer contract
@@ -62,7 +63,6 @@ public string durableTaskPrompt(const ref ChatSession session,
     if (session.objective.length == 0 && session.taskSteps.length == 0 &&
         session.nestedPlans.length == 0 && session.verificationStatus.length == 0 &&
         session.goal.length == 0 && session.contract.id.length == 0) return "";
-    auto state = taskStateContext(session);
     const current = latestActualUserRequest(session);
     // Re-presenting an already answered side request as the current deliverable
     // makes the model answer it again on every resume. Only an unanswered
@@ -70,8 +70,21 @@ public string durableTaskPrompt(const ref ChatSession session,
     // goal without replaying its answer.
     const sideRequestAnswered = goalContinuationActive(session) ||
         (goalActive(session) && current.length && !workRestrictionRequest(current) && goalAnswerDelivered(session));
-    if (current.length && !sideRequestAnswered)
-        state ~= "Current request: " ~ checkpointSnippet(current, 2200) ~ "\n";
+    auto state = appender!string();
+    state.put("\n# Current task\n");
+    foreach (id; taskScopeIds(session))
+        foreach (index; activeMessagePath(session))
+        {
+            const ref message = session.messages[index];
+            if (message.id != id) continue;
+            state.put("User scope " ~ id ~ ": " ~ taskExcerpt(message.content, 2200) ~ "\n");
+            break;
+        }
+    state.put(taskContext(session, current, nestedEnabled, 12_000,
+        includeRecentEvidence, !sideRequestAnswered));
+    if (current.length && !sideRequestAnswered &&
+        state.data.indexOf("Current request: ") < 0)
+        state.put("Current request: " ~ checkpointSnippet(current, 2200) ~ "\n");
     if (sideRequestAnswered)
         state ~= "The user's latest request has already been answered in this conversation. Do not repeat that answer. " ~
             (session.goal.length
@@ -111,7 +124,7 @@ public string durableTaskPrompt(const ref ChatSession session,
                 "Preserve applicable requirements; complete the deliverable and its relevant checks before the " ~
                 "final reply.\n";
     }
-    return state;
+    return state.data;
 }
 
 /// Start the streaming request for the current session history. When

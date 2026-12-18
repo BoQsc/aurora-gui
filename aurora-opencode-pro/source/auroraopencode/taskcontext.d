@@ -43,7 +43,8 @@ private bool durableUserRule(string text)
 
 /// A bounded projection, never a mutation of the durable task or its history.
 string taskContext(const ref ChatSession session, string request, bool nested,
-    size_t budget = 12_000, bool includeRecentEvidence = true)
+    size_t budget = 12_000, bool includeRecentEvidence = true,
+    bool includeCurrentRequest = true)
 {
     auto output = appender!string();
     void line(string label, string value, size_t limit)
@@ -61,7 +62,8 @@ string taskContext(const ref ChatSession session, string request, bool nested,
             session.goal == session.objective ? "Same as objective above." : goalExcerpt(session.goal, goalLimit), goalLimit);
     if (session.contract.requestedOutcome != session.objective && session.contract.requestedOutcome != session.goal)
         line("Requested outcome: ", goalExcerpt(session.contract.requestedOutcome, goalLimit), goalLimit);
-    if (request != session.objective && request != session.goal && request != session.contract.requestedOutcome)
+    if (includeCurrentRequest && request != session.objective &&
+        request != session.goal && request != session.contract.requestedOutcome)
         line("Current request: ", goalExcerpt(request, goalLimit), goalLimit);
     // A goal's original wording may say a fact is missing. Preserve the actual
     // later user replies, rather than asking the model to infer those facts

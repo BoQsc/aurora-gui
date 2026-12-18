@@ -90,11 +90,11 @@ void dispute(ref ChatSession s, string text)
     assert(s.verificationStatus == "required" && !taskHasActionEvidence(s) &&
         disputed.taskStatus != "completed",
         "A revised checklist or repeated final answer completed disputed work");
-    // The checklist is still open, so the disputed turn must continue it
-    // instead of settling and leaving the stale plan behind.
-    assert(disputed.action == TurnAction.request &&
-        disputed.guidance.canFind("Plan continuation: unfinished steps"),
-        "A disputed final answer did not continue its open plan");
+    // The checklist is still open, so the task stays active for Continue; the
+    // settled reply must not auto-start another round after the final answer.
+    assert(disputed.action == TurnAction.settle &&
+        disputed.guidance.length == 0 && disputed.taskStatus == "active",
+        "A disputed final answer auto-continued or reported the open plan complete");
 }
 
 int main(string[] args)

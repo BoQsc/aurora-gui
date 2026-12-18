@@ -332,7 +332,10 @@ in place while their type/component/props/surface-spec identity matches.
 Successful reloads emit `EVENT {"event":"sceneReloaded"}`.
 Invalid scene edits are reported on stderr, retried within a short bounded
 window for the same timestamp, and leave the previous tree visible. `setIcon`
-replaces the live window icon from a base64 ICO until the next reload.
+replaces the live window icon from a base64 ICO until the next reload. Nested
+containers auto-size from their measured children when no explicit main-axis
+size is given, and nested hover tooltips are re-registered and cleared across
+reload.
 
 Canvas and surface nodes opt into events with `"events":["pointer","key","tick"]`.
 Pointer events report local `x`/`y`, button, and modifiers; wheel events also

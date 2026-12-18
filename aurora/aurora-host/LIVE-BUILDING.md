@@ -78,7 +78,10 @@ browser is a later UI addition, not a runtime dependency.
   `onAfterApply` assignments still win over preserved runtime values. Image,
   separator, component and surface widgets are reused in place while their
   type/component/props/surface-spec identity is compatible; changing that
-  identity recreates the widget and restores generic keyed state.
+  identity recreates the widget and restores generic keyed state. Nested
+  containers auto-size from their measured children when no explicit main-axis
+  size is set, and nested child tooltips are re-registered on reload with any
+  open tooltip overlay cleared.
 - Custom D widgets and host components still require a host rebuild. Apps that
   need live UI code should use a `host.module` component instead; it draws
   through a stable C ABI and swaps generations without closing the window. See
@@ -207,3 +210,7 @@ python -B tools/live_cli.py '{"command":"shutdown"}'
   name/props change (or a surface whose spec/path changes) gets a new widget
   instance, so component-internal or mapping state outside the generic keyed
   state is not retained across that identity change.
+- Hover tooltips are re-registered on reload and any open tooltip overlay is
+  cleared before the reconciled scene is presented. Nested container intrinsic
+  sizing and nested tooltip hover/reload behavior are covered by the reload
+  contract.

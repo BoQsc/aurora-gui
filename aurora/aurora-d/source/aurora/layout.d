@@ -146,16 +146,29 @@ class Box : Panel
             _spacing * (cast(int) visibleChildren.length - 1));
         const availableCross = maxInt(0, (horizontal ? bounds().height : bounds().width) -
             (horizontal ? _padding.top + _padding.bottom : _padding.left + _padding.right));
+        const childAvailable = Size(
+            maxInt(0, bounds().width - _padding.left - _padding.right),
+            maxInt(0, bounds().height - _padding.top - _padding.bottom));
 
         int fixedSize;
         int flexCount;
         double totalFlex = 0.0;
+        int[] resolvedMain;
+        resolvedMain.reserve(visibleChildren.length);
         foreach (child; visibleChildren)
         {
             const hints = child.layoutHints();
             const preferred = horizontal ? hints.preferredWidth : hints.preferredHeight;
             const minimum = horizontal ? hints.minWidth : hints.minHeight;
-            fixedSize += maxInt(minimum, preferred >= 0 ? preferred : minimum);
+            int mainSize = maxInt(minimum, preferred >= 0 ? preferred : minimum);
+            if (preferred < 0 && hints.flex <= 0.0)
+            {
+                const measured = child.measure(childAvailable);
+                mainSize = maxInt(minimum,
+                    horizontal ? measured.width : measured.height);
+            }
+            resolvedMain ~= mainSize;
+            fixedSize += mainSize;
             if (hints.flex > 0.0)
             {
                 totalFlex += hints.flex;
@@ -168,9 +181,7 @@ class Box : Panel
         foreach (index, child; visibleChildren)
         {
             const hints = child.layoutHints();
-            const preferred = horizontal ? hints.preferredWidth : hints.preferredHeight;
-            const minimum = horizontal ? hints.minWidth : hints.minHeight;
-            int mainSize = maxInt(minimum, preferred >= 0 ? preferred : minimum);
+            int mainSize = resolvedMain[index];
             if (hints.flex > 0.0 && totalFlex > 0.0)
             {
                 // Give the final flexible child the exact remainder so integer
@@ -189,7 +200,15 @@ class Box : Panel
             {
                 const preferredCross = horizontal ? hints.preferredHeight : hints.preferredWidth;
                 const minimumCross = horizontal ? hints.minHeight : hints.minWidth;
-                crossSize = maxInt(minimumCross, preferredCross >= 0 ? preferredCross : minimumCross);
+                int desiredCross;
+                if (preferredCross >= 0)
+                    desiredCross = preferredCross;
+                else
+                {
+                    const measured = child.measure(childAvailable);
+                    desiredCross = horizontal ? measured.height : measured.width;
+                }
+                crossSize = maxInt(minimumCross, desiredCross);
                 crossSize = crossSize < availableCross ? crossSize : availableCross;
             }
 

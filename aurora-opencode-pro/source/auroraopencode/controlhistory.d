@@ -80,7 +80,8 @@ bool turnControlState(const ref ChatMessage message)
     foreach (prefix; ["Execution recovery:", "Execution obstacle:", "Persistent goal continuation:", "Continuation request:",
         "Proactive action checkpoint:", "Agent output recovery:",
         "Execution diagnosis checkpoint:", "Completion handoff requested:",
-        "The user resumed the", "The user started the", "The user updated the"])
+        "The user resumed the", "The user started the",
+        "The user replaced the", "The user updated the"])
         if (message.content.startsWith(prefix)) return true;
     return false;
 }

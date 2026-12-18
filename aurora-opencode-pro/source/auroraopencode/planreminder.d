@@ -1,19 +1,14 @@
 module auroraopencode.planreminder;
 
 import auroraopencode.core : ChatSession, ChatMessage, activeMessagePath;
-import auroraopencode.requestintent : answerOnlyRequest, workRestrictionRequest;
 import auroraopencode.toolprogresspolicy : isMutatingTool;
-import std.algorithm : canFind;
-import std.string : startsWith, toLower;
+import std.string : startsWith;
 
 enum planReminderMarker = "Planning reminder: ";
-// A recorded plan is the model's own commitment for this request. Ending the
-// turn with steps still open used to be legal because plans were advisory, so
-// a final answer could walk away from half the checklist. The first round is
-// spent on finishing or reconciling it; the cap keeps a repeating answer from
-// looping forever.
+// Historical control marker kept so saved conversations still classify old
+// plan-continuation rounds as internal control history. A settling reply no
+// longer starts one: open steps stay recorded as active work for Continue.
 enum planContinuationMarker = "Plan continuation: unfinished steps\n";
-enum planContinuationLimit = 2;
 // An investigation reminder that waits for the whole exploration budget is
 // already too late to shape the work. Two meaningful observations are enough
 // to know whether the task needs a plan, and a repeat keeps an ignored
@@ -106,95 +101,6 @@ private bool planHasIncompleteWork(const ref ChatSession session)
 
 /// The open steps of the current plan, newest wording first so the reply can
 /// name what is actually missing instead of repeating a generic instruction.
-private string[] openPlanSteps(const ref ChatSession session)
-{
-    string[] open;
-    foreach (step; session.taskSteps)
-        if (step.status != "completed")
-            open ~= (step.id.length ? step.id ~ ": " : "") ~ step.text;
-    foreach (plan; session.nestedPlans)
-        foreach (step; plan.steps)
-            if (step.status != "completed")
-                open ~= (step.id.length ? step.id ~ ": " : "") ~ step.text;
-    return open;
-}
-
-/// Continuations already spent in this turn. The marker records the advisory
-/// round, so the decision is stable across requests instead of recomputing an
-/// invisible budget.
-int planContinuationsThisTurn(const ref ChatSession session)
-{
-    int count;
-    foreach (index; activeMessagePath(session))
-    {
-        const ref message = session.messages[index];
-        if (message.role == "user" && !message.internal) count = 0;
-        else if (message.internal && message.role == "user" &&
-            message.content.startsWith(planContinuationMarker)) ++count;
-    }
-    return count;
-}
-
-/// True while the reply must not settle on a plan for this task that still has
-/// open steps. The plan may have been recorded in an earlier turn; it is the
-/// same task's checklist, so the bounded continuation keeps it from being
-/// abandoned. A direct question still gets its answer, and a completed plan
-/// never gates.
-bool planContinuationDue(const ref ChatSession session)
-{
-    if (!planHasIncompleteWork(session)) return false;
-    if (planContinuationsThisTurn(session) >= planContinuationLimit) return false;
-    string request;
-    foreach (index; activeMessagePath(session))
-    {
-        const ref message = session.messages[index];
-        if (message.role == "user" && !message.internal) request = message.content;
-    }
-    // A question or an explain-only restriction answers where it stands; it
-    // cannot be turned into another work round by an open checklist.
-    if (request.length && (answerOnlyRequest(request) || workRestrictionRequest(request))) return false;
-    return true;
-}
-
-string planContinuationText(const ref ChatSession session)
-{
-    string steps;
-    foreach (step; openPlanSteps(session))
-    {
-        if (steps.length < 900) steps ~= "- " ~ step ~ "\n";
-    }
-    string request;
-    foreach (index; activeMessagePath(session))
-    {
-        const ref message = session.messages[index];
-        if (message.role == "user" && !message.internal) request = message.content;
-    }
-    // A scope change leaves outcomes from the earlier scope behind. The model
-    // must remove them deliberately (update_plan requires an explanation) or it
-    // will carry an obsolete Pro step beside the new work.
-    const narrowed = request.length && scopeNarrowedRequest(request);
-    return planContinuationMarker ~
-        "The reply is settling while its recorded plan still has open steps:\n" ~ steps ~
-        (narrowed ? "The current request narrows the scope: remove outcomes that no longer belong " ~
-            "(update_plan requires an explanation for dropping an unfinished outcome) and mark the actual outcomes done. " : "") ~
-        "Finish them, or call update_plan to mark what is actually done and record a concrete blocker for what is not. " ~
-        "Do not drop a step that is still required and do not describe the task as complete. " ~
-        "The plan is a tool: keep it current rather than adding bookkeeping steps.";
-}
-
-/// The user changed or narrowed the task's scope. The phrase list is a hint for
-/// reconciliation, never a gate: an ordinary request still follows the same
-/// bounded continuation.
-private bool scopeNarrowedRequest(string text)
-{
-    const value = " " ~ text.toLower ~ " ";
-    foreach (phrase; [" leave ", " alone ", " untouched ", " out of scope ",
-            " don't touch ", " dont touch ", " do not touch ", " without touching ",
-            " only ", " exclude ", " excluding ", " no changes to ", " keep it as is "])
-        if (value.canFind(phrase)) return true;
-    return false;
-}
-
 /// Remind after the initial investigation, after the first change when no plan
 /// exists, and again while the reminder is ignored. A recorded plan with
 /// unfinished steps is also reconciled after a long run of tool results.
