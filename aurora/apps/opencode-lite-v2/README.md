@@ -179,6 +179,27 @@ workflow failure.
 - Tests that need separate hosts: use a distinct `--instance-group`,
   `--no-activate`, and `--start-minimized`; never the production instance group.
 
+### Agent / automation preflight
+
+- First check for a running live host without opening a window:
+  `python -B tools/live_v2_check.py` (control port 8792) or send a control
+  `ping`. If it is running, attach to it and keep its PID/window alive.
+- If none is running, announce **one** launch and start it once in the
+  background (`background=true`, `allowSourceBackground=true`) with
+  `python -B tools/run_live.py`, or keep the user's single-instance host open.
+  Do not pass `--no-single-instance`, `--allow-duplicate-instance`,
+  `--no-activate`, or `--start-minimized` for a visible development window, and
+  do not launch `build/aurora-opencode-lite-v2-host.exe` directly for each
+  check.
+- Iterate while that window stays open: scene edits reload live; rebuild only
+  the changed UI DLL or controller plugin, or run `tools/live_dev.py` to watch
+  and rebuild automatically.
+- Inspect through the control channel (`tree`, `getBounds`, `moduleState`,
+  `screenshot` to a PPM path) or `verify.py` live mode, not desktop captures of
+  a foreground window. Never terminate a healthy host; use control `close` only
+  at an explicit restart point. Build `tools/build_standalone.py` and run
+  `verify.py --full` once at delivery, not during iteration.
+
 ## Live code development
 
 For controller-code iteration, run the host without its embedded controller:

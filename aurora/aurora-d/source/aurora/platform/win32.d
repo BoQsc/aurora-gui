@@ -14,6 +14,7 @@ else version (Windows)
     import aurora.platform.win32composition : Win32Composition;
     import aurora.types : CursorKind, DisplayScale, Point, PointF, Rect, Size;
     import core.sys.windows.windows;
+    import core.sys.windows.winuser : LWA_ALPHA, SetLayeredWindowAttributes;
     import core.sys.windows.objidl : CLIPFORMAT, DATADIR, FORMATETC, IAdviseSink,
         IDataObject, IEnumFORMATETC, IEnumSTATDATA, STGMEDIUM, TYMED;
     import core.sys.windows.ole2 : DoDragDrop, OleInitialize, OleUninitialize,
@@ -2268,14 +2269,25 @@ else version (Windows)
             if (!canvas)
                 bounds = Rect(desktop.x, desktop.y,
                     maxIntLocal(desktop.width, bounds.width), maxIntLocal(desktop.height, bounds.height));
+            // Input-transparent owned views: WS_EX_TRANSPARENT alone only passes
+            // mouse events to windows in the same thread. The full-desktop
+            // display covers other apps during transitions, so it also needs
+            // WS_EX_LAYERED for cross-process click-through. Keep the view
+            // enabled (a disabled top-level window blocks input), non-activating,
+            // and let WM_NCHITTEST return HTTRANSPARENT inside the owner. A
+            // layered window also needs explicit attributes before Windows
+            // presents/composes it; otherwise the live view is blank/garbled.
             const viewStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
-                (canvas ? 0x00200000 | WS_EX_TRANSPARENT : 0) | // WS_EX_NOREDIRECTIONBITMAP
+                WS_EX_LAYERED | WS_EX_TRANSPARENT |
+                (canvas ? 0x00200000 : 0) | // WS_EX_NOREDIRECTIONBITMAP
                 (GetWindowLongPtr(_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST);
             auto view = CreateWindowExW(cast(DWORD) viewStyle, presentationClassName.ptr,
-                ""w.ptr, WS_POPUP | WS_DISABLED, bounds.x, bounds.y, bounds.width,
+                ""w.ptr, WS_POPUP, bounds.x, bounds.y, bounds.width,
                 bounds.height, _hwnd, null, GetModuleHandleW(null), cast(void*) this);
             if (view is null) throw new Exception("Aurora could not create its presentation window");
             scope(failure) DestroyWindow(view);
+            if (!SetLayeredWindowAttributes(view, 0, 255, LWA_ALPHA))
+                throw new Exception("Aurora could not configure its layered presentation window");
             applyFramelessFrame(view, false);
             if (!canvas)
             {

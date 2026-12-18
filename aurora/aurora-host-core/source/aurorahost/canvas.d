@@ -76,6 +76,7 @@ class CanvasWidget : Widget
     private double _tickAccumulator;
     private double _time;
     private bool _pressed;
+    private int _tickHz;
 
     void delegate(HostEvent) onInput;
 
@@ -104,6 +105,7 @@ class CanvasWidget : Widget
         _pointerEvents = events.canFind("pointer");
         _keyEvents = events.canFind("key");
         _tickEvents = events.canFind("tick");
+        _tickHz = tickHz;
         _tickInterval = tickHz > 0 ? 1.0 / tickHz : 0.0;
         _tickAccumulator = 0.0;
         setFocusable(_keyEvents);
@@ -112,13 +114,40 @@ class CanvasWidget : Widget
     void setTick(int hz)
     {
         enforce(hz >= 0 && hz <= 240, "tick rate must be between 0 and 240");
+        _tickHz = hz;
+        _spec.tickHz = hz;
         _tickInterval = hz > 0 ? 1.0 / hz : 0.0;
         _tickAccumulator = 0.0;
     }
 
     void setCommands(CanvasCommand[] commands)
     {
-        _spec.commands = commands;
+        _spec.commands = commands.dup;
+        invalidate();
+    }
+
+    CanvasCommand[] commands()
+    {
+        return _spec.commands.dup;
+    }
+
+    int tickHz() const @safe pure nothrow @nogc
+    {
+        return _tickHz;
+    }
+
+    void updateSpec(const CanvasSpec spec)
+    {
+        auto source = cast(CanvasSpec) spec;
+        _spec.width = source.width;
+        _spec.height = source.height;
+        _spec.flex = source.flex;
+        _spec.hasBackground = source.hasBackground;
+        _spec.background = source.background;
+        _spec.commands = source.commands.dup;
+        _spec.events = source.events.dup;
+        _spec.tickHz = source.tickHz;
+        configureEvents(source.events, source.tickHz);
         invalidate();
     }
 

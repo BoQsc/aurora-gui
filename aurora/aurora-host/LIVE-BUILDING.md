@@ -68,9 +68,17 @@ browser is a later UI addition, not a runtime dependency.
   separate port and verification.
 - The panel is an overlay on the right, not a split-pane editor; **Hide** collapses
   it to a small **DEV** tab so the scene can be viewed full-width.
-- Each live apply still replaces the retained tree. Gradual scene building works,
-  but application state stored inside the scene resets; incremental node patches
-  are the next step.
+- A live apply reconciles the retained widgets by node id and type: unchanged
+  widgets are updated in place and child lists are reconciled by key through
+  `reconcileChildren`. Keyed runtime state survives reloads, node removals and
+  type changes: text-field/text-area drafts, selection, focus and scroll;
+  runtime label/button text; visible/enabled/height overrides; canvas
+  commands/tick; tab items; menu items; and chrome overrides (`setChrome` style,
+  icon, active, colors, font size). Explicit new scene values and controller
+  `onAfterApply` assignments still win over preserved runtime values. Image,
+  separator, component and surface widgets are reused in place while their
+  type/component/props/surface-spec identity is compatible; changing that
+  identity recreates the widget and restores generic keyed state.
 - Custom D widgets and host components still require a host rebuild. Apps that
   need live UI code should use a `host.module` component instead; it draws
   through a stable C ABI and swaps generations without closing the window. See
@@ -161,10 +169,16 @@ python -B tools/live_cli.py '{"command":"shutdown"}'
    python -B tools/live_cli.py '{"command":"reload"}'
    ```
 
-   The window and control session stay alive. An invalid scene reports the
-   error and leaves the previous tree visible. `--watch` also reloads on a file
-   mtime change; send `reload` explicitly when a deterministic checkpoint is
-   wanted after an edit.
+   The window and control session stay alive. Live runtime state is preserved by
+   node id for unrelated edits (editor drafts/selection/focus/scroll, runtime
+   text, canvas commands/tick, tabs, visible/enabled/height overrides); explicit
+   scene edits win for the nodes they change. Failed or partial writes are
+   retried within a short bounded window without advancing the accepted timestamp,
+   and an invalid scene leaves the previous tree visible. Successful reloads emit
+   `EVENT {"event":"sceneReloaded"}`; `live_scene_app` calls
+   `on_scene_reloaded(host, state)` when the app defines it, otherwise
+   `restore(host, state)`. `--watch` also reloads on a file mtime change; send
+   `reload` explicitly when a deterministic checkpoint is wanted after an edit.
 
 ## What the bridge adds
 
@@ -186,6 +200,10 @@ python -B tools/live_cli.py '{"command":"shutdown"}'
   build output stays unlocked.
 - The scene is tracked; screenshots, logs, pid file, and run copies live under
   the ignored `build/live-harness/`.
-- A reload still replaces the whole retained tree. Use control commands for
-  changes that must not lose state; incremental scene patching is the next
-  architectural step.
+- A reload reconciles the retained widget tree incrementally by key and reuses
+  same-type widgets; a type change creates a new widget and restores saved keyed
+  state by node id, and a removed node keeps its state in the keyed cache for a
+  later re-add. Menu and chrome overrides are keyed too. A custom component whose
+  name/props change (or a surface whose spec/path changes) gets a new widget
+  instance, so component-internal or mapping state outside the generic keyed
+  state is not retained across that identity change.

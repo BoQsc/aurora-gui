@@ -25,12 +25,13 @@ import std.conv : to;
 import std.exception : enforce;
 import std.file : readText;
 import std.format : format;
-import std.json : JSONType, JSONValue, parseJSON;
+import std.json : JSONType, JSONValue, parseJSON, toJSON;
 import std.path : absolutePath, buildPath, dirName, isAbsolute;
 import std.utf : toUTF8;
 
 import aurora;
 import aurora.image : RgbaImage, decodeIcoImage;
+import aurora.widget : LayoutHints;
 
 struct SceneWindow
 {
@@ -139,6 +140,174 @@ struct NodeInfo
     string text;
 }
 
+private TabItem[] copyTabItems(const(TabItem)[] source)
+{
+    TabItem[] result;
+    result.reserve(source.length);
+    foreach (item; source)
+        result ~= TabItem(item.label, item.action, item.active, item.dirty);
+    return result;
+}
+
+private bool sameTabItems(const(TabItem)[] left, const(TabItem)[] right)
+{
+    if (left.length != right.length)
+        return false;
+    foreach (index; 0 .. left.length)
+    {
+        const a = left[index];
+        const b = right[index];
+        if (a.label != b.label || a.action != b.action ||
+            a.active != b.active || a.dirty != b.dirty)
+            return false;
+    }
+    return true;
+}
+
+private bool sameCanvasCommands(const(CanvasCommand)[] left,
+    const(CanvasCommand)[] right)
+{
+    if (left.length != right.length)
+        return false;
+    foreach (index; 0 .. left.length)
+    {
+        const a = left[index];
+        const b = right[index];
+        if (a.op != b.op || a.x != b.x || a.y != b.y ||
+            a.x2 != b.x2 || a.y2 != b.y2 ||
+            a.x3 != b.x3 || a.y3 != b.y3 ||
+            a.width != b.width || a.height != b.height ||
+            a.radius != b.radius || a.thickness != b.thickness ||
+            a.scale != b.scale || a.text != b.text || a.src != b.src ||
+            a.color.r != b.color.r || a.color.g != b.color.g ||
+            a.color.b != b.color.b || a.color.a != b.color.a)
+            return false;
+    }
+    return true;
+}
+
+private MenuItemSpec[] copyMenuItems(const(MenuItemSpec)[] source)
+{
+    MenuItemSpec[] result;
+    result.reserve(source.length);
+    foreach (item; source)
+    {
+        MenuItemSpec copy;
+        copy.label = item.label;
+        copy.shortcut = item.shortcut;
+        copy.action = item.action;
+        copy.icon = item.icon;
+        copy.separator = item.separator;
+        copy.enabled = item.enabled;
+        copy.checked = item.checked;
+        copy.children = copyMenuItems(item.children);
+        result ~= copy;
+    }
+    return result;
+}
+
+private bool sameMenuItems(const(MenuItemSpec)[] left,
+    const(MenuItemSpec)[] right)
+{
+    if (left.length != right.length)
+        return false;
+    foreach (index; 0 .. left.length)
+    {
+        const a = left[index];
+        const b = right[index];
+        if (a.label != b.label || a.shortcut != b.shortcut ||
+            a.action != b.action || a.icon != b.icon ||
+            a.separator != b.separator || a.enabled != b.enabled ||
+            a.checked != b.checked ||
+            !sameMenuItems(a.children, b.children))
+            return false;
+    }
+    return true;
+}
+
+struct ChromeState
+{
+    string kind;
+    ChromeStyle style = ChromeStyle.standard;
+    IconKind icon = IconKind.none;
+    bool active;
+    int pixelSize;
+    bool hasTextColor;
+    Color textColor;
+}
+
+private bool sameColor(Color a, Color b)
+{
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+private ChromeState readChromeState(Widget widget, string type)
+{
+    ChromeState state;
+    state.kind = type;
+    if (auto chrome = cast(ChromeButton) widget)
+    {
+        state.style = chrome.chromeStyle();
+        state.icon = chrome.chromeIcon();
+        state.active = chrome.activeState();
+        state.pixelSize = chrome.pixelSize();
+        state.hasTextColor = chrome.hasTextColor();
+        state.textColor = chrome.customTextColor();
+        return state;
+    }
+    if (auto label = cast(Label) widget)
+    {
+        state.pixelSize = label.pixelSizeOverride();
+        state.hasTextColor = label.hasCustomColor();
+        state.textColor = label.customColor();
+    }
+    return state;
+}
+
+private bool chromeTextBaselineSame(const ChromeState cached,
+    const ChromeState current)
+{
+    if (cached.hasTextColor != current.hasTextColor)
+        return false;
+    if (cached.hasTextColor && !sameColor(cached.textColor, current.textColor))
+        return false;
+    return cached.pixelSize == current.pixelSize;
+}
+
+struct KeyedNodeState
+{
+    string type;
+    bool hasText;
+    string authoredText;
+    string runtimeText;
+    bool textOverridden;
+    bool hasEditor;
+    string editorText;
+    bool editorFocused;
+    size_t editorAnchor;
+    size_t editorCursor;
+    int editorScrollLine;
+    bool visible = true;
+    bool enabled = true;
+    int authoredHeight;
+    int runtimeHeight;
+    bool heightOverridden;
+    bool hasCanvas;
+    CanvasCommand[] sceneCanvasCommands;
+    int sceneCanvasTick;
+    CanvasCommand[] runtimeCanvasCommands;
+    int runtimeCanvasTick;
+    bool hasTabs;
+    TabItem[] sceneTabs;
+    TabItem[] runtimeTabs;
+    bool hasChrome;
+    ChromeState chromeBaseline;
+    ChromeState chromeRuntime;
+    bool hasMenu;
+    MenuItemSpec[] sceneMenuItems;
+    MenuItemSpec[] runtimeMenuItems;
+}
+
 class NodeRegistry
 {
     private Widget[string] _widgets;
@@ -151,6 +320,25 @@ class NodeRegistry
     private bool[string] _quiet;
     private string[] _order;
     private bool[string] _allowTextClip;
+    private CanvasCommand[][string] _sceneCanvasCommands;
+    private int[string] _sceneCanvasTicks;
+    private int[string] _scenePreferredHeights;
+    private TabItem[][string] _sceneTabs;
+    private bool[string] _assignedCanvas;
+    private bool[string] _assignedTick;
+    private bool[string] _assignedVisible;
+    private bool[string] _assignedEnabled;
+    private bool[string] _assignedHeight;
+    private bool[string] _assignedTabs;
+    private KeyedNodeState[string] _keyedState;
+    private LayoutHints[string] _baseHints;
+    private ChromeState[string] _sceneChrome;
+    private MenuItemSpec[][string] _sceneMenuItems;
+    private MenuItemSpec[][string] _runtimeMenuItems;
+    private bool[string] _assignedChrome;
+    private bool[string] _assignedMenu;
+    private string[string] _componentNames;
+    private string[string] _componentProps;
     Size sceneSize;
     private SurfaceWidget[] _surfaces;
 
@@ -183,6 +371,7 @@ class NodeRegistry
     void delegate(string node, string action) onAction;
     void delegate(HostEvent) onEvent;
     void delegate() onAfterApply;
+    void delegate() onSceneReloaded;
     void delegate(double) onService;
 
     void reset()
@@ -197,6 +386,21 @@ class NodeRegistry
         _quiet = null;
         _order.length = 0;
         _allowTextClip = null;
+        _sceneCanvasCommands = null;
+        _sceneCanvasTicks = null;
+        _scenePreferredHeights = null;
+        _sceneTabs = null;
+        _assignedCanvas = null;
+        _assignedTick = null;
+        _assignedVisible = null;
+        _assignedEnabled = null;
+        _assignedHeight = null;
+        _assignedTabs = null;
+        _sceneChrome = null;
+        _sceneMenuItems = null;
+        _runtimeMenuItems = null;
+        _assignedChrome = null;
+        _assignedMenu = null;
         _surfaces.length = 0;
     }
 
@@ -209,6 +413,14 @@ class NodeRegistry
         _texts[id] = text;
         _sceneTexts[id] = text;
         _order ~= id;
+        _scenePreferredHeights[id] = widget.layoutHints().preferredHeight;
+        if (auto canvas = cast(CanvasWidget) widget)
+        {
+            _sceneCanvasCommands[id] = canvas.commands();
+            _sceneCanvasTicks[id] = canvas.tickHz();
+        }
+        else if (auto strip = cast(TabStrip) widget)
+            _sceneTabs[id] = copyTabItems(strip.items());
         if (auto surface = cast(SurfaceWidget) widget)
             _surfaces ~= surface;
     }
@@ -251,6 +463,7 @@ class NodeRegistry
         if (widget is null)
             return false;
         (*widget).setEnabled(value);
+        _assignedEnabled[id] = true;
         return true;
     }
 
@@ -261,6 +474,7 @@ class NodeRegistry
             return false;
         (*widget).setVisible(value);
         (*widget).invalidate();
+        _assignedVisible[id] = true;
         return true;
     }
 
@@ -271,6 +485,7 @@ class NodeRegistry
             return false;
         (*widget).layoutHints().preferredHeight = value;
         (*widget).invalidate();
+        _assignedHeight[id] = true;
         return true;
     }
 
@@ -429,17 +644,67 @@ class NodeRegistry
         string authoredText;
     }
 
+    struct TextSnapshot
+    {
+        string id;
+        string type;
+        string text;
+        string authoredText;
+    }
+
+    struct VisibilitySnapshot
+    {
+        string id;
+        string type;
+        bool visible;
+        bool enabled;
+        int authoredHeight;
+        int runtimeHeight;
+        bool hasHeightOverride;
+    }
+
+    struct CanvasSnapshot
+    {
+        string id;
+        CanvasCommand[] sceneCommands;
+        int sceneTick;
+        CanvasCommand[] runtimeCommands;
+        int runtimeTick;
+    }
+
+    struct TabsSnapshot
+    {
+        string id;
+        TabItem[] sceneItems;
+        TabItem[] runtimeItems;
+    }
+
+    struct SceneReloadState
+    {
+        EditorSnapshot[] editors;
+        TextSnapshot[] texts;
+        VisibilitySnapshot[] visibility;
+        CanvasSnapshot[] canvas;
+        TabsSnapshot[] tabs;
+    }
+
     EditorSnapshot[] captureEditorState()
     {
         EditorSnapshot[] snapshots;
         foreach (id; _order)
         {
-            auto editor = cast(HostTextEditor) _widgets[id];
-            if (editor is null)
-                continue;
-            snapshots ~= EditorSnapshot(id, editor.focused(),
-                editor.selectionAnchor(), editor.cursorIndex(),
-                editor.scrollLine(), editor.textUtf8(), _sceneTexts[id]);
+            if (auto editor = cast(HostTextEditor) _widgets[id])
+            {
+                snapshots ~= EditorSnapshot(id, editor.focused(),
+                    editor.selectionAnchor(), editor.cursorIndex(),
+                    editor.scrollLine(), editor.textUtf8(), _sceneTexts[id]);
+            }
+            else if (auto editor = cast(TextEditor) _widgets[id])
+            {
+                snapshots ~= EditorSnapshot(id, editor.focused(),
+                    editor.selectionAnchor(), editor.cursorIndex(), 0,
+                    editor.textUtf8(), _sceneTexts[id]);
+            }
         }
         return snapshots;
     }
@@ -451,20 +716,622 @@ class NodeRegistry
             auto widget = snapshot.id in _widgets;
             if (widget is null)
                 continue;
-            auto editor = cast(HostTextEditor) *widget;
-            if (editor is null)
-                continue;
             // Unrelated scene edits preserve a user's draft. An explicit new
             // scene value, or a controller's onAfterApply assignment, wins.
-            if ((snapshot.id in _assignedTexts) is null &&
-                _sceneTexts[snapshot.id] == snapshot.authoredText)
-                editor.setText(snapshot.text, false);
-            const length = editor.textView.length;
-            const anchor = snapshot.anchor > length ? length : snapshot.anchor;
-            const cursor = snapshot.cursor > length ? length : snapshot.cursor;
-            editor.setSelection(anchor, cursor);
-            if (snapshot.focused) editor.requestFocus();
-            editor.restoreScrollLine(snapshot.scrollLine);
+            const preserveText = (snapshot.id in _assignedTexts) is null &&
+                _sceneTexts[snapshot.id] == snapshot.authoredText;
+            if (auto editor = cast(HostTextEditor) *widget)
+            {
+                if (preserveText)
+                    editor.setText(snapshot.text, false);
+                const length = editor.textView.length;
+                const anchor = snapshot.anchor > length ? length : snapshot.anchor;
+                const cursor = snapshot.cursor > length ? length : snapshot.cursor;
+                editor.setSelection(anchor, cursor);
+                if (snapshot.focused) editor.requestFocus();
+                editor.restoreScrollLine(snapshot.scrollLine);
+            }
+            else if (auto editor = cast(TextEditor) *widget)
+            {
+                if (preserveText)
+                    editor.setText(snapshot.text, false);
+                const length = editor.textView.length;
+                const anchor = snapshot.anchor > length ? length : snapshot.anchor;
+                const cursor = snapshot.cursor > length ? length : snapshot.cursor;
+                editor.setSelection(anchor, cursor);
+                if (snapshot.focused) editor.requestFocus();
+            }
+        }
+    }
+
+    TextSnapshot[] captureTextState()
+    {
+        TextSnapshot[] snapshots;
+        foreach (id; _order)
+        {
+            auto widget = _widgets[id];
+            auto hosted = cast(HostTextEditor) widget;
+            auto editor = cast(TextEditor) widget;
+            if (hosted !is null || editor !is null)
+                continue;
+            string current;
+            if (auto label = cast(Label) widget)
+                current = toUTF8(label.text());
+            else if (auto button = cast(Button) widget)
+                current = toUTF8(button.text());
+            else
+                continue;
+            if (current == _sceneTexts[id])
+                continue;
+            snapshots ~= TextSnapshot(id, _types[id], current, _sceneTexts[id]);
+        }
+        return snapshots;
+    }
+
+    void restoreTextState(TextSnapshot[] snapshots)
+    {
+        foreach (snapshot; snapshots)
+        {
+            if ((snapshot.id in _assignedTexts) !is null)
+                continue;
+            auto widget = snapshot.id in _widgets;
+            if (widget is null || _types[snapshot.id] != snapshot.type)
+                continue;
+            if (_sceneTexts[snapshot.id] != snapshot.authoredText)
+                continue;
+            auto label = cast(Label) *widget;
+            auto button = cast(Button) *widget;
+            if (label !is null)
+                label.setText(snapshot.text);
+            else if (button !is null)
+                button.setText(snapshot.text);
+            else
+                continue;
+            _texts[snapshot.id] = snapshot.text;
+            _assignedTexts[snapshot.id] = true;
+        }
+    }
+
+    VisibilitySnapshot[] captureVisibilityState()
+    {
+        VisibilitySnapshot[] snapshots;
+        foreach (id; _order)
+        {
+            auto widget = _widgets[id];
+            int authored = widget.layoutHints().preferredHeight;
+            if (auto stored = id in _scenePreferredHeights)
+                authored = *stored;
+            const runtime = widget.layoutHints().preferredHeight;
+            const heightChanged = runtime != authored;
+            if (widget.visible() && widget.enabled() && !heightChanged)
+                continue;
+            snapshots ~= VisibilitySnapshot(id, _types[id], widget.visible(),
+                widget.enabled(), authored, runtime, heightChanged);
+        }
+        return snapshots;
+    }
+
+    void restoreVisibilityState(VisibilitySnapshot[] snapshots)
+    {
+        foreach (snapshot; snapshots)
+        {
+            auto widget = snapshot.id in _widgets;
+            if (widget is null || _types[snapshot.id] != snapshot.type)
+                continue;
+            if (!snapshot.visible && (snapshot.id in _assignedVisible) is null)
+            {
+                (*widget).setVisible(false);
+                (*widget).invalidate();
+                _assignedVisible[snapshot.id] = true;
+            }
+            if (!snapshot.enabled && (snapshot.id in _assignedEnabled) is null)
+            {
+                (*widget).setEnabled(false);
+                _assignedEnabled[snapshot.id] = true;
+            }
+            if (snapshot.hasHeightOverride &&
+                (snapshot.id in _assignedHeight) is null &&
+                (snapshot.id in _scenePreferredHeights) !is null &&
+                _scenePreferredHeights[snapshot.id] == snapshot.authoredHeight)
+            {
+                (*widget).layoutHints().preferredHeight = snapshot.runtimeHeight;
+                (*widget).invalidate();
+                _assignedHeight[snapshot.id] = true;
+            }
+        }
+    }
+
+    CanvasSnapshot[] captureCanvasState()
+    {
+        CanvasSnapshot[] snapshots;
+        foreach (id; _order)
+        {
+            auto canvas = cast(CanvasWidget) _widgets[id];
+            if (canvas is null)
+                continue;
+            auto sceneCommands = id in _sceneCanvasCommands;
+            auto sceneTick = id in _sceneCanvasTicks;
+            if (sceneCommands is null || sceneTick is null)
+                continue;
+            auto runtime = canvas.commands();
+            const runtimeTick = canvas.tickHz();
+            if (sameCanvasCommands(*sceneCommands, runtime) &&
+                *sceneTick == runtimeTick)
+                continue;
+            snapshots ~= CanvasSnapshot(id, (*sceneCommands).dup, *sceneTick,
+                runtime, runtimeTick);
+        }
+        return snapshots;
+    }
+
+    void restoreCanvasState(CanvasSnapshot[] snapshots)
+    {
+        foreach (snapshot; snapshots)
+        {
+            auto widget = snapshot.id in _widgets;
+            if (widget is null)
+                continue;
+            auto canvas = cast(CanvasWidget) *widget;
+            if (canvas is null)
+                continue;
+            auto sceneCommands = snapshot.id in _sceneCanvasCommands;
+            auto sceneTick = snapshot.id in _sceneCanvasTicks;
+            if (sceneCommands is null || sceneTick is null)
+                continue;
+            if (!sameCanvasCommands(*sceneCommands, snapshot.sceneCommands) ||
+                *sceneTick != snapshot.sceneTick)
+                continue;
+            if ((snapshot.id in _assignedCanvas) is null &&
+                !sameCanvasCommands(canvas.commands(), snapshot.runtimeCommands))
+            {
+                canvas.setCommands(snapshot.runtimeCommands.dup);
+                _assignedCanvas[snapshot.id] = true;
+            }
+            if ((snapshot.id in _assignedTick) is null &&
+                snapshot.runtimeTick != snapshot.sceneTick)
+            {
+                canvas.setTick(snapshot.runtimeTick);
+                _assignedTick[snapshot.id] = true;
+            }
+        }
+    }
+
+    TabsSnapshot[] captureTabsState()
+    {
+        TabsSnapshot[] snapshots;
+        foreach (id; _order)
+        {
+            auto strip = cast(TabStrip) _widgets[id];
+            if (strip is null)
+                continue;
+            auto sceneItems = id in _sceneTabs;
+            if (sceneItems is null)
+                continue;
+            auto runtime = copyTabItems(strip.items());
+            if (sameTabItems(*sceneItems, runtime))
+                continue;
+            snapshots ~= TabsSnapshot(id, copyTabItems(*sceneItems), runtime);
+        }
+        return snapshots;
+    }
+
+    void restoreTabsState(TabsSnapshot[] snapshots)
+    {
+        foreach (snapshot; snapshots)
+        {
+            if ((snapshot.id in _assignedTabs) !is null)
+                continue;
+            auto widget = snapshot.id in _widgets;
+            if (widget is null)
+                continue;
+            auto strip = cast(TabStrip) *widget;
+            if (strip is null)
+                continue;
+            auto sceneItems = snapshot.id in _sceneTabs;
+            if (sceneItems is null || !sameTabItems(*sceneItems, snapshot.sceneItems))
+                continue;
+            strip.setItems(copyTabItems(snapshot.runtimeItems));
+            _assignedTabs[snapshot.id] = true;
+        }
+    }
+
+    SceneReloadState captureSceneState()
+    {
+        SceneReloadState state;
+        state.editors = captureEditorState();
+        state.texts = captureTextState();
+        state.visibility = captureVisibilityState();
+        state.canvas = captureCanvasState();
+        state.tabs = captureTabsState();
+        return state;
+    }
+
+    void restoreSceneState(SceneReloadState state)
+    {
+        restoreEditorState(state.editors);
+        restoreTextState(state.texts);
+        restoreVisibilityState(state.visibility);
+        restoreCanvasState(state.canvas);
+        restoreTabsState(state.tabs);
+    }
+
+    void rememberBaseHints(string id, Widget widget)
+    {
+        _baseHints[id] = widget.layoutHints();
+    }
+
+    void resetHints(string id, Widget widget)
+    {
+        if (auto hints = id in _baseHints)
+        {
+            widget.layoutHints() = *hints;
+            widget.invalidate();
+        }
+    }
+
+    void rememberChromeState(string id, Widget widget, string type)
+    {
+        _sceneChrome[id] = readChromeState(widget, type);
+    }
+
+    void rememberMenuItems(string id, const(MenuItemSpec)[] items)
+    {
+        _sceneMenuItems[id] = copyMenuItems(items);
+        _runtimeMenuItems[id] = copyMenuItems(items);
+    }
+
+    void rememberComponentSignature(string id, string component, string props)
+    {
+        _componentNames[id] = component;
+        _componentProps[id] = props;
+    }
+
+    bool matchesComponentSignature(string id, string component, string props)
+    {
+        auto name = id in _componentNames;
+        auto stored = id in _componentProps;
+        return name !is null && stored !is null &&
+            *name == component && *stored == props;
+    }
+
+    bool hasKeyedText(string id, string authoredText)
+    {
+        auto state = id in _keyedState;
+        return state !is null && state.hasText &&
+            state.authoredText == authoredText;
+    }
+
+    void captureKeyedState()
+    {
+        foreach (id; _order)
+        {
+            KeyedNodeState state;
+            if (auto existing = id in _keyedState)
+                state = *existing;
+            state.type = _types[id];
+            auto widget = _widgets[id];
+            if (auto editor = cast(HostTextEditor) widget)
+            {
+                const authored = _sceneTexts[id];
+                const current = editor.textUtf8();
+                state.hasText = true;
+                state.authoredText = authored;
+                state.runtimeText = current;
+                state.textOverridden = current != authored;
+                state.hasEditor = true;
+                state.editorText = current;
+                state.editorFocused = editor.focused();
+                state.editorAnchor = editor.selectionAnchor();
+                state.editorCursor = editor.cursorIndex();
+                state.editorScrollLine = editor.scrollLine();
+            }
+            else if (auto editor = cast(TextEditor) widget)
+            {
+                const authored = _sceneTexts[id];
+                const current = editor.textUtf8();
+                state.hasText = true;
+                state.authoredText = authored;
+                state.runtimeText = current;
+                state.textOverridden = current != authored;
+                state.hasEditor = true;
+                state.editorText = current;
+                state.editorFocused = editor.focused();
+                state.editorAnchor = editor.selectionAnchor();
+                state.editorCursor = editor.cursorIndex();
+                state.editorScrollLine = 0;
+            }
+            else if (auto label = cast(Label) widget)
+            {
+                const authored = _sceneTexts[id];
+                const current = toUTF8(label.text());
+                if (state.hasText && state.authoredText != authored)
+                    state.hasEditor = false;
+                else if (state.hasEditor && state.editorText != current)
+                    state.hasEditor = false;
+                state.hasText = true;
+                state.authoredText = authored;
+                state.runtimeText = current;
+                state.textOverridden = current != authored;
+            }
+            else if (auto button = cast(Button) widget)
+            {
+                const authored = _sceneTexts[id];
+                const current = toUTF8(button.text());
+                if (state.hasText && state.authoredText != authored)
+                    state.hasEditor = false;
+                else if (state.hasEditor && state.editorText != current)
+                    state.hasEditor = false;
+                state.hasText = true;
+                state.authoredText = authored;
+                state.runtimeText = current;
+                state.textOverridden = current != authored;
+            }
+            state.visible = widget.visible();
+            state.enabled = widget.enabled();
+            int authoredHeight = widget.layoutHints().preferredHeight;
+            if (auto stored = id in _scenePreferredHeights)
+                authoredHeight = *stored;
+            state.authoredHeight = authoredHeight;
+            state.runtimeHeight = widget.layoutHints().preferredHeight;
+            state.heightOverridden = state.runtimeHeight != state.authoredHeight;
+            if (auto canvas = cast(CanvasWidget) widget)
+            {
+                auto sceneCommands = id in _sceneCanvasCommands;
+                auto sceneTick = id in _sceneCanvasTicks;
+                if (sceneCommands !is null && sceneTick !is null)
+                {
+                    state.hasCanvas = true;
+                    state.sceneCanvasCommands = (*sceneCommands).dup;
+                    state.sceneCanvasTick = *sceneTick;
+                    state.runtimeCanvasCommands = canvas.commands();
+                    state.runtimeCanvasTick = canvas.tickHz();
+                }
+            }
+            if (auto strip = cast(TabStrip) widget)
+            {
+                if (auto sceneItems = id in _sceneTabs)
+                {
+                    state.hasTabs = true;
+                    state.sceneTabs = copyTabItems(*sceneItems);
+                    state.runtimeTabs = copyTabItems(strip.items());
+                }
+            }
+            const chromeCapable = (cast(ChromeButton) widget) !is null ||
+                (cast(Label) widget) !is null;
+            if (chromeCapable)
+            {
+                state.hasChrome = true;
+                state.chromeRuntime = readChromeState(widget, _types[id]);
+                if (auto baseline = id in _sceneChrome)
+                    state.chromeBaseline = *baseline;
+                else
+                    state.chromeBaseline = state.chromeRuntime;
+            }
+            if (auto menu = cast(HostMenuButton) widget)
+            {
+                if (auto sceneItems = id in _sceneMenuItems)
+                {
+                    state.hasMenu = true;
+                    state.sceneMenuItems = copyMenuItems(*sceneItems);
+                    if (auto runtimeItems = id in _runtimeMenuItems)
+                        state.runtimeMenuItems = copyMenuItems(*runtimeItems);
+                    else
+                        state.runtimeMenuItems = copyMenuItems(*sceneItems);
+                }
+            }
+            _keyedState[id] = state;
+        }
+    }
+
+    void restoreKeyedState()
+    {
+        foreach (id; _order)
+        {
+            auto state = id in _keyedState;
+            if (state is null)
+                continue;
+            auto widget = _widgets[id];
+            restoreKeyedNode(id, *state, widget);
+        }
+    }
+
+    private void restoreKeyedNode(string id, ref KeyedNodeState state,
+        Widget widget)
+    {
+        const assignedText = (id in _assignedTexts) !is null;
+        const textBaselineSame = state.hasText &&
+            _sceneTexts[id] == state.authoredText;
+        if (auto hostEditor = cast(HostTextEditor) widget)
+        {
+            const preserveText = !assignedText && textBaselineSame;
+            if (preserveText && state.hasEditor)
+            {
+                if (hostEditor.textUtf8() != state.editorText)
+                    hostEditor.setText(state.editorText, false);
+            }
+            else if (preserveText && state.textOverridden)
+            {
+                if (hostEditor.textUtf8() != state.runtimeText)
+                    hostEditor.setText(state.runtimeText, false);
+            }
+            if (state.hasEditor)
+            {
+                const length = hostEditor.textView.length;
+                const anchor = state.editorAnchor > length ? length :
+                    state.editorAnchor;
+                const cursor = state.editorCursor > length ? length :
+                    state.editorCursor;
+                if (hostEditor.selectionAnchor() != anchor ||
+                    hostEditor.cursorIndex() != cursor)
+                    hostEditor.setSelection(anchor, cursor);
+                if (state.editorFocused)
+                    hostEditor.requestFocus();
+                if (hostEditor.scrollLine() != state.editorScrollLine)
+                    hostEditor.restoreScrollLine(state.editorScrollLine);
+            }
+        }
+        else if (auto editor = cast(TextEditor) widget)
+        {
+            const preserveText = !assignedText && textBaselineSame;
+            if (preserveText && state.hasEditor)
+            {
+                if (editor.textUtf8() != state.editorText)
+                    editor.setText(state.editorText, false);
+            }
+            else if (preserveText && state.textOverridden)
+            {
+                if (editor.textUtf8() != state.runtimeText)
+                    editor.setText(state.runtimeText, false);
+            }
+            if (state.hasEditor)
+            {
+                const length = editor.textView.length;
+                const anchor = state.editorAnchor > length ? length :
+                    state.editorAnchor;
+                const cursor = state.editorCursor > length ? length :
+                    state.editorCursor;
+                if (editor.selectionAnchor() != anchor ||
+                    editor.cursorIndex() != cursor)
+                    editor.setSelection(anchor, cursor);
+                if (state.editorFocused)
+                    editor.requestFocus();
+            }
+        }
+        else if (auto label = cast(Label) widget)
+        {
+            if (!assignedText && textBaselineSame && state.textOverridden)
+            {
+                label.setText(state.runtimeText);
+                _texts[id] = state.runtimeText;
+                _assignedTexts[id] = true;
+            }
+        }
+        else if (auto button = cast(Button) widget)
+        {
+            if (!assignedText && textBaselineSame && state.textOverridden)
+            {
+                button.setText(state.runtimeText);
+                _texts[id] = state.runtimeText;
+                _assignedTexts[id] = true;
+            }
+        }
+        if (!state.visible && (id in _assignedVisible) is null)
+        {
+            widget.setVisible(false);
+            widget.invalidate();
+            _assignedVisible[id] = true;
+        }
+        if (!state.enabled && (id in _assignedEnabled) is null)
+        {
+            widget.setEnabled(false);
+            _assignedEnabled[id] = true;
+        }
+        if (state.heightOverridden &&
+            (id in _assignedHeight) is null &&
+            (id in _scenePreferredHeights) !is null &&
+            _scenePreferredHeights[id] == state.authoredHeight)
+        {
+            widget.layoutHints().preferredHeight = state.runtimeHeight;
+            widget.invalidate();
+            _assignedHeight[id] = true;
+        }
+        if (auto canvas = cast(CanvasWidget) widget)
+        {
+            if (state.hasCanvas &&
+                (id in _sceneCanvasCommands) !is null &&
+                (id in _sceneCanvasTicks) !is null &&
+                sameCanvasCommands(_sceneCanvasCommands[id],
+                    state.sceneCanvasCommands) &&
+                _sceneCanvasTicks[id] == state.sceneCanvasTick)
+            {
+                if ((id in _assignedCanvas) is null &&
+                    !sameCanvasCommands(canvas.commands(),
+                        state.runtimeCanvasCommands))
+                {
+                    canvas.setCommands(state.runtimeCanvasCommands.dup);
+                    _assignedCanvas[id] = true;
+                }
+                if ((id in _assignedTick) is null &&
+                    state.runtimeCanvasTick != state.sceneCanvasTick)
+                {
+                    canvas.setTick(state.runtimeCanvasTick);
+                    _assignedTick[id] = true;
+                }
+            }
+        }
+        if (auto strip = cast(TabStrip) widget)
+        {
+            if (state.hasTabs && (id in _assignedTabs) is null &&
+                (id in _sceneTabs) !is null &&
+                sameTabItems(_sceneTabs[id], state.sceneTabs))
+            {
+                if (!sameTabItems(strip.items(), state.runtimeTabs))
+                    strip.setItems(copyTabItems(state.runtimeTabs));
+                _assignedTabs[id] = true;
+            }
+        }
+        if (auto chrome = cast(ChromeButton) widget)
+        {
+            if (state.hasChrome && (id in _assignedChrome) is null)
+            {
+                if (auto baseline = id in _sceneChrome)
+                {
+                    if (chromeTextBaselineSame(state.chromeBaseline, *baseline))
+                    {
+                        if (state.chromeBaseline.kind != "label" &&
+                            state.chromeBaseline.kind == baseline.kind)
+                        {
+                            chrome.setChromeStyle(state.chromeRuntime.style);
+                            chrome.setChromeIcon(state.chromeRuntime.icon);
+                            chrome.setActive(state.chromeRuntime.active);
+                        }
+                        chrome.setPixelSize(state.chromeRuntime.pixelSize);
+                        if (state.chromeRuntime.hasTextColor)
+                            chrome.setTextColor(state.chromeRuntime.textColor);
+                        else
+                            chrome.clearTextColor();
+                        _assignedChrome[id] = true;
+                    }
+                }
+            }
+        }
+        else if (auto label = cast(Label) widget)
+        {
+            if (state.hasChrome && (id in _assignedChrome) is null)
+            {
+                if (auto baseline = id in _sceneChrome)
+                {
+                    if (chromeTextBaselineSame(state.chromeBaseline, *baseline))
+                    {
+                        label.setPixelSize(state.chromeRuntime.pixelSize);
+                        if (state.chromeRuntime.hasTextColor)
+                            label.setColor(state.chromeRuntime.textColor);
+                        else
+                            label.useThemeColor();
+                        _assignedChrome[id] = true;
+                    }
+                }
+            }
+        }
+        if (auto menu = cast(HostMenuButton) widget)
+        {
+            if (state.hasMenu && (id in _assignedMenu) is null &&
+                (id in _sceneMenuItems) !is null &&
+                sameMenuItems(_sceneMenuItems[id], state.sceneMenuItems))
+            {
+                bool needsReplace = true;
+                if (auto runtimeItems = id in _runtimeMenuItems)
+                    needsReplace = !sameMenuItems(*runtimeItems,
+                        state.runtimeMenuItems);
+                if (needsReplace)
+                {
+                    menu.setItems(buildMenuItems(
+                        copyMenuItems(state.runtimeMenuItems), this, id));
+                    _runtimeMenuItems[id] =
+                        copyMenuItems(state.runtimeMenuItems);
+                }
+                _assignedMenu[id] = true;
+            }
         }
     }
 
@@ -499,9 +1366,15 @@ class NodeRegistry
         auto widget = id in _widgets;
         if (widget is null) return false;
         auto button = cast(Button) *widget;
-        if (button is null) return false;
-        button.activate();
-        return true;
+        if (button !is null)
+        {
+            button.activate();
+            return true;
+        }
+        auto component = cast(ModuleWidget) *widget;
+        if (component !is null)
+            return component.activate();
+        return false;
     }
 
     void notifyActivated(string id)
@@ -526,6 +1399,17 @@ class NodeRegistry
         }
     }
 
+    void notifySceneReloaded()
+    {
+        if (onSceneReloaded !is null)
+        {
+            try
+                onSceneReloaded();
+            catch (Throwable error)
+                reportCallback("scene reload", error);
+        }
+    }
+
     bool setCanvasCommands(string id, CanvasCommand[] commands)
     {
         auto widget = id in _widgets;
@@ -533,6 +1417,7 @@ class NodeRegistry
         auto canvas = cast(CanvasWidget) *widget;
         if (canvas is null) return false;
         canvas.setCommands(commands);
+        _assignedCanvas[id] = true;
         return true;
     }
 
@@ -543,6 +1428,7 @@ class NodeRegistry
         auto canvas = cast(CanvasWidget) *widget;
         if (canvas is null) return false;
         canvas.setTick(hz);
+        _assignedTick[id] = true;
         return true;
     }
 
@@ -553,6 +1439,7 @@ class NodeRegistry
         auto strip = cast(TabStrip) *widget;
         if (strip is null) return false;
         strip.setItems(tabs);
+        _assignedTabs[id] = true;
         return true;
     }
 
@@ -617,6 +1504,8 @@ class NodeRegistry
                 changed = true;
             }
         }
+        if (changed)
+            _assignedChrome[id] = true;
         return changed;
     }
 
@@ -650,6 +1539,8 @@ class NodeRegistry
         if (menu is null) return -1;
         auto specs = parseMenuItems(items, id ~ ".items");
         menu.setItems(buildMenuItems(specs, this, id));
+        _runtimeMenuItems[id] = copyMenuItems(specs);
+        _assignedMenu[id] = true;
         return cast(int) menu.itemCount();
     }
 
@@ -1367,6 +2258,7 @@ private SceneNode parseNode(JSONValue value, ref int count, int depth,
             requireNoChildren(value, label);
             node.text = readString(value, "text", "", label);
             node.submitAction = readString(value, "submitAction", "", label);
+            node.placeholder = readString(value, "placeholder", "", label);
             if (auto events = "events" in value.object)
                 node.events = parseEditorEvents(*events, label ~ ".events");
             if (auto menu = "menu" in value.object)
@@ -1628,6 +2520,8 @@ private void emitEditorEvent(T)(T editor, string node, string kind,
 private void wireEditorEvents(T)(T editor, const SceneNode node,
     NodeRegistry registry)
 {
+    editor.onChanged = null;
+    editor.onCursorMoved = null;
     if (node.events.canFind("change"))
         editor.onChanged = delegate()
         {
@@ -1971,7 +2865,8 @@ Widget buildWidget(const SceneNode node, NodeRegistry registry)
         }
         case "menu":
         {
-            auto button = new HostMenuButton(node.text);
+            auto button = new HostMenuButton(node.text,
+                parseChromeStyle(node.style, ChromeStyle.menu));
             if (node.fontSize > 0)
                 button.setPixelSize(node.fontSize);
             if (node.hasTextColor)
@@ -2027,6 +2922,8 @@ Widget buildWidget(const SceneNode node, NodeRegistry registry)
             editor.setLineNumbers(node.lineNumbers);
             editor.setCurrentLineHighlight(node.highlightCurrentLine);
             editor.setReadOnly(node.readOnly);
+            if (node.fontSize > 0)
+                editor.setFontPixelSize(node.fontSize);
             if (node.placeholder.length > 0)
                 editor.setPlaceholder(node.placeholder);
             // A text area defaults to filling the remaining space, but an
@@ -2054,6 +2951,8 @@ Widget buildWidget(const SceneNode node, NodeRegistry registry)
                 new TextField(node.text);
             if (node.hasTextColor)
                 field.setTextColor(node.textColor);
+            if (node.fontSize > 0)
+                field.setPixelSizeOverride(node.fontSize);
             if (node.width == 0)
                 field.layoutHints().preferredWidth = 180;
             applyHints(field, node);
@@ -2179,6 +3078,602 @@ Widget buildWidget(const SceneNode node, NodeRegistry registry)
     }
 }
 
+private void updatePanelChrome(Widget widget, const SceneNode node)
+{
+    auto panel = cast(Panel) widget;
+    if (panel is null)
+        return;
+    if (node.hasBackground)
+        panel.setBackground(node.background);
+    else
+        panel.setBackground(Color.rgba(0, 0, 0, 0));
+    if (node.hasBorder)
+        panel.setBorder(node.border, node.radius);
+    else
+        panel.clearBorder();
+}
+
+private void reconcileChildWidgets(Box box, const SceneNode node,
+    NodeRegistry registry, Widget[string] previousWidgets,
+    string[string] previousTypes)
+{
+    Widget[] desired;
+    desired.reserve(node.children.length);
+    foreach (child; node.children)
+        desired ~= reconcileWidget(child, registry, previousWidgets,
+            previousTypes);
+    box.reconcileChildren(desired);
+}
+
+Widget reconcileWidget(const SceneNode node, NodeRegistry registry,
+    Widget[string] previousWidgets, string[string] previousTypes)
+{
+    Widget existing;
+    if (auto previous = node.id in previousWidgets)
+        existing = *previous;
+    string previousType;
+    if (auto kind = node.id in previousTypes)
+        previousType = *kind;
+
+    switch (node.type)
+    {
+        case "column":
+        {
+            VBox column = null;
+            const reused = previousType == "column" &&
+                (cast(VBox) existing) !is null;
+            if (reused)
+            {
+                column = cast(VBox) existing;
+                registry.resetHints(node.id, column);
+            }
+            else
+            {
+                column = new VBox(node.spacing, Insets(node.padding));
+                registry.rememberBaseHints(node.id, column);
+            }
+            column.setSpacing(node.spacing);
+            column.setPadding(Insets(node.padding));
+            updatePanelChrome(column, node);
+            applyHints(column, node);
+            registry.registerNode(node.id, node.type, column, node.text);
+            reconcileChildWidgets(column, node, registry, previousWidgets,
+                previousTypes);
+            return column;
+        }
+        case "row":
+        {
+            HBox row = null;
+            const reused = previousType == "row" &&
+                (cast(HBox) existing) !is null;
+            if (reused)
+            {
+                row = cast(HBox) existing;
+                registry.resetHints(node.id, row);
+            }
+            else
+            {
+                row = new HBox(node.spacing, Insets(node.padding));
+                registry.rememberBaseHints(node.id, row);
+            }
+            row.setSpacing(node.spacing);
+            row.setPadding(Insets(node.padding));
+            if (node.height == 0)
+                row.layoutHints().preferredHeight = 44;
+            updatePanelChrome(row, node);
+            applyHints(row, node);
+            registry.registerNode(node.id, node.type, row, node.text);
+            reconcileChildWidgets(row, node, registry, previousWidgets,
+                previousTypes);
+            return row;
+        }
+        case "label":
+        {
+            Label label = null;
+            const reused = previousType == "label" &&
+                (cast(Label) existing) !is null;
+            if (reused)
+            {
+                label = cast(Label) existing;
+                registry.resetHints(node.id, label);
+            }
+            else
+            {
+                label = new Label(node.text);
+                registry.rememberBaseHints(node.id, label);
+            }
+            label.layoutHints().preferredWidth = -1;
+            label.layoutHints().preferredHeight = -1;
+            label.layoutHints().flex = 0.0;
+            label.setScale(node.scale);
+            label.setPixelSize(node.fontSize > 0 ? node.fontSize : 0);
+            if (node.hasTextColor)
+                label.setColor(node.textColor);
+            else
+                label.useThemeColor();
+            if (node.textAlign == "center")
+                label.setAlignment(HorizontalAlign.center);
+            else if (node.textAlign == "right")
+                label.setAlignment(HorizontalAlign.right);
+            else
+                label.setAlignment(HorizontalAlign.left);
+            const preserveText = reused &&
+                registry.hasKeyedText(node.id, node.text);
+            label.setText(preserveText ? toUTF8(label.text()) : node.text);
+            applyHints(label, node);
+            registry.registerNode(node.id, node.type, label, node.text);
+            registry.rememberChromeState(node.id, label, node.type);
+            return label;
+        }
+        case "button":
+        {
+            ChromeButton button = null;
+            const reused = previousType == "button" &&
+                (cast(ChromeButton) existing) !is null;
+            if (reused)
+            {
+                button = cast(ChromeButton) existing;
+                registry.resetHints(node.id, button);
+            }
+            else
+            {
+                button = new ChromeButton(node.text, iconForName(node.icon),
+                    parseChromeStyle(node.style));
+                registry.rememberBaseHints(node.id, button);
+            }
+            if (node.width == 0)
+                button.layoutHints().preferredWidth = 96;
+            if (node.height == 0)
+                button.layoutHints().preferredHeight = 36;
+            applyHints(button, node);
+            button.setChromeStyle(parseChromeStyle(node.style));
+            button.setChromeIcon(iconForName(node.icon));
+            button.setPixelSize(node.fontSize > 0 ? node.fontSize : 0);
+            button.setActive(node.active);
+            if (node.hasTextColor)
+                button.setTextColor(node.textColor);
+            else
+                button.clearTextColor();
+            const preserveText = reused &&
+                registry.hasKeyedText(node.id, node.text);
+            if (!preserveText)
+                button.setText(node.text);
+            if (node.action.length > 0)
+            {
+                registry.setAction(node.id, node.action);
+                button.onClick = delegate()
+                {
+                    registry.dispatchAction(node.id, node.action);
+                };
+            }
+            else
+            {
+                button.onClick = delegate()
+                {
+                    registry.notifyActivated(node.id);
+                };
+            }
+            registry.registerNode(node.id, node.type, button, node.text);
+            registry.rememberChromeState(node.id, button, node.type);
+            return button;
+        }
+        case "menu":
+        {
+            HostMenuButton button = null;
+            const reused = previousType == "menu" &&
+                (cast(HostMenuButton) existing) !is null;
+            if (reused)
+            {
+                button = cast(HostMenuButton) existing;
+                registry.resetHints(node.id, button);
+            }
+            else
+            {
+                button = new HostMenuButton(node.text,
+                    parseChromeStyle(node.style, ChromeStyle.menu));
+                registry.rememberBaseHints(node.id, button);
+            }
+            button.setChromeStyle(parseChromeStyle(node.style,
+                ChromeStyle.menu));
+            button.setChromeIcon(IconKind.none);
+            button.setPixelSize(node.fontSize > 0 ? node.fontSize : 0);
+            if (node.hasTextColor)
+                button.setTextColor(node.textColor);
+            else
+                button.clearTextColor();
+            const preserveText = reused &&
+                registry.hasKeyedText(node.id, node.text);
+            if (!preserveText)
+                button.setText(node.text);
+            applyHints(button, node);
+            registry.registerNode(node.id, node.type, button, node.text);
+            registry.rememberChromeState(node.id, button, node.type);
+            if (node.commandLine)
+            {
+                button.onEmpty = null;
+                button.onClick = delegate()
+                {
+                    button.setItems(buildCommandItems(registry, node.id));
+                    button.open();
+                };
+                return button;
+            }
+            button.setItems(buildMenuItems(node.menuItems, registry, node.id));
+            registry.rememberMenuItems(node.id, node.menuItems);
+            button.onEmpty = delegate()
+            {
+                registry.notifyActivated(node.id);
+            };
+            button.onClick = delegate()
+            {
+                button.open();
+            };
+            return button;
+        }
+        case "tabs":
+        {
+            TabItem[] tabs;
+            foreach (item; node.tabItems)
+                tabs ~= TabItem(toUTF8(item.label), toUTF8(item.action),
+                    item.active, item.dirty);
+            TabStrip strip = null;
+            const reused = previousType == "tabs" &&
+                (cast(TabStrip) existing) !is null;
+            if (reused)
+            {
+                strip = cast(TabStrip) existing;
+                registry.resetHints(node.id, strip);
+            }
+            else
+            {
+                strip = new TabStrip(tabs);
+                registry.rememberBaseHints(node.id, strip);
+            }
+            strip.setItems(tabs);
+            applyHints(strip, node);
+            strip.onAction = delegate(string action)
+            {
+                registry.dispatchAction(node.id, action);
+            };
+            registry.registerNode(node.id, node.type, strip, "");
+            return strip;
+        }
+        case "separator":
+        {
+            const orientation = node.orientation == "vertical" ?
+                Orientation.vertical : Orientation.horizontal;
+            Separator separator = null;
+            auto existingSeparator = cast(Separator) existing;
+            const reused = previousType == "separator" &&
+                existingSeparator !is null &&
+                existingSeparator.orientation() == orientation;
+            if (reused)
+            {
+                separator = existingSeparator;
+                registry.resetHints(node.id, separator);
+            }
+            else
+            {
+                separator = new Separator(orientation);
+                registry.rememberBaseHints(node.id, separator);
+            }
+            applyHints(separator, node);
+            registry.registerNode(node.id, node.type, separator, "");
+            return separator;
+        }
+        case "textArea":
+        {
+            auto contextExisting = cast(ContextHostTextArea) existing;
+            const reused = node.menuItems.length == 0 &&
+                previousType == "textArea" && contextExisting is null &&
+                (cast(HostTextEditor) existing) !is null;
+            HostTextEditor editor = null;
+            if (reused)
+            {
+                editor = cast(HostTextEditor) existing;
+                registry.resetHints(node.id, editor);
+            }
+            else
+            {
+                editor = node.menuItems.length > 0 ?
+                    new ContextHostTextArea(node.text,
+                        buildMenuItems(node.menuItems, registry, node.id)) :
+                    new HostTextArea(node.text);
+                registry.rememberBaseHints(node.id, editor);
+            }
+            if (node.hasTextColor)
+                editor.setTextColor(node.textColor);
+            else
+                editor.clearTextColor();
+            editor.setLineNumbers(node.lineNumbers);
+            editor.setCurrentLineHighlight(node.highlightCurrentLine);
+            editor.setReadOnly(node.readOnly);
+            editor.setFontPixelSize(node.fontSize > 0 ? node.fontSize : 0);
+            editor.setPlaceholder(node.placeholder);
+            if (node.flex > 0 || node.height > 0)
+                editor.layoutHints().flex = cast(double) node.flex;
+            else
+                editor.layoutHints().flex = 1.0;
+            applyHints(editor, node);
+            const preserveText = reused &&
+                registry.hasKeyedText(node.id, node.text);
+            if (!preserveText)
+                editor.setText(node.text, false);
+            registry.registerNode(node.id, node.type, editor, node.text);
+            wireEditorEvents(editor, node, registry);
+            if (node.submitAction.length > 0)
+                editor.onSubmitted = delegate()
+                {
+                    registry.dispatchAction(node.id, node.submitAction);
+                };
+            else
+                editor.onSubmitted = null;
+            return editor;
+        }
+        case "textField":
+        {
+            auto contextExisting = cast(ContextTextField) existing;
+            const reused = node.menuItems.length == 0 &&
+                previousType == "textField" && contextExisting is null &&
+                (cast(TextEditor) existing) !is null;
+            TextEditor field = null;
+            if (reused)
+            {
+                field = cast(TextEditor) existing;
+                registry.resetHints(node.id, field);
+            }
+            else
+            {
+                field = node.menuItems.length > 0 ?
+                    new ContextTextField(node.text,
+                        buildMenuItems(node.menuItems, registry, node.id)) :
+                    new TextField(node.text);
+                registry.rememberBaseHints(node.id, field);
+            }
+            if (node.hasTextColor)
+                field.setTextColor(node.textColor);
+            else
+                field.clearTextColor();
+            field.setPixelSizeOverride(node.fontSize > 0 ? node.fontSize : 0);
+            if (node.width == 0)
+                field.layoutHints().preferredWidth = 180;
+            applyHints(field, node);
+            field.setPlaceholder(node.placeholder);
+            const preserveText = reused &&
+                registry.hasKeyedText(node.id, node.text);
+            if (!preserveText)
+                field.setText(node.text, false);
+            registry.registerNode(node.id, node.type, field, node.text);
+            wireEditorEvents(field, node, registry);
+            if (node.submitAction.length > 0)
+                field.onSubmitted = delegate()
+                {
+                    registry.dispatchAction(node.id, node.submitAction);
+                };
+            else
+                field.onSubmitted = null;
+            return field;
+        }
+        case "titleBar":
+        {
+            if (registry.decorated)
+            {
+                Spacer spacer = null;
+                const reused = previousType == "titleBar" &&
+                    (cast(Spacer) existing) !is null;
+                if (reused)
+                {
+                    spacer = cast(Spacer) existing;
+                    registry.resetHints(node.id, spacer);
+                }
+                else
+                {
+                    spacer = new Spacer(0.0);
+                    registry.rememberBaseHints(node.id, spacer);
+                }
+                applyHints(spacer, node);
+                registry.registerNode(node.id, node.type, spacer, node.text);
+                return spacer;
+            }
+            enforce(registry.window !is null,
+                "titleBar requires a window host");
+            StandardCaptionBar bar = null;
+            const reused = previousType == "titleBar" &&
+                (cast(StandardCaptionBar) existing) !is null;
+            if (reused)
+            {
+                bar = cast(StandardCaptionBar) existing;
+                registry.resetHints(node.id, bar);
+            }
+            else
+            {
+                bar = new StandardCaptionBar(registry.window);
+                registry.rememberBaseHints(node.id, bar);
+            }
+            bar.setTitle(node.text);
+            bar.setShowIcon(true);
+            if (registry.iconImage !is null)
+                bar.setIconImage(registry.iconImage);
+            if (node.height > 0)
+                bar.setBarHeight(node.height);
+            if (node.hasBackground)
+                bar.setBackground(node.background);
+            if (node.hasBorder)
+                bar.setBorderColor(node.border);
+            if (node.hasTextColor)
+                bar.setTextColor(node.textColor);
+            if (node.radius > 0)
+                bar.setCornerRadius(node.radius);
+            applyHints(bar, node);
+            registry.registerNode(node.id, node.type, bar, node.text);
+            return bar;
+        }
+        case "component":
+        {
+            const propsText = toJSON(node.props);
+            Widget widget = null;
+            const reused = previousType == "component" && existing !is null &&
+                registry.matchesComponentSignature(node.id, node.component,
+                    propsText);
+            if (reused)
+            {
+                widget = existing;
+                registry.resetHints(node.id, widget);
+            }
+            else
+            {
+                widget = registry.components.create(node.component,
+                    ComponentContext(registry.window, registry.assetBase,
+                        delegate(string action)
+                        {
+                            registry.dispatchAction(node.id, action);
+                        }, registry.iconImage, registry.palette,
+                        delegate Color(string value)
+                        {
+                            return registry.designColor(value);
+                        },
+                        delegate int(string value)
+                        {
+                            return registry.designMetric(value);
+                        }), node.props);
+                registry.rememberBaseHints(node.id, widget);
+                registry.rememberComponentSignature(node.id,
+                    node.component, propsText);
+            }
+            applyHints(widget, node);
+            registry.registerNode(node.id, node.type, widget, node.text);
+            return widget;
+        }
+        case "canvas":
+        {
+            CanvasWidget canvas = null;
+            const reused = previousType == "canvas" &&
+                (cast(CanvasWidget) existing) !is null;
+            if (reused)
+            {
+                canvas = cast(CanvasWidget) existing;
+                registry.resetHints(node.id, canvas);
+                canvas.updateSpec(node.canvas);
+            }
+            else
+            {
+                canvas = new CanvasWidget(node.canvas);
+                registry.rememberBaseHints(node.id, canvas);
+            }
+            canvas.layoutHints().preferredWidth =
+                node.canvas.width > 0 ? node.canvas.width : -1;
+            canvas.layoutHints().preferredHeight =
+                node.canvas.height > 0 ? node.canvas.height : -1;
+            canvas.layoutHints().flex = node.canvas.flex > 0 ?
+                cast(double) node.canvas.flex : 0.0;
+            applyHints(canvas, node);
+            const eventNode = node.id;
+            canvas.onInput = delegate(HostEvent event)
+            {
+                event.node = eventNode;
+                if (registry.onEvent !is null)
+                {
+                    try
+                        registry.onEvent(event);
+                    catch (Throwable error)
+                        reportCallback("canvas event", error);
+                }
+            };
+            registry.registerNode(node.id, node.type, canvas, "");
+            return canvas;
+        }
+        case "image":
+        {
+            auto source = cast(SceneNode) node;
+            ImageWidget image = null;
+            const reused = previousType == "image" &&
+                (cast(ImageWidget) existing) !is null;
+            if (reused)
+            {
+                image = cast(ImageWidget) existing;
+                registry.resetHints(node.id, image);
+                image.updateImage(source.image, source.hasBackground,
+                    source.background);
+            }
+            else
+            {
+                image = new ImageWidget(source.image, source.width,
+                    source.height, source.flex, source.hasBackground,
+                    source.background);
+                registry.rememberBaseHints(node.id, image);
+            }
+            const preferredWidth = node.width > 0 ? node.width :
+                (source.image is null ? 0 : source.image.width());
+            const preferredHeight = node.height > 0 ? node.height :
+                (source.image is null ? 0 : source.image.height());
+            image.layoutHints().preferredWidth =
+                preferredWidth > 0 ? preferredWidth : -1;
+            image.layoutHints().preferredHeight =
+                preferredHeight > 0 ? preferredHeight : -1;
+            image.layoutHints().flex = node.flex > 0 ?
+                cast(double) node.flex : 0.0;
+            applyHints(image, node);
+            registry.registerNode(node.id, node.type, image, node.src);
+            return image;
+        }
+        case "surface":
+        {
+            SurfaceWidget surface = null;
+            auto existingSurface = cast(SurfaceWidget) existing;
+            const reused = previousType == "surface" &&
+                existingSurface !is null &&
+                existingSurface.matchesSpec(node.surface);
+            if (reused)
+            {
+                surface = existingSurface;
+                registry.resetHints(node.id, surface);
+            }
+            else
+            {
+                surface = new SurfaceWidget(node.surface);
+                registry.rememberBaseHints(node.id, surface);
+            }
+            const eventNode = node.id;
+            surface.onInput = delegate(HostEvent event)
+            {
+                event.node = eventNode;
+                if (registry.onEvent !is null)
+                {
+                    try
+                        registry.onEvent(event);
+                    catch (Throwable error)
+                        reportCallback("surface event", error);
+                }
+            };
+            applyHints(surface, node);
+            registry.registerNode(node.id, node.type, surface,
+                node.surface.path);
+            return surface;
+        }
+        case "spacer":
+        {
+            Spacer spacer = null;
+            const reused = previousType == "spacer" &&
+                (cast(Spacer) existing) !is null;
+            if (reused)
+            {
+                spacer = cast(Spacer) existing;
+                registry.resetHints(node.id, spacer);
+            }
+            else
+            {
+                spacer = new Spacer();
+                registry.rememberBaseHints(node.id, spacer);
+            }
+            applyHints(spacer, node);
+            registry.registerNode(node.id, node.type, spacer, node.text);
+            return spacer;
+        }
+        default:
+            throw new Exception("Unsupported node type: " ~ node.type);
+    }
+}
+
 GuiWindow createWindow(const Scene scene, NodeRegistry registry,
     bool startMinimized = false, bool startMaximized = false,
     bool noActivate = false)
@@ -2213,7 +3708,15 @@ GuiWindow createWindow(const Scene scene, NodeRegistry registry,
 
 void applyScene(GuiWindow window, const Scene scene, NodeRegistry registry)
 {
-    auto editorState = registry.captureEditorState();
+    Widget[string] previousWidgets;
+    string[string] previousTypes;
+    foreach (id; registry.order())
+    {
+        previousWidgets[id] = registry.widget(id);
+        previousTypes[id] = registry.type(id);
+    }
+    registry.captureKeyedState();
+    auto previousRoot = window.root();
     registry.window = window;
     registry.reset();
     registry.assetBase = scene.assetBase;
@@ -2227,11 +3730,18 @@ void applyScene(GuiWindow window, const Scene scene, NodeRegistry registry)
     if (iconPath.length > 0 && iconPath != registry.iconPath &&
         window.setIconPath(iconPath))
         registry.iconPath = iconPath;
-    auto root = buildWidget(scene.root, registry);
+    auto root = reconcileWidget(scene.root, registry, previousWidgets,
+        previousTypes);
     collectTextClipPolicy(scene.root, registry);
     registerTooltips(scene.root, registry);
     window.setMinimumSize(scene.window.minWidth, scene.window.minHeight);
-    window.setRoot(root);
+    if (previousRoot !is root)
+        window.setRoot(root);
+    else
+    {
+        root.layoutTree();
+        window.invalidateComposition();
+    }
     window.setTitle(scene.window.title);
     window.setDecorated(scene.window.decorated);
     window.setFrameDark(scene.window.theme == "dark");
@@ -2243,7 +3753,8 @@ void applyScene(GuiWindow window, const Scene scene, NodeRegistry registry)
         catch (Throwable error)
             reportCallback("after-apply", error);
     }
-    registry.restoreEditorState(editorState);
+    registry.restoreKeyedState();
+    root.layoutTree();
     // Applying a scene rebuilds widgets but does not necessarily dirty the
     // native frame. Request a full visible repaint so watcher/control reloads
     // cannot leave stale pixels from the previous layout on screen.

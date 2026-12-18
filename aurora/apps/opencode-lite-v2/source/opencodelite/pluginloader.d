@@ -2,11 +2,13 @@ module opencodelite.pluginloader;
 
 import aurorahost.scene : NodeRegistry;
 import aurorahost.console : errLine;
+import aurora : FileDialogMode, FileDialogOptions, Theme, runFileDialogWindow;
 import core.sys.windows.windows : FreeLibrary, GetCurrentProcessId, GetProcAddress,
     HMODULE, LoadLibraryW, SetErrorMode;
 import std.conv : to;
 import std.datetime : SysTime;
 import std.file : copy, exists, read, remove, tempDir, timeLastModified;
+import std.json : JSONValue, parseJSON;
 import std.path : buildPath;
 
 import std.string : fromStringz, toStringz;
@@ -26,6 +28,12 @@ struct LitePluginApi
     extern(C) void function(void*, const(char)*, int) setEnabled;
     extern(C) void function(void*, const(char)*, int) setVisible;
     extern(C) void function(void*, const(char)*, int) setHeight;
+    extern(C) void function(void*, const(char)*, int) setActive;
+    extern(C) int function(void*, const(char)*) activate;
+    extern(C) int function(void*, const(char)*, const(char)*) setMenu;
+    extern(C) int function(void*, const(char)*, const(char)*, char*, int)
+        pickFile;
+    extern(C) void function(void*) closeHost;
 }
 
 extern(C) private void pluginSetText(void* context, const(char)* node,
@@ -63,6 +71,66 @@ extern(C) private void pluginSetHeight(void* context, const(char)* node,
     self.registry.setHeight(fromStringz(node).idup, height);
 }
 
+extern(C) private void pluginSetActive(void* context, const(char)* node,
+    int active)
+{
+    auto self = cast(LitePlugin) context;
+    self.registry.setChrome(fromStringz(node).idup, "", "", active ? 1 : 0);
+}
+
+extern(C) private int pluginActivate(void* context, const(char)* node)
+{
+    auto self = cast(LitePlugin) context;
+    return self.registry.activate(fromStringz(node).idup) ? 1 : 0;
+}
+
+extern(C) private int pluginSetMenu(void* context, const(char)* node,
+    const(char)* items)
+{
+    auto self = cast(LitePlugin) context;
+    try
+    {
+        return self.registry.setMenuItems(fromStringz(node).idup,
+            parseJSON(fromStringz(items))) >= 0 ? 1 : 0;
+    }
+    catch (Exception)
+    {
+        return 0;
+    }
+}
+
+extern(C) private int pluginPickFile(void* context, const(char)* title,
+    const(char)* initialPath, char* output, int capacity)
+{
+    auto self = cast(LitePlugin) context;
+    try
+    {
+        FileDialogOptions options;
+        options.mode = FileDialogMode.open;
+        options.title = fromStringz(title).idup;
+        options.initialPath = fromStringz(initialPath).idup;
+        string path;
+        if (!runFileDialogWindow(self.registry.window, options, path,
+                Theme.light()) || path.length + 1 > capacity)
+            return 0;
+        foreach (index, ch; path)
+            output[index] = ch;
+        output[path.length] = '\0';
+        return 1;
+    }
+    catch (Exception)
+    {
+        return 0;
+    }
+}
+
+extern(C) private void pluginCloseHost(void* context)
+{
+    auto self = cast(LitePlugin) context;
+    if (self.registry.window !is null)
+        self.registry.window.close();
+}
+
 /// Loads an optional controller DLL. The host scene and window are never
 /// recreated when the DLL is replaced; only the controller is reinitialized.
 ///
@@ -95,6 +163,11 @@ final class LitePlugin
         _api.setEnabled = &pluginSetEnabled;
         _api.setVisible = &pluginSetVisible;
         _api.setHeight = &pluginSetHeight;
+        _api.setActive = &pluginSetActive;
+        _api.activate = &pluginActivate;
+        _api.setMenu = &pluginSetMenu;
+        _api.pickFile = &pluginPickFile;
+        _api.closeHost = &pluginCloseHost;
         // A malformed DLL must be rejected without Windows showing a loader
         // error dialog over the running host.
         SetErrorMode(0x0001 | 0x8000);

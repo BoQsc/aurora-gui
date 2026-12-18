@@ -972,8 +972,7 @@ else version (Windows)
         void wake()
         {
             synchronized (mutex)
-                if (target !is null && PostMessageW(target, wmAuroraService, 0, 0))
-                    if (event !is null) SetEvent(event);
+                if (target !is null && event !is null) SetEvent(event);
         }
 
         void stop()
@@ -1261,7 +1260,7 @@ else version (Windows)
                     if (_closed) break;
                     // A stream producer must not keep the message pump busy
                     // forever while a completed UI update waits for paint.
-                    if (message.message == wmAuroraService && _needsPaint) break;
+                    if (message.message == wmAuroraService) break;
 
                     // Repaint the newest pointer-driven state before an input
                     // stream can starve presentation of the frame it produced.
@@ -1337,13 +1336,18 @@ else version (Windows)
                         {
                             if (sleepMs > 20) sleepMs = 20;
                             // QS_INPUT wakes keyboard/pointer input. The separate
-                            // event wakes posted worker results, while paint and
-                            // invalidation traffic still obey the frame deadline.
+                            // event wakes worker results without posting a window
+                            // message, so a busy producer cannot flood the UI
+                            // message queue above input or starve paint.
                             HANDLE serviceEvent = _serviceSignal is null ? null :
                                 _serviceSignal.event;
-                            MsgWaitForMultipleObjectsEx(serviceEvent is null ? 0 : 1,
+                            const DWORD waitResult = MsgWaitForMultipleObjectsEx(
+                                serviceEvent is null ? 0 : 1,
                                 serviceEvent is null ? null : &serviceEvent, sleepMs,
                                 QS_INPUT, MWMO_INPUTAVAILABLE);
+                            if (!_closed && waitResult == WAIT_OBJECT_0 &&
+                                serviceEvent !is null)
+                                sink.onNativeService();
                         }
                         // A short drain keeps input/resize responsive between
                         // frames without letting the queue re-arm a spin.

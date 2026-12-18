@@ -53,33 +53,60 @@ public final class DeferredTranscriptRow : Widget
 /// supplies the revision key; this cache owns no conversation execution state.
 public final class StableRowCache(T, Version)
 {
-    private struct Entry { T row; Version presentation; ulong used; }
+    private enum size_t maxRetainedThreads = 4;
+    private struct Entry { T row; Version presentation; ulong used; string thread; }
     private Entry[string] _entries;
     private ulong _projection;
     private string _thread;
+    private string[] _retainedThreads;
+    private string cacheKey(string id) const
+    {
+        return _thread ~ "\0" ~ id;
+    }
     void begin(string thread)
     {
-        if (thread != _thread) { _entries = null; _thread = thread; }
+        if (thread != _thread)
+        {
+            _thread = thread;
+            bool known;
+            foreach (existing; _retainedThreads)
+                if (existing == thread) { known = true; break; }
+            if (!known)
+            {
+                _retainedThreads ~= thread;
+                while (_retainedThreads.length > maxRetainedThreads)
+                {
+                    const dropped = _retainedThreads[0];
+                    _retainedThreads = _retainedThreads[1 .. $];
+                    string[] expired;
+                    foreach (key, entry; _entries)
+                        if (entry.thread == dropped) expired ~= key;
+                    foreach (key; expired) _entries.remove(key);
+                }
+            }
+        }
         ++_projection;
     }
     T find(string id, const ref Version presentation)
     {
-        auto entry = id in _entries;
+        auto entry = cacheKey(id) in _entries;
         if (entry is null || entry.presentation != presentation) return T.init;
         entry.used = _projection;
         return entry.row;
     }
     void remember(string id, Version presentation, T row)
     {
-        _entries[id] = Entry(row, presentation, _projection);
+        _entries[cacheKey(id)] = Entry(row, presentation, _projection, _thread);
     }
     void end()
     {
         string[] expired;
-        foreach (id, entry; _entries) if (entry.used != _projection) expired ~= id;
-        foreach (id; expired) _entries.remove(id);
+        foreach (key, entry; _entries)
+            if (entry.thread == _thread && entry.used != _projection)
+                expired ~= key;
+        foreach (key; expired) _entries.remove(key);
     }
-    void forget(string id) { _entries.remove(id); }
+    void forget(string id) { _entries.remove(cacheKey(id)); }
 }
 
 /// Long materialized pages lay out only the viewport plus overscan. Offscreen

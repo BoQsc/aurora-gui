@@ -278,17 +278,17 @@ private void drawRow(CanvasApi* canvas, Row row, int y, int width)
     }
     if (row.selected)
     {
-        canvas.roundedRect(canvas.context, 4, y + 2, width - 8,
-            RowHeight - 4, 6, color("$railSelection", 0xff223a5e),
+        canvas.roundedRect(canvas.context, 4, y + 3, width - 8,
+            RowHeight - 6, 8, color("$railSelection", 0xff223a5e),
             color("$railSelection", 0xff223a5e), 1);
-        canvas.fillRect(canvas.context, 4, y + 2, 3, RowHeight - 4,
+        canvas.fillRect(canvas.context, 4, y + 8, 3, RowHeight - 16,
             color("$accent", 0xff4f8cff));
     }
     const titleColor = row.archived ? color("$faint", 0xff5f6878)
         : color("$text", 0xffe8ecf4);
-    text(canvas, 14, y + 6, width - 28, 20, row.title, titleColor, 13,
+    text(canvas, 16, y + 7, width - 32, 20, row.title, titleColor, 13,
         ModuleAlignment.left);
-    text(canvas, 14, y + 27, width - 28, 20, row.preview,
+    text(canvas, 16, y + 28, width - 32, 20, row.preview,
         color("$muted", 0xff8b94a7), 11, ModuleAlignment.left);
     addHit(1, 0, y, width, RowHeight, row.id);
 }
@@ -306,12 +306,12 @@ private void drawMenu(CanvasApi* canvas, int width, int height)
         x = max(0, width - menuWidth);
     if (y + menuHeight > height)
         y = max(0, height - menuHeight);
-    canvas.roundedRect(canvas.context, x, y, menuWidth, menuHeight, 6,
-        color("$panel", 0xff12151d), color("$border", 0xff3a3a45), 1);
+    canvas.roundedRect(canvas.context, x, y, menuWidth, menuHeight, 10,
+        color("$panelRaised", 0xff151b25), color("$border", 0xff3a3a45), 1);
     foreach (index, entry; menu)
     {
         const itemY = y + 4 + cast(int) index * itemHeight;
-        text(canvas, x + 10, itemY, menuWidth - 20, itemHeight, entry.label,
+        text(canvas, x + 12, itemY, menuWidth - 24, itemHeight, entry.label,
             color("$text", 0xffe8ecf4), 13, ModuleAlignment.left);
         addHit(2, x + 4, itemY, menuWidth - 8, itemHeight, entry.action);
     }
@@ -325,7 +325,7 @@ private void drawPopup(CanvasApi* canvas, int width, int height)
     const popupHeight = popup == 1 ? 150 : 140;
     const x = (width - popupWidth) / 2;
     const y = (height - popupHeight) / 2;
-    canvas.roundedRect(canvas.context, x, y, popupWidth, popupHeight, 8,
+    canvas.roundedRect(canvas.context, x, y, popupWidth, popupHeight, 12,
         color("$panel", 0xff12151d), color("$border", 0xff3a3a45), 1);
     if (popup == 1)
     {
@@ -333,14 +333,15 @@ private void drawPopup(CanvasApi* canvas, int width, int height)
             "Rename session", color("$text", 0xffe8ecf4), 16,
             ModuleAlignment.left);
         canvas.roundedRect(canvas.context, x + 14, y + 44, popupWidth - 28,
-            34, 5, color("$canvas", 0xff0f1117),
-            color("$border", 0xff3a3a45), 1);
+            34, 8, color("$canvas", 0xff0f1117),
+            color("$accent", 0xff4f8cff), 1);
         text(canvas, x + 22, y + 44, popupWidth - 44, 34,
             renameText ~ "|", color("$text", 0xffe8ecf4), 13,
             ModuleAlignment.left);
         addHit(9, x + 14, y + 44, popupWidth - 28, 34);
-        canvas.roundedRect(canvas.context, x + 14, y + 94, 100, 32, 5,
-            color("$accent", 0xff4f8cff), color("$accent", 0xff4f8cff), 1);
+        canvas.roundedRect(canvas.context, x + 14, y + 94, 100, 32, 8,
+            color("$accentStrong", 0xff4f8cff),
+            color("$accentStrong", 0xff4f8cff), 1);
         text(canvas, x + 14, y + 94, 100, 32, "Rename",
             color("$white", 0xffffffff), 13, ModuleAlignment.center);
         addHit(3, x + 14, y + 94, 100, 32);
@@ -356,7 +357,7 @@ private void drawPopup(CanvasApi* canvas, int width, int height)
         text(canvas, x + 14, y + 42, popupWidth - 28, 40,
             "The transcript is removed from this device.",
             color("$muted", 0xff8b94a7), 12, ModuleAlignment.left);
-        canvas.roundedRect(canvas.context, x + 14, y + 94, 100, 32, 5,
+        canvas.roundedRect(canvas.context, x + 14, y + 94, 100, 32, 8,
             color("$danger", 0xffe87e7e), color("$danger", 0xffe87e7e), 1);
         text(canvas, x + 14, y + 94, 100, 32, "Delete",
             color("$white", 0xffffffff), 13, ModuleAlignment.center);
@@ -373,8 +374,9 @@ private void drawPopup(CanvasApi* canvas, int width, int height)
         text(canvas, x + 14, y + 42, popupWidth - 28, 40,
             "Undo restores the transcript.", color("$muted", 0xff8b94a7),
             12, ModuleAlignment.left);
-        canvas.roundedRect(canvas.context, x + 14, y + 94, 90, 32, 5,
-            color("$accent", 0xff4f8cff), color("$accent", 0xff4f8cff), 1);
+        canvas.roundedRect(canvas.context, x + 14, y + 94, 90, 32, 8,
+            color("$accentStrong", 0xff4f8cff),
+            color("$accentStrong", 0xff4f8cff), 1);
         text(canvas, x + 14, y + 94, 90, 32, "Undo",
             color("$white", 0xffffffff), 13, ModuleAlignment.center);
         addHit(7, x + 14, y + 94, 90, 32);

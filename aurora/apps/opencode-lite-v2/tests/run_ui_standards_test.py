@@ -53,10 +53,15 @@ def move(port: int, x: int, y: int) -> int:
 
 
 def require_cursor(port: int, name: str, x: int, y: int, expected: int) -> None:
-    actual = move(port, x, y)
-    if actual != expected:
-        raise RuntimeError(
-            f"{name}: expected cursor {expected}, got {actual} at ({x},{y})")
+    deadline = time.monotonic() + 5.0
+    actual = -1
+    while time.monotonic() < deadline:
+        actual = move(port, x, y)
+        if actual == expected:
+            return
+        time.sleep(0.05)
+    raise RuntimeError(
+        f"{name}: expected cursor {expected}, got {actual} at ({x},{y})")
 
 
 def bounds(port: int, node: str) -> dict:

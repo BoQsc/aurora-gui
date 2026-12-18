@@ -85,6 +85,28 @@ For a reflowing application shell, use
 and a flexed host canvas with a small control client. The live `browser-mockup`
 remains the fixed-surface Canvas example.
 
+## Agent live-development rules
+
+The user's desktop is shared. Keep one live host window open for the whole
+task instead of launching, killing, or relaunching visible windows per edit or
+check.
+
+- Read the target app's `README.md` and `aurora-host/LIVE-BUILDING.md` first.
+- Attach before you launch: check the running host's control port (for Lite,
+  `python -B tools/live_v2_check.py` on port 8792) or app-specific check
+  command. Reuse that PID/window.
+- If no host is running, announce one launch and use the app's live launcher
+  (`tools/run_live.py`, `tools/live_host.py`, or the app's `run.py`) once in the
+  background (`allowSourceBackground=true`). Keep it open.
+- Apply scene edits by live reload; rebuild only UI modules/controller and let
+  the host swap generations. Use control `screenshot`/`tree`/`getBounds` or
+  headless rendering for verification. Never force-kill a healthy host and
+  never use `--no-single-instance` for a visible development window; reserve
+  `--no-activate --start-minimized --instance-group <test>` for disposable
+  automated tests closed through control `close`.
+- Package/standalone build (`build_standalone.py`, `verify.py --full`) is a
+  final delivery step, not an iteration step.
+
 ## Surface contract
 
 The module and renderer share an `AURSFACE` memory-mapped file:

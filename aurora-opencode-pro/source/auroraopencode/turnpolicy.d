@@ -176,7 +176,8 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
     // An active goal owns the turn until its outcome is delivered. A summary
     // reply is not the goal's answer, and a required user fact holds it open.
     const ownsGoal = goalActive(session) && policy.toolsEnabled &&
-        !goalIsAnswerTurn(session) && !workRestrictionRequest(humanRequest);
+        (!goalIsAnswerTurn(session) || goalOutstandingWork(session)) &&
+        !workRestrictionRequest(humanRequest);
 
     // A validated request for a missing user-owned fact is a user boundary: an
     // answer-only reply keeps that wait instead of starting another work round.

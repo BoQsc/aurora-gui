@@ -1,0 +1,292 @@
+{
+  "schemaVersion": 2,
+  "window": {
+    "title": "Idea Constellation",
+    "width": 1180,
+    "height": 780,
+    "minWidth": 860,
+    "minHeight": 600,
+    "theme": "dark",
+    "decorated": false
+  },
+  "themeOverrides": {
+    "windowBackground": "#080c14",
+    "panelBackground": "#0e1522",
+    "panelElevated": "#0b1220",
+    "text": "#e5eefb",
+    "textMuted": "#8291a7",
+    "border": "#5d7395",
+    "accent": "#38bdf8",
+    "selection": "#17324d",
+    "fieldBackground": "#0a111c",
+    "buttonBackground": "#142033",
+    "buttonHover": "#1b2b44",
+    "buttonPressed": "#223651",
+    "cornerRadius": 8,
+    "borderWidth": 1,
+    "controlHeight": 32,
+    "fontScale": 1,
+    "spacing": 6
+  },
+  "root": {
+    "id": "root",
+    "type": "column",
+    "background": "$windowBackground",
+    "spacing": 0,
+    "padding": 0,
+    "children": [
+      {
+        "id": "app-titlebar",
+        "type": "titleBar",
+        "text": "Idea Constellation - live on Aurora Host",
+        "height": 34
+      },
+      {
+        "id": "main",
+        "type": "row",
+        "flex": 1,
+        "padding": 18,
+        "spacing": 16,
+        "children": [
+          {
+            "id": "sidebar",
+            "type": "column",
+            "width": 340,
+            "padding": 18,
+            "spacing": 9,
+            "radius": 14,
+            "background": "$panelBackground",
+            "border": "#5d7395",
+            "children": [
+              {
+                "id": "eyebrow",
+                "type": "label",
+                "text": "LIVE CONSTELLATION",
+                "height": 18,
+                "scale": 1,
+                "fontSize": 11,
+                "textColor": "$accent"
+              },
+              {
+                "id": "heading",
+                "type": "label",
+                "text": "Map a living idea",
+                "height": 36,
+                "fontSize": 26,
+                "textColor": "$text"
+              },
+              {
+                "id": "intro",
+                "type": "label",
+                "text": "Type a thought, click the sky, or add a spark.",
+                "height": 22,
+                "scale": 1,
+                "fontSize": 12,
+                "textColor": "$textMuted",
+                "allowTextClip": true
+              },
+              {
+                "type": "label",
+                "text": "CONSTELLATION NAME",
+                "height": 18,
+                "scale": 1,
+                "fontSize": 11,
+                "textColor": "$textMuted"
+              },
+              {
+                "id": "constellation-name",
+                "type": "textField",
+                "height": 36,
+                "text": "Untitled constellation",
+                "events": ["change"]
+              },
+              {
+                "type": "label",
+                "text": "IDEA NOTES",
+                "height": 18,
+                "scale": 1,
+                "fontSize": 11,
+                "textColor": "$textMuted"
+              },
+              {
+                "id": "constellation-notes",
+                "type": "textArea",
+                "height": 104,
+                "text": "A quiet interface for loud ideas.",
+                "placeholder": "What is the idea about?",
+                "events": ["change", "cursor"]
+              },
+              {
+                "type": "row",
+                "height": 36,
+                "spacing": 10,
+                "children": [
+                  {
+                    "id": "add-spark",
+                    "type": "button",
+                    "text": "Add spark",
+                    "action": "spark.add",
+                    "flex": 1,
+                    "height": 36
+                  },
+                  {
+                    "id": "shuffle-palette",
+                    "type": "button",
+                    "text": "Shuffle palette",
+                    "action": "palette.next",
+                    "flex": 1,
+                    "height": 36
+                  }
+                ]
+              },
+              {
+                "type": "row",
+                "height": 36,
+                "spacing": 10,
+                "children": [
+                  {
+                    "id": "clear-sky",
+                    "type": "button",
+                    "text": "Clear sky",
+                    "action": "sky.clear",
+                    "flex": 1,
+                    "height": 36
+                  },
+                  {
+                    "id": "reset-state",
+                    "type": "button",
+                    "text": "Reset",
+                    "action": "state.reset",
+                    "flex": 1,
+                    "height": 36
+                  }
+                ]
+              },
+              {
+                "id": "star-count",
+                "type": "label",
+                "text": "0 stars",
+                "height": 22,
+                "scale": 1,
+                "fontSize": 13,
+                "textColor": "$textMuted"
+              },
+              {
+                "id": "palette-name",
+                "type": "label",
+                "text": "Palette: Aurora",
+                "height": 22,
+                "scale": 1,
+                "fontSize": 13,
+                "textColor": "$accent"
+              },
+              {
+                "id": "selection-hint",
+                "type": "label",
+                "text": "Click the sky to place your first star.",
+                "height": 22,
+                "scale": 1,
+                "fontSize": 12,
+                "textColor": "$textMuted",
+                "allowTextClip": true
+              },
+              {
+                "type": "spacer",
+                "flex": 1
+              },
+              {
+                "type": "row",
+                "height": 24,
+                "spacing": 8,
+                "children": [
+                  {
+                    "id": "live-dot",
+                    "type": "label",
+                    "text": "LIVE HOST",
+                    "width": 86,
+                    "height": 20,
+                    "scale": 1,
+                    "fontSize": 11,
+                    "textColor": "#34d399"
+                  },
+                  {
+                    "id": "edit-hint",
+                    "type": "label",
+                    "text": "edit scene.json or app.py while open",
+                    "flex": 1,
+                    "height": 20,
+                    "scale": 1,
+                    "fontSize": 11,
+                    "textColor": "$textMuted",
+                    "align": "right",
+                    "allowTextClip": true
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "sky-panel",
+            "type": "column",
+            "flex": 1,
+            "padding": 14,
+            "spacing": 8,
+            "radius": 14,
+            "background": "$panelElevated",
+            "border": "#5d7395",
+            "children": [
+              {
+                "type": "row",
+                "height": 26,
+                "spacing": 8,
+                "children": [
+                  {
+                    "id": "sky-title",
+                    "type": "label",
+                    "text": "CONSTELLATION CANVAS",
+                    "flex": 1,
+                    "height": 22,
+                    "scale": 1,
+                    "fontSize": 12,
+                    "textColor": "$textMuted"
+                  },
+                  {
+                    "id": "sky-meta",
+                    "type": "label",
+                    "text": "0 stars | Aurora",
+                    "width": 260,
+                    "height": 22,
+                    "scale": 1,
+                    "fontSize": 12,
+                    "textColor": "$accent",
+                    "align": "right",
+                    "allowTextClip": true
+                  }
+                ]
+              },
+              {
+                "id": "sky",
+                "type": "canvas",
+                "flex": 1,
+                "background": "#070b14",
+                "border": "#5d7395",
+                "radius": 10,
+                "events": ["pointer"],
+                "commands": [
+                  {
+                    "op": "text",
+                    "x": 32,
+                    "y": 60,
+                    "text": "Click the sky to place a star",
+                    "color": "#334155",
+                    "scale": 2
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

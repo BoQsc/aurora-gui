@@ -107,6 +107,7 @@ class ControlServer
         if (_tooltip is null)
         {
             _tooltip = new HostTooltip(text);
+            _tooltip.applyTheme(_window.currentTheme());
             _window.root.add(_tooltip);
         }
         else if (_tooltip.text != text)
@@ -176,6 +177,13 @@ class ControlServer
         event["event"] = JSONValue("action");
         event["node"] = JSONValue(node);
         event["action"] = JSONValue(action);
+        emit("EVENT", event);
+    }
+
+    void eventSceneReloaded()
+    {
+        JSONValue[string] event;
+        event["event"] = JSONValue("sceneReloaded");
         emit("EVENT", event);
     }
 
@@ -1285,6 +1293,7 @@ class ControlServer
             const scene = loadScene(_scenePath);
             hideTooltip();
             applyScene(_window, scene, _registry);
+            _registry.notifySceneReloaded();
             JSONValue[string] extra;
             extra["scene"] = JSONValue(describeScene(scene));
             respond(id, true, null, extra);

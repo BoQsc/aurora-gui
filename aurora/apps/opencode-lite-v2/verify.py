@@ -202,7 +202,14 @@ def main() -> int:
         raise RuntimeError("host-lite still constructs its own GUI")
     scene = json.loads((APP / "assets" / "lite.scene.json").read_text(
         encoding="utf-8"))
-    scene_text = json.dumps(scene)
+    def without_tokens(value):
+        if isinstance(value, dict):
+            return {key: without_tokens(item) for key, item in value.items()
+                    if key not in ("design", "themeOverrides")}
+        if isinstance(value, list):
+            return [without_tokens(item) for item in value]
+        return value
+    scene_text = json.dumps(without_tokens(scene))
     for required in ("file-menu", "edit-menu", "view-menu", "help-menu",
                      "model-menu", "thinking-toggle", "tools-toggle",
                      "write-toggle", "plan-toggle", "tools-hint",

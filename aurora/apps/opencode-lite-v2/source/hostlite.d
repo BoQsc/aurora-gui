@@ -21,7 +21,11 @@ import std.file : exists, mkdirRecurse, readText, thisExePath, write;
 import std.path : buildPath, dirName;
 import std.process : environment;
 import std.json : JSONType, parseJSON;
-import core.sys.windows.windows : GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN;
+import std.string : indexOf;
+import core.sys.windows.windef : RECT;
+import core.sys.windows.winuser : GetDC, GetSystemMetrics, ReleaseDC,
+    SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SystemParametersInfoW;
+import core.sys.windows.wingdi : GetDeviceCaps, LOGPIXELSX;
 
 
 private enum EmbeddedScene = import("lite.scene.json");
@@ -44,6 +48,44 @@ private string windowStatePath()
     if (!exists(directory)) mkdirRecurse(directory);
     return buildPath(directory, "window.json");
 }
+
+private int systemDpi()
+{
+    auto dc = GetDC(null);
+    if (dc !is null)
+    {
+        const value = GetDeviceCaps(dc, LOGPIXELSX);
+        ReleaseDC(null, dc);
+        if (value > 0)
+            return value;
+    }
+    return 96;
+}
+
+/// Primary-monitor work area in Aurora logical units (96 DPI).
+private bool logicalWorkArea(out int width, out int height)
+{
+    RECT work;
+    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0) == 0)
+    {
+        const screenWidth = GetSystemMetrics(SM_CXSCREEN);
+        const screenHeight = GetSystemMetrics(SM_CYSCREEN);
+        if (screenWidth <= 0 || screenHeight <= 0)
+            return false;
+        work = RECT(0, 0, screenWidth, screenHeight);
+    }
+    const pixelWidth = work.right - work.left;
+    const pixelHeight = work.bottom - work.top;
+    if (pixelWidth <= 0 || pixelHeight <= 0)
+        return false;
+    const dpi = systemDpi();
+    const scale = dpi > 0 ? cast(double) dpi / 96.0 : 1.0;
+    width = cast(int) (pixelWidth / scale);
+    height = cast(int) (pixelHeight / scale);
+    return width > 0 && height > 0;
+}
+
+private enum int WindowEdgeMargin = 40;
 
 private void restoreWindowState(ref SceneWindow sceneWindow)
 {
@@ -72,15 +114,18 @@ private void restoreWindowState(ref SceneWindow sceneWindow)
                 ? designedHeight : minimumHeight;
         if (sceneWindow.width > 10000) sceneWindow.width = 10000;
         if (sceneWindow.height > 10000) sceneWindow.height = 10000;
-        // A maximized client size saved as a normal size leaves the resize
-        // edges off-screen and makes the window effectively immovable. Fall
-        // back to the designed size when the saved size exceeds the desktop.
-        const screenWidth = GetSystemMetrics(SM_CXSCREEN);
-        const screenHeight = GetSystemMetrics(SM_CYSCREEN);
-        if (screenWidth > 0 && sceneWindow.width > screenWidth - 80)
-            sceneWindow.width = designedWidth;
-        if (screenHeight > 0 && sceneWindow.height > screenHeight - 120)
-            sceneWindow.height = designedHeight;
+        // Saved sizes are logical client units, so compare them with the
+        // DPI-aware logical work area (not raw physical screen pixels). A
+        // maximized size persisted as a normal size otherwise becomes a
+        // full-work-area window on scaled displays and hides its resize edges.
+        int workWidth, workHeight;
+        if (logicalWorkArea(workWidth, workHeight))
+        {
+            if (sceneWindow.width > workWidth - WindowEdgeMargin)
+                sceneWindow.width = designedWidth;
+            if (sceneWindow.height > workHeight - WindowEdgeMargin)
+                sceneWindow.height = designedHeight;
+        }
     }
     catch (Exception)
     {
@@ -90,8 +135,20 @@ private void restoreWindowState(ref SceneWindow sceneWindow)
 private void saveWindowState(GuiWindow window)
 {
     const size = window.logicalClientSize();
-    write(windowStatePath(), "{\"width\":" ~ to!string(size.width) ~
-        ",\"height\":" ~ to!string(size.height) ~ "}\n");
+    int savedWidth = size.width;
+    int savedHeight = size.height;
+    int workWidth, workHeight;
+    if (logicalWorkArea(workWidth, workHeight) &&
+        (savedWidth > workWidth - WindowEdgeMargin ||
+         savedHeight > workHeight - WindowEdgeMargin))
+    {
+        // Do not persist a maximized/full-work-area size as the normal size.
+        const designed = window.designedClientSize();
+        savedWidth = designed.width;
+        savedHeight = designed.height;
+    }
+    write(windowStatePath(), "{\"width\":" ~ to!string(savedWidth) ~
+        ",\"height\":" ~ to!string(savedHeight) ~ "}\n");
 }
 
 private string embeddedScenePath()
@@ -100,8 +157,69 @@ private string embeddedScenePath()
     if (!exists(directory))
         mkdirRecurse(directory);
     const path = buildPath(directory, "lite.scene.json");
-    if (!exists(path))
+    const bootstrapPath = buildPath(directory, "lite.scene.bootstrap.json");
+    const previousPath = buildPath(directory, "lite.scene.previous.json");
+    string local;
+    bool hasLocal;
+    try
+    {
+        if (exists(path))
+        {
+            local = readText(path);
+            hasLocal = true;
+        }
+    }
+    catch (Exception)
+    {
+        hasLocal = false;
+    }
+    bool refresh;
+    if (!hasLocal)
+        refresh = true;
+    else if (local == EmbeddedScene)
+        refresh = false;
+    else
+    {
+        // The scene file is live-editable, so only replace it when it is an
+        // untouched copy of an earlier embedded default. Existing installs
+        // predate the bootstrap marker; those legacy defaults (raw hex colors
+        // and no design tokens) must be upgraded so app updates are visible.
+        bool bootstrapMatches;
+        try
+        {
+            bootstrapMatches = exists(bootstrapPath) &&
+                readText(bootstrapPath) == local;
+        }
+        catch (Exception)
+        {
+            bootstrapMatches = false;
+        }
+        const legacyDefault = local.indexOf("\"design\"") < 0 ||
+            local.indexOf("\"background\": \"#") >= 0 ||
+            local.indexOf("\"write-toggle\"") < 0;
+        if (bootstrapMatches || (!exists(bootstrapPath) && legacyDefault))
+            refresh = true;
+    }
+    if (refresh)
+    {
+        try
+        {
+            if (hasLocal && local != EmbeddedScene && !exists(previousPath))
+                write(previousPath, local);
+        }
+        catch (Exception)
+        {
+        }
         write(path, EmbeddedScene);
+    }
+    try
+    {
+        if (!exists(bootstrapPath) || readText(bootstrapPath) != EmbeddedScene)
+            write(bootstrapPath, EmbeddedScene);
+    }
+    catch (Exception)
+    {
+    }
     return path;
 }
 

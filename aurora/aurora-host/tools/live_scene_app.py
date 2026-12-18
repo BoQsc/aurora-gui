@@ -1,7 +1,11 @@
 """Shared runner for generated native host applications.
 
-Scenes reload in the host. Application code reloads in this controller process;
-the host PID and domain-state dictionary survive both kinds of edit.
+Scenes reload in the host. Successful reloads emit `sceneReloaded`; the
+controller refreshes by calling `on_scene_reloaded(host, state)` when the app
+defines it, otherwise `restore(host, state)`. Application code reloads in this
+controller process; the host PID and domain-state dictionary survive both kinds
+of edit. Short transient parse failures are retried without advancing the
+reload timestamp.
 """
 from __future__ import annotations
 
@@ -83,6 +87,11 @@ def main(project: Path) -> int:
     app_path = project / "app.py"
     app = load_app(app_path)
     stamp = app_path.stat().st_mtime_ns
+    failed_stamp = None
+    failed_attempts = 0
+    retry_at = 0.0
+    max_reload_attempts = 3
+    reload_retry_delay = 0.15
     generation, reload_error = 1, ""
     port = args.control_port
     if not port:
@@ -108,23 +117,49 @@ def main(project: Path) -> int:
             except TimeoutError:
                 event = None
             if event:
-                app.handle(host, state, event)
+                if event.get("event") == "sceneReloaded":
+                    try:
+                        hook = getattr(app, "on_scene_reloaded", None)
+                        if hook is not None:
+                            hook(host, state)
+                        else:
+                            app.restore(host, state)
+                    except Exception as error:
+                        print(f"Application scene reload restore failed: {error}", file=sys.stderr, flush=True)
+                else:
+                    app.handle(host, state, event)
                 current_state = json.dumps(state, sort_keys=True)
                 if current_state != saved:
                     save(state_path, state)
                     saved = current_state
             current = app_path.stat().st_mtime_ns
             if current != stamp:
-                stamp = current
-                try:
-                    candidate = load_app(app_path)
-                    candidate.restore(host, state)
-                    app, generation, reload_error = candidate, generation + 1, ""
-                except Exception as error:
-                    reload_error = str(error)
-                    print(f"Application reload retained the last good version: {error}", file=sys.stderr, flush=True)
-                metadata.update(generation=generation, reloadError=reload_error)
-                save(output / "live.json", metadata)
+                should_attempt = True
+                if failed_stamp == current:
+                    if failed_attempts >= max_reload_attempts or time.monotonic() < retry_at:
+                        should_attempt = False
+                if should_attempt:
+                    try:
+                        candidate = load_app(app_path)
+                        candidate.restore(host, state)
+                        app, generation, reload_error = candidate, generation + 1, ""
+                        stamp = current
+                        failed_stamp = None
+                        failed_attempts = 0
+                        metadata.update(generation=generation, reloadError=reload_error)
+                        save(output / "live.json", metadata)
+                    except Exception as error:
+                        if failed_stamp != current:
+                            failed_stamp = current
+                            failed_attempts = 0
+                        failed_attempts += 1
+                        retry_at = time.monotonic() + reload_retry_delay
+                        message = str(error)
+                        if message != reload_error:
+                            reload_error = message
+                            metadata.update(generation=generation, reloadError=reload_error)
+                            save(output / "live.json", metadata)
+                            print(f"Application reload retained the last good version: {error}", file=sys.stderr, flush=True)
     except KeyboardInterrupt:
         pass
     finally:

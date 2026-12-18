@@ -27,6 +27,14 @@ class ImageWidget : Widget
             layoutHints().flex = flex;
     }
 
+    void updateImage(RgbaImage image, bool hasBackground, Color background)
+    {
+        _image = image;
+        _hasBackground = hasBackground;
+        _background = background;
+        invalidate();
+    }
+
     override protected void onPaint(ref Canvas canvas)
     {
         const full = Rect(0, 0, bounds().width, bounds().height);

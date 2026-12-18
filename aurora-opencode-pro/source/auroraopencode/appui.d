@@ -964,6 +964,10 @@ private final class MessageBubble : Widget
 
     private string _role;
     private dstring _thinking;
+    // Last string assigned through setThinking, kept so a projection can skip
+    // re-encoding the whole reasoning block when nothing changed.
+    private string _thinkingSource;
+    private bool _thinkingSourceValid;
     private dstring _content;
     private bool _streaming;
     // Muted phase line ("Thinking…", "Waiting for the model…", "Reading…")
@@ -1007,6 +1011,10 @@ private final class MessageBubble : Widget
     private bool _tokensLive;
     private int _messageIndex;
     private bool _hidden;
+    // Streaming updates arrive much faster than a screen frame. Deferring
+    // bubble invalidation lets the root coalesce them into one layout/paint.
+    private bool _repaintDeferred;
+    private bool _repaintPending;
     // A prompt typed while its turn is still running is queued durably and only
     // injected at the next valid message boundary. Drawing it as a normal user
     // turn would misrepresent ordering (the model has not seen it yet), so a
@@ -1664,9 +1672,11 @@ private final class MessageBubble : Widget
         }
         // Repaint for the pulse phase, a changed visible number, or a newly
         // displayed quiet second; a tick that only moves a fractional part
-        // costs no frame.
-        if (next != phase || cast(long) _shownTokens != shownBefore ||
-            quietAfter != quietBefore)
+        // costs no frame. Once answer text starts, the Thinking header is no
+        // longer in its reasoning phase: only the paced token number animates.
+        if ((_thinkingLive && next != phase) ||
+            cast(long) _shownTokens != shownBefore ||
+            (_thinkingLive && quietAfter != quietBefore))
             invalidate();
     }
 
@@ -1724,12 +1734,20 @@ private final class MessageBubble : Widget
     void setThinking(string value)
     {
         _thinking = toUTF32(value);
+        _thinkingSource = value;
+        _thinkingSourceValid = true;
         _thinkingBuffered.length = 0;
         _thinkingSpill = "";
         _thinkingDirty = false;
         _thinkingTail = boundedThinkingTail(value);
         ++_thinkingGen;
         invalidate();
+    }
+
+    void setThinkingIfChanged(string value)
+    {
+        if (_thinkingSourceValid && _thinkingSource == value) return;
+        setThinking(value);
     }
 
     void setContent(string value)
@@ -1852,6 +1870,7 @@ private final class MessageBubble : Widget
             _thinkingBuffered.length = 0;
         }
         _thinkingBuffered ~= toUTF32(chunk);
+        _thinkingSourceValid = false;
         _thinkingDirty = true;
         updateThinkingTail(chunk);
         ++_thinkingGen;
@@ -1914,6 +1933,42 @@ private final class MessageBubble : Widget
         invalidate();
     }
 
+    override void invalidate()
+    {
+        if (_repaintDeferred)
+        {
+            _repaintPending = true;
+            return;
+        }
+        super.invalidate();
+    }
+
+    /// Coalesce streamed updates into the root's next scheduled repaint.
+    void deferRepaint(bool value = true)
+    {
+        _repaintDeferred = value;
+        if (!value) flushDeferredRepaint();
+    }
+
+    bool hasDeferredRepaint() const @safe pure nothrow @nogc
+    {
+        return _repaintPending;
+    }
+
+    void flushDeferredRepaint()
+    {
+        if (!_repaintPending) return;
+        _repaintPending = false;
+        super.invalidate();
+    }
+
+    void setReasoningInActivity(bool value)
+    {
+        if (_reasoningInActivity == value) return;
+        _reasoningInActivity = value;
+        invalidate();
+    }
+
     void setFailed(string error)
     {
         _toolDeferred = _role == "tool" &&
@@ -1944,8 +1999,9 @@ private final class MessageBubble : Widget
     }
 
     /// Set the live/final output-token count shown on the Thinking header.
-    /// `live` keeps the pulsing indicator running while the reply streams; the
-    /// last value is kept after completion.
+    /// `live` paces the printed counter while the reply streams; the last value
+    /// is kept after completion. The reasoning pulse follows `setThinkingLive`
+    /// so streamed answer text does not make Thinking look ongoing.
     void setLiveTokens(long tokens, bool live)
     {
         if (_liveTokens == tokens && _tokensLive == live) return;
@@ -3751,7 +3807,7 @@ private final class MessageBubble : Widget
     {
         const toggle = _thinkingCollapsed ? "▸" : "▾";
         string text = toggle ~ " Thinking";
-        if (_thinkingLive || _tokensLive)
+        if (_thinkingLive)
         {
             // Pulsing indicator right after the label, so a narrow window clips
             // the counters rather than the live signal.
@@ -3768,7 +3824,7 @@ private final class MessageBubble : Widget
         }
         if (_tokenRateTenths > 0)
             text ~= "  " ~ formatTokenRate(_tokenRateTenths);
-        if (_thinkingLive || _tokensLive)
+        if (_thinkingLive)
         {
             // A live reply that stopped producing output is still working; say
             // so with a clock, so the end of a reasoning burst never looks like
@@ -3807,7 +3863,7 @@ private final class MessageBubble : Widget
     /// when expanded. Clicking toggles the full reasoning text.
     private void drawThinkingHeader(ref Canvas canvas, int innerWidth, int top)
     {
-        const live = _thinkingLive || _tokensLive;
+        const live = _thinkingLive;
         // Keep the header a single row: the live reasoning preview can be wide,
         // and wrapping it here would change the reserved height on every
         // fragment while the transcript is streaming.
@@ -3830,7 +3886,7 @@ private final class MessageBubble : Widget
     private bool liveThinkingTailVisible() const
     {
         return _thinkingCollapsed && !_reasoningInActivity &&
-            (_thinkingLive || _tokensLive) && _content.length == 0 &&
+            _thinkingLive && _content.length == 0 &&
             hasThinking() && _thinkingTail.length > 0;
     }
 
@@ -14766,7 +14822,21 @@ private final class ConversationRuntime : ThreadEngine
     // Presentation nodes are separate from the backend state owner.
     MessageBubble streamBubble;
     ActivityRow activityRow;
+    // Transient context for the automatic next-message/follow-up jobs. It is
+    // built on the snapshot worker so opening a chat does not scan/parse the
+    // whole transcript on the UI thread.
+    string suggestionContextAnchor;
+    string suggestionContextText;
+    bool suggestionContextReady;
+    bool suggestionContextPending;
     this(string baseUrl, string apiKey) { super(baseUrl, apiKey); }
+}
+
+private struct SuggestionContextResult
+{
+    string sessionId;
+    string anchor;
+    string context;
 }
 
 private enum ChangeGrouping
@@ -14796,6 +14866,7 @@ public final class OpenCodeRoot : VBox
 {
     private GuiWindow _window;
     private ConversationRuntime[string] _conversationRuntimes;
+    private SuggestionContextResult[] _suggestionContextResults;
     private string _loadedRuntimeId;
     private ConversationRuntime _execution;
     private ConversationRepository _repository;
@@ -15113,6 +15184,8 @@ public final class OpenCodeRoot : VBox
     private bool[string] _groupCollapsed;
     private TurnWorkSummary[string] _turnWorkSummaries;
     private MessageBubble[string] _activityReasoning;
+    private static immutable size_t maxRetainedProjectionSessions = 4;
+    private string[] _retainedProjectionSessions;
     private PopupOverlay _activePopup;
     // "New buttons from recent chats" dialog and its one-shot generation.
     private PopupOverlay _suggestDialog;
@@ -20606,8 +20679,8 @@ private string _suggestExcludeId;
         cancelInlineMessageEdit();
         _filterText = "";
         if (_filterBox !is null) _filterBox.clear();
-        followNewestMessage();
         rebuildMessageColumn();
+        followNewestMessage();
         updateSessionList();
         markDirty();
         updateGoalBar();
@@ -20671,6 +20744,7 @@ private string _suggestExcludeId;
             // delta while another chat was selected.
             const message = _sessions[index].messages[$ - 1];
             _streamBubble = new MessageBubble();
+            _streamBubble.deferRepaint();
             _streamBubble.setRole("assistant");
             _streamBubble.setContent(message.content);
             _streamBubble.setWorkspace(workspaceForSession(cast(int) index));
@@ -20680,7 +20754,9 @@ private string _suggestExcludeId;
             // action group upward when the slot becomes a hidden tool wrapper.
             _streamBubble.setHidden(message.content.length == 0 &&
                 message.reasoning.length == 0);
-            _streamBubble.setThinkingLive(true);
+            // Reattaching after answer text has started must not revive the
+            // ongoing reasoning pulse above the already-visible answer.
+            _streamBubble.setThinkingLive(message.content.length == 0);
             _streamBubble.setStreaming(true);
             _streamBubble.setMessageIndex(
                 cast(int) _sessions[index].messages.length - 1);
@@ -20712,9 +20788,9 @@ private string _suggestExcludeId;
         // that this conversation is visible; lazy history retries it in
         // drainHistoryResults once the messages are available.
         recoverInvalidInputPause();
-        // Re-list only when the unread dot cleared; opening a conversation does
-        // not reorder a recency list.
-        if (clearedUnread) updateSessionList();
+        // Update only the row indicators when the unread dot cleared; opening a
+        // conversation does not reorder the recency list or rebuild its rows.
+        if (clearedUnread) refreshSessionRowStatus();
     }
 
     private void selectSessionByRow(int row)
@@ -20903,6 +20979,7 @@ private string _suggestExcludeId;
     private void checkpointPartialStream(const ref ChatSession session,
         const ref ChatMessage message, bool force = false)
     {
+        if (serviceBudgetExceeded()) return;
         const bytes = message.content.length + message.reasoning.length;
         if (bytes == _execution.partialCheckpointBytes) return;
         if (!force && bytes - _execution.partialCheckpointBytes < 64 * 1024 &&
@@ -21190,17 +21267,22 @@ private string _suggestExcludeId;
             hadSelection = true;
             break;
         }
-        // A folded turn must not leak its presentation visibility into cached
-        // message rows reused by the next projection.
-        foreach (summary; _turnWorkSummaries) summary.restoreRows();
-        foreach (row; messageColumnVisuals())
-            if (auto bubble = cast(MessageBubble) row) bubble._reasoningInActivity = false;
-        foreach (row; messageColumnVisuals())
-            if (auto group = cast(ToolGroupBubble) row) group.setFlat(false);
+        // Compact projection keeps each summary's intrinsic row visibility
+        // between ticks. Switching back to the classic transcript restores it.
         if (!_settings.experimentalChatRedesign)
         {
+            if (_turnWorkSummaries !is null)
+                foreach (summary; _turnWorkSummaries) summary.restoreRows();
             _turnWorkSummaries = null;
             _activityReasoning = null;
+            _retainedProjectionSessions = null;
+            foreach (row; messageColumnVisuals())
+            {
+                if (auto bubble = cast(MessageBubble) row)
+                    bubble.setReasoningInActivity(false);
+                if (auto group = cast(ToolGroupBubble) row)
+                    group.setFlat(false);
+            }
         }
         // Stage the next painter order while retaining unchanged subtrees.
         _messageColumn.beginProjection();
@@ -22557,11 +22639,60 @@ private void pollButtonSuggestionRequest()
     }
 
 
+    private static bool projectionKeyHasPrefix(string key, string prefix)
+    {
+        return key.length >= prefix.length && key[0 .. prefix.length] == prefix;
+    }
+
+    /// Keep a bounded set of recently viewed conversations' compact projection
+    /// summaries/reasoning so switching back reuses them instead of recreating
+    /// every group and re-encoding reasoning text on the UI thread.
+    private void retainProjectionSession(string sessionId)
+    {
+        if (sessionId.length == 0) return;
+        foreach (existing; _retainedProjectionSessions)
+            if (existing == sessionId) return;
+        _retainedProjectionSessions ~= sessionId;
+        while (_retainedProjectionSessions.length > maxRetainedProjectionSessions)
+        {
+            const dropped = _retainedProjectionSessions[0];
+            _retainedProjectionSessions = _retainedProjectionSessions[1 .. $];
+            const activityPrefix = "activity:" ~ dropped ~ ":";
+            const reasoningPrefix = "reasoning:" ~ dropped ~ ":";
+            string[] dropSummaries;
+            if (_turnWorkSummaries !is null)
+            {
+                foreach (key, summary; _turnWorkSummaries)
+                    if (projectionKeyHasPrefix(key, activityPrefix))
+                    {
+                        summary.restoreRows();
+                        dropSummaries ~= key;
+                    }
+                foreach (key; dropSummaries) _turnWorkSummaries.remove(key);
+            }
+            string[] dropReasoning;
+            if (_activityReasoning !is null)
+            {
+                foreach (key; _activityReasoning.keys)
+                    if (projectionKeyHasPrefix(key, reasoningPrefix))
+                        dropReasoning ~= key;
+                foreach (key; dropReasoning) _activityReasoning.remove(key);
+            }
+        }
+    }
+
     /// Keep prose in chronological order; fold only reasoning and settled tools.
     private void groupTurnWorkProjection(const ref ChatSession session,
         const(size_t)[] path)
     {
         auto rows = _messageColumn.children().dup;
+        retainProjectionSession(session.id);
+        const activityPrefix = "activity:" ~ session.id ~ ":";
+        const reasoningPrefix = "reasoning:" ~ session.id ~ ":";
+        bool[Widget] carriedVisibility;
+        if (_turnWorkSummaries !is null)
+            foreach (summary; _turnWorkSummaries)
+                summary.collectIntrinsic(carriedVisibility);
         Widget[] projected, batchRows;
         bool[string] used;
         string batchId, turn;
@@ -22590,6 +22721,24 @@ private void pollButtonSuggestionRequest()
             foreach (child; row.children()) if (activeRows(child)) return true;
             return false;
         }
+        bool intrinsicVisible(Widget row)
+        {
+            if (auto visible = row in carriedVisibility) return *visible;
+            return row.visible();
+        }
+        void addProjected(Widget row)
+        {
+            const wanted = intrinsicVisible(row);
+            if (row.visible() != wanted) row.setVisible(wanted);
+            void clearFoldedGroup(Widget node)
+            {
+                if (auto group = cast(ToolGroupBubble) node) group.setFlat(false);
+                foreach (child; node.children()) clearFoldedGroup(child);
+            }
+            clearFoldedGroup(row);
+            projected ~= row;
+        }
+        bool[Widget] activeCache;
         Widget liveHost, precedingAssistant;
         foreach (row; rows)
         {
@@ -22598,15 +22747,22 @@ private void pollButtonSuggestionRequest()
                 if (bubble._role == "assistant") precedingAssistant = row;
                 else if (bubble._role == "user") precedingAssistant = null;
             }
-            if (activeRows(row)) liveHost = precedingAssistant;
+            const active = activeRows(row);
+            activeCache[row] = active;
+            if (active) liveHost = precedingAssistant;
         }
         void flushBatch()
         {
             if (batchRows.length == 0) { batchId = ""; return; }
             bool visible;
-            foreach (row; batchRows) visible |= row.visible();
+            foreach (row; batchRows) visible |= intrinsicVisible(row);
             if (!visible)
             {
+                foreach (row; batchRows)
+                {
+                    const wanted = intrinsicVisible(row);
+                    if (row.visible() != wanted) row.setVisible(wanted);
+                }
                 projected ~= batchRows;
                 batchRows = null;
                 batchId = "";
@@ -22679,7 +22835,7 @@ private void pollButtonSuggestionRequest()
                     if (auto saved = batchKey in _groupCollapsed) batch.setCollapsed(*saved);
                     _turnWorkSummaries[batchKey] = batch;
                 }
-                batch.update(batchRows, label, "", false);
+                batch.update(batchRows, label, "", false, &carriedVisibility);
             projected ~= batch;
             used[batchKey] = true;
             batchRows = null;
@@ -22700,10 +22856,9 @@ private void pollButtonSuggestionRequest()
                         if (message.toolCalls.length > 0)
                         {
                             flushBatch();
-                            projected ~= row;
+                            addProjected(row);
                         }
-                        bubble._reasoningInActivity = true;
-                        bubble.invalidate();
+                        bubble.setReasoningInActivity(true);
                         if (batchRows.length == 0) batchId = message.id;
                         if (bubble.hasThinking())
                         {
@@ -22725,8 +22880,7 @@ private void pollButtonSuggestionRequest()
                                 };
                                 _activityReasoning[reasoningKey] = reasoning;
                             }
-                            if (to!string(reasoning._thinking) != message.reasoning)
-                                reasoning.setThinking(message.reasoning);
+                            reasoning.setThinkingIfChanged(message.reasoning);
                             reasoning.setSearchQuery(_searchQuery);
                             batchRows ~= reasoning;
                             used[reasoningKey] = true;
@@ -22734,16 +22888,19 @@ private void pollButtonSuggestionRequest()
                         if (message.toolCalls.length == 0)
                         {
                             flushBatch();
-                            projected ~= row;
+                            addProjected(row);
                         }
                         continue;
                     }
+                    bubble.setReasoningInActivity(false);
                     if (batchRows.length == 0) batchId = message.id;
                     batchRows ~= row;
                     continue;
                 }
             }
-            if (!activeRows(row) &&
+            auto cachedActive = row in activeCache;
+            const rowActive = cachedActive !is null ? *cachedActive : activeRows(row);
+            if (!rowActive &&
                 (cast(TurnNest) row !is null || cast(ToolGroupBubble) row !is null))
             {
                 if (batchRows.length == 0 && batchId.length == 0)
@@ -22753,17 +22910,24 @@ private void pollButtonSuggestionRequest()
             else
             {
                 flushBatch();
-                projected ~= row;
+                if (auto bubble = cast(MessageBubble) row)
+                    bubble.setReasoningInActivity(false);
+                addProjected(row);
             }
         }
         flushBatch();
         string[] expired;
         foreach (key, batch; _turnWorkSummaries)
-            if (key !in used) { batch.restoreRows(); expired ~= key; }
+            if (key !in used && projectionKeyHasPrefix(key, activityPrefix))
+            {
+                batch.restoreRows();
+                expired ~= key;
+            }
         foreach (key; expired) _turnWorkSummaries.remove(key);
         string[] staleReasoning;
         foreach (key; _activityReasoning.keys)
-            if (key !in used) staleReasoning ~= key;
+            if (key !in used && projectionKeyHasPrefix(key, reasoningPrefix))
+                staleReasoning ~= key;
         foreach (key; staleReasoning) _activityReasoning.remove(key);
         _messageColumn.clearChildren();
         foreach (row; projected) _messageColumn.add(row);
@@ -24078,6 +24242,7 @@ private void pollButtonSuggestionRequest()
         }
 
         _streamBubble = new MessageBubble();
+        _streamBubble.deferRepaint();
         _streamBubble.setRole("assistant");
         _streamBubble.setStreaming(true);
         // experimental: streaming sentence loop - a round that answers a tool
@@ -24160,7 +24325,10 @@ private void pollButtonSuggestionRequest()
             {
                 _streamBubble.setHidden(false);
                 _streamBubble.appendThinking(text);
-                _streamBubble.setThinkingLive(true);
+                // Reasoning that resumes after answer text has appeared belongs
+                // with the answer (compact activity / settled block), never as
+                // an ongoing thinking phase above the text.
+                _streamBubble.setThinkingLive(message.content.length == 0);
                 // The header now carries the live stats, so clear any footer
                 // set before this reply showed reasoning. Merely skipping
                 // later footer updates left that early, now mismatched value
@@ -24205,7 +24373,7 @@ private void pollButtonSuggestionRequest()
         refreshLiveUsageFooter();
         // The streamed text changes the bubble height, so the ScrollView must
         // re-measure to keep auto-follow at the bottom as the reply grows.
-        _messagesScroll.invalidate();
+        scheduleStreamingRepaint();
         // Keep an open key-badge usage tooltip's monthly total live too.
         refreshKeyUsageBadgeTooltip();
     }
@@ -24660,8 +24828,12 @@ private void pollButtonSuggestionRequest()
         const present = activityRowWanted();
         // Only rebuild when the row enters or leaves the transcript; a phase
         // change within the same row is a cheap invalidate.
-        if (wasPresent != present) rebuildMessageColumn();
-        else _activityRow.invalidate();
+        if (wasPresent != present)
+        {
+            if (!present) detachActivityRow();
+            else rebuildMessageColumn();
+        }
+        else if (present) _activityRow.invalidate();
     }
 
     /// Human-readable byte count for the wait status ("1.2 MB"). Kept short; the
@@ -24708,6 +24880,17 @@ private void pollButtonSuggestionRequest()
     }
 
     /// Remove the in-flow activity row (reply finished, failed or cancelled).
+    private void detachActivityRow()
+    {
+        if (_activityRow is null) return;
+        auto parent = _activityRow.parent();
+        if (parent is null) return;
+        parent.remove(_activityRow);
+        if (auto nest = cast(TurnNest) parent)
+            if (nest.children().length == 0 && nest.parent() !is null)
+                nest.parent().remove(nest);
+    }
+
     private void clearActivity()
     {
         if (_activityRow is null) return;
@@ -24718,7 +24901,7 @@ private void pollButtonSuggestionRequest()
         // generic "Thinking…" while the reply is still empty.
         if (_streamBubble !is null) _streamBubble.setStatusLabel("");
         if (wasPresent && _current >= 0 && viewingTurnOwner())
-            rebuildMessageColumn();
+            detachActivityRow();
     }
 
     /// The model is still generating tool-call arguments: it has named the
@@ -24740,8 +24923,6 @@ private void pollButtonSuggestionRequest()
         _receivedFirstDelta = true;
         const previousShape = toolProgressRenderShape(_preparingToolCalls);
         const nextShape = toolProgressRenderShape(event.toolCalls);
-        const activityWasPresent = _activityRow !is null &&
-            _activityRow.parent() !is null;
         const wasEmpty = _preparingToolCalls.length == 0;
         _preparingToolCalls = event.toolCalls.dup;
         long argBytes;
@@ -24763,10 +24944,8 @@ private void pollButtonSuggestionRequest()
         // Tool arguments commonly arrive a few bytes per SSE event. Rebuilding
         // 120 retained widgets for every fragment caused multi-GB growth. The
         // live preview only needs a refresh when a tool appears/changes or each
-        // 512-byte detail bucket; `clearActivity` already rebuilt when it
-        // removed the phase row.
-        if (!activityWasPresent && _current == sessionIndex &&
-            previousShape != nextShape)
+        // 512-byte detail bucket.
+        if (_current == sessionIndex && previousShape != nextShape)
             rebuildMessageColumn();
     }
 
@@ -27644,32 +27823,11 @@ private void pollButtonSuggestionRequest()
         return excerpt;
     }
 
-    /// Context for a guess in this conversation: its own turns and tool work
-    /// when it has any, otherwise a small digest of recent conversations so a
-    /// brand-new chat can still offer one. Empty when nothing anywhere can be
-    /// read. The goal, objective and open plan steps are included because they
-    /// say what the conversation is trying to finish.
-    private string composerSuggestionContext(int sessionIndex)
+    private static string composerSuggestionContextFrom(const ref ChatSession session,
+        string workspace, string excerpt)
     {
-        if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length)
-            return "";
-        auto session = &_sessions[sessionIndex];
-        auto excerpt = composerSuggestionExcerpt(*session);
-        if (excerpt.length == 0)
-        {
-            auto digest = conversationDigest(_sessions, session.id,
-                composerSuggestionDigestChars);
-            if (digest.length == 0) return "";
-            string fallback;
-            const workspace = workspaceForSession(sessionIndex);
-            if (workspace.length > 0 && workspace != ".")
-                fallback ~= "Project folder: " ~ workspace ~ "\n";
-            fallback ~= "Recent conversations:\n" ~ digest;
-            return fallback;
-        }
-
+        if (excerpt.length == 0) return "";
         string context;
-        const workspace = workspaceForSession(sessionIndex);
         if (workspace.length > 0 && workspace != ".")
             context ~= "Project folder: " ~ workspace ~ "\n";
         if (session.goal.length > 0 && session.goalStatus == "active")
@@ -27689,6 +27847,120 @@ private void pollButtonSuggestionRequest()
         if (plan.length > 0) context ~= "Open plan steps:\n" ~ plan;
         context ~= "Current conversation:\n" ~ excerpt;
         return context;
+    }
+
+    /// Context for a guess in this conversation: its own turns and tool work
+    /// when it has any, otherwise a small digest of recent conversations so a
+    /// brand-new chat can still offer one. Empty when nothing anywhere can be
+    /// read. The goal, objective and open plan steps are included because they
+    /// say what the conversation is trying to finish.
+    private string composerSuggestionContext(int sessionIndex)
+    {
+        if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length)
+            return "";
+        auto session = &_sessions[sessionIndex];
+        auto excerpt = composerSuggestionExcerpt(*session);
+        const workspace = workspaceForSession(sessionIndex);
+        if (excerpt.length == 0)
+        {
+            auto digest = conversationDigest(_sessions, session.id,
+                composerSuggestionDigestChars);
+            if (digest.length == 0) return "";
+            string fallback;
+            if (workspace.length > 0 && workspace != ".")
+                fallback ~= "Project folder: " ~ workspace ~ "\n";
+            fallback ~= "Recent conversations:\n" ~ digest;
+            return fallback;
+        }
+        return composerSuggestionContextFrom(*session, workspace, excerpt);
+    }
+
+    /// Return true once this conversation's context is ready. The expensive
+    /// transcript scan runs on the snapshot worker; the UI thread only takes a
+    /// shallow message-array snapshot and resumes when the result wakes it.
+    private bool ensureSuggestionContext(int sessionIndex,
+        ConversationRuntime runtime, string anchor, out string context)
+    {
+        context = "";
+        if (runtime is null || anchor.length == 0) return false;
+        if (runtime.suggestionContextAnchor != anchor)
+        {
+            runtime.suggestionContextAnchor = anchor;
+            runtime.suggestionContextText = "";
+            runtime.suggestionContextReady = false;
+            runtime.suggestionContextPending = false;
+        }
+        if (runtime.suggestionContextReady)
+        {
+            context = runtime.suggestionContextText;
+            return true;
+        }
+        if (runtime.suggestionContextPending) return false;
+        auto session = &_sessions[sessionIndex];
+        auto snapshot = *session;
+        snapshot.messages = session.messages.dup;
+        const workspace = workspaceForSession(sessionIndex);
+        string fallback;
+        if (activeMessagePath(snapshot).length == 0)
+        {
+            auto digest = conversationDigest(_sessions, session.id,
+                composerSuggestionDigestChars);
+            if (digest.length > 0)
+            {
+                if (workspace.length > 0 && workspace != ".")
+                    fallback ~= "Project folder: " ~ workspace ~ "\n";
+                fallback ~= "Recent conversations:\n" ~ digest;
+            }
+        }
+        runtime.suggestionContextPending = true;
+        const id = session.id;
+        const wake = _window.serviceWake();
+        if (!_snapshotRepository.submit(delegate()
+        {
+            string result;
+            try
+            {
+                auto excerpt = composerSuggestionExcerpt(snapshot);
+                result = excerpt.length > 0
+                    ? composerSuggestionContextFrom(snapshot, workspace, excerpt)
+                    : fallback;
+            }
+            catch (Throwable)
+            {
+                result = "";
+            }
+            SuggestionContextResult entry;
+            entry.sessionId = id;
+            entry.anchor = anchor;
+            entry.context = result;
+            synchronized (this) _suggestionContextResults ~= entry;
+            if (wake !is null) wake();
+        }))
+        {
+            runtime.suggestionContextPending = false;
+        }
+        return false;
+    }
+
+    private void drainSuggestionContexts()
+    {
+        SuggestionContextResult[] results;
+        synchronized (this)
+        {
+            results = _suggestionContextResults;
+            _suggestionContextResults = null;
+        }
+        foreach (result; results)
+        {
+            auto found = result.sessionId in _conversationRuntimes;
+            if (found is null) continue;
+            auto runtime = *found;
+            if (!runtime.suggestionContextPending ||
+                runtime.suggestionContextAnchor != result.anchor) continue;
+            runtime.suggestionContextText = result.context;
+            runtime.suggestionContextReady = true;
+            runtime.suggestionContextPending = false;
+        }
     }
 
     /// Cheap "anything to read" test for the tiny trigger's enabled state: any
@@ -27798,7 +28070,9 @@ private void pollButtonSuggestionRequest()
         if (runtime.phase == RequestPhase.waiting || runtime.effectPending() ||
             runtime.client.busy()) return;
         auto session = &_sessions[sessionIndex];
-        const excerpt = composerSuggestionContext(sessionIndex);
+        string excerpt;
+        if (!ensureSuggestionContext(sessionIndex, runtime,
+                runtime.suggestionAnchor, excerpt)) return;
         if (excerpt.length == 0)
         {
             runtime.suggestionPending = false;
@@ -27969,7 +28243,9 @@ private void pollButtonSuggestionRequest()
         if (runtime.phase == RequestPhase.waiting || runtime.effectPending() ||
             runtime.client.busy()) return;
         auto session = &_sessions[sessionIndex];
-        const excerpt = composerSuggestionContext(sessionIndex);
+        string excerpt;
+        if (!ensureSuggestionContext(sessionIndex, runtime,
+                runtime.followUpAnchor, excerpt)) return;
         if (excerpt.length == 0)
         {
             runtime.followUpPending = false;
@@ -35913,6 +36189,12 @@ private void pollButtonSuggestionRequest()
     private bool _executionServicedSinceTick;
     private bool _servicingExecution;
     private size_t _executionServiceCursor;
+    private static immutable long serviceBudgetUsecs = 6_000;
+    private static immutable long streamRepaintIntervalMs = 33;
+    private MonoTime _serviceBudgetStarted;
+    private bool _serviceBudgetActive;
+    private bool _streamRepaintDirty;
+    private MonoTime _streamRepaintDue;
     private struct PendingLatencyPaint { RequestLatency trace; string sessionId; }
     private PendingLatencyPaint[ulong] _pendingLatencyPaint;
     private LatencySnapshot _lastLatencyPaint;
@@ -35930,6 +36212,36 @@ private void pollButtonSuggestionRequest()
     }
 
     public LatencySnapshot latencyPaintForTesting() { return _lastLatencyPaint; }
+
+    private bool serviceBudgetExceeded() const
+    {
+        return _serviceBudgetActive &&
+            (MonoTime.currTime - _serviceBudgetStarted).total!"usecs" >=
+                serviceBudgetUsecs;
+    }
+
+    private void scheduleStreamingRepaint()
+    {
+        _streamRepaintDirty = true;
+    }
+
+    /// Coalesce streamed text/token updates into at most one layout+paint per
+    /// 16 ms frame instead of invalidating the transcript for every fragment.
+    private void flushStreamingRepaint(bool force = false)
+    {
+        if (_streamBubble is null)
+        {
+            _streamRepaintDirty = false;
+            return;
+        }
+        if (!_streamRepaintDirty && !_streamBubble.hasDeferredRepaint()) return;
+        const now = MonoTime.currTime;
+        if (!force && now < _streamRepaintDue) return;
+        _streamRepaintDirty = false;
+        _streamRepaintDue = now + msecs(streamRepaintIntervalMs);
+        _streamBubble.flushDeferredRepaint();
+        if (_messagesScroll !is null) _messagesScroll.invalidate();
+    }
 
     private void invalidateChangedWorkspaceEvidence()
     {
@@ -36055,8 +36367,23 @@ private void pollButtonSuggestionRequest()
     {
         if (pollExitCheckpoint()) return;
         if (_servicingExecution) return;
+        const serviceStarted = MonoTime.currTime;
+        _serviceBudgetStarted = serviceStarted;
+        _serviceBudgetActive = true;
+        scope (exit)
+        {
+            _serviceBudgetActive = false;
+            _servicingExecution = false;
+            // Remaining events stay queued for the next frame tick. Re-waking
+            // here made the UI thread service back-to-back passes without ever
+            // painting or pumping input while two conversations streamed.
+            flushStreamingRepaint();
+        }
+        _executionServicedSinceTick = true;
+        _servicingExecution = true;
         pollButtonSuggestionRequest();
         if (_sessions.length == 0) return;
+        drainSuggestionContexts();
         pumpSubagentRounds();
         pumpSubagentResumes();
         invalidateChangedWorkspaceEvidence();
@@ -36085,35 +36412,14 @@ private void pollButtonSuggestionRequest()
             _runtimeErrorReported = false;
             updateStatus("Conversation storage recovered · resuming pending work…");
         }
-        _executionServicedSinceTick = true;
-        _servicingExecution = true;
-        scope (exit)
-        {
-            _servicingExecution = false;
-            // A bounded drain can leave work without a new empty-to-nonempty
-            // transition. Post one more service pass rather than waiting for
-            // the animation timer; the native loop paints between passes.
-            foreach (runtime; _conversationRuntimes)
-                if (runtime.eventScratch.length || runtime.client.hasPendingEvents() ||
-                    (runtime.compactionClient !is null && runtime.compactionClient.hasPendingEvents()) ||
-                    (runtime.titleClient !is null && runtime.titleClient.hasPendingEvents()) ||
-                    (runtime.suggestionClient !is null && runtime.suggestionClient.hasPendingEvents()) ||
-                    (runtime.followUpClient !is null && runtime.followUpClient.hasPendingEvents()))
-                {
-                    auto wake = _window.serviceWake();
-                    if (wake !is null) wake();
-                    break;
-                }
-        }
         // Each conversation owns a separate client and event queue. Service
         // all of them on every UI tick, then restore the selected context.
 
         const selectedRuntimeSession = _current;
-        const serviceStarted = MonoTime.currTime;
         const serviceStartIndex = _executionServiceCursor % _sessions.length;
         foreach (offset; 0 .. _sessions.length)
         {
-            if (offset && (MonoTime.currTime - serviceStarted).total!"msecs" >= 6) break;
+            if (serviceBudgetExceeded()) break;
             const runtimeIndex = (serviceStartIndex + offset) % _sessions.length;
             _executionServiceCursor = (runtimeIndex + 1) % _sessions.length;
             const runtimeId = _sessions[runtimeIndex].id;
@@ -36149,6 +36455,7 @@ private void pollButtonSuggestionRequest()
             }
             _processingRuntimeSession = cast(int) runtimeIndex;
             loadRuntime(cast(int) runtimeIndex);
+        if (serviceBudgetExceeded()) break;
         pollModelCompaction(cast(int) runtimeIndex);
         pollQuickTitle(cast(int) runtimeIndex);
         retryQuickTitle(cast(int) runtimeIndex);
@@ -36161,7 +36468,7 @@ private void pollButtonSuggestionRequest()
         size_t eventIndex;
         while (eventIndex < _eventScratch.length)
         {
-            if (eventIndex && (MonoTime.currTime - serviceStarted).total!"msecs" >= 6) break;
+            if (serviceBudgetExceeded()) break;
             auto event = &_eventScratch[eventIndex];
             // Cancellation, navigation, and a subsequent request can all race
             // with a worker's final queue push. Never attach those stale bytes
@@ -36679,6 +36986,7 @@ private void pollButtonSuggestionRequest()
 
         if (!_executionServicedSinceTick) serviceExecution(deltaSeconds);
         _executionServicedSinceTick = false;
+        flushStreamingRepaint();
 
         if (_sessionsRatioDirty)
         {

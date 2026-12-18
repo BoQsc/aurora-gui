@@ -183,6 +183,28 @@ class SurfaceWidget : Widget
             layoutHints().flex = spec.flex;
     }
 
+    bool matchesSpec(const SurfaceSpec spec) const
+    {
+        if (_path != spec.path || _width != spec.width ||
+            _height != spec.height)
+            return false;
+        if (_fitContain != (spec.fit == "contain"))
+            return false;
+        if (_hasBackground != spec.hasBackground)
+            return false;
+        if (_hasBackground &&
+            (_background.r != spec.background.r ||
+             _background.g != spec.background.g ||
+             _background.b != spec.background.b ||
+             _background.a != spec.background.a))
+            return false;
+        if (_pointerEvents != spec.events.canFind("pointer") ||
+            _keyEvents != spec.events.canFind("key"))
+            return false;
+        const stale = spec.staleMs > 0 ? spec.staleMs : 500;
+        return _staleMs == stale;
+    }
+
     private string headerError(const(ubyte)[] data)
     {
         if (data.length < SurfaceHeaderSize)

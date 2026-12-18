@@ -16,6 +16,28 @@ may depend on `aurora-host-core` for the standard GUI, but must not depend on
 the `aurora-host` CLI package. Application domain policy stays in the app and
 updates scenes through the host APIs; it does not get copied into core.
 
+## Live reload contract and limitation
+
+A live scene reload reconciles the retained widget tree by key: same-type
+widgets are updated in place, child lists are reconciled without detaching
+retained subtrees, type changes create new widgets and restore keyed state by
+node id, and removed nodes keep their keyed state for re-add. Keyed runtime state
+includes text-field/text-area drafts, selection, focus and scroll; runtime
+label/button text; visible/enabled/height overrides; canvas commands and tick
+rate; tab items; menu items (`setMenu`); and chrome overrides (`setChrome` style,
+icon, active, colors, font size). Explicit new scene values and `onAfterApply`
+assignments win. Image, separator, component and surface widgets are reused in
+place while their type/component/props/surface-spec identity matches. Successful
+reloads emit `sceneReloaded`; `live_scene_app` calls
+`on_scene_reloaded(host, state)` when defined, otherwise `restore(host, state)`.
+Failed or partial scene writes are retried within a bounded window without
+advancing the accepted timestamp.
+
+Remaining boundary: when a custom component's name/props or a surface's
+spec/path changes, or a node's type changes, a new widget instance is created
+and only the generic keyed state is restored; component-internal or surface
+mapping state outside that keyed state is not retained across the change.
+
 ## Shared window and UI baseline
 
 All applications using this runtime inherit the

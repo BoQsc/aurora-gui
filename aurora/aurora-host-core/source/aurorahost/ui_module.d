@@ -267,6 +267,25 @@ final class ModuleWidget : Widget
             _dispatch(action);
     }
 
+    /// Programmatic activation for keyboard shortcuts and controller actions.
+    /// Sends a primary-button press at the module's center; button-mode modules
+    /// open their popup on pointerDown.
+    bool activate()
+    {
+        ensureLoaded();
+        if (_input is null)
+            return false;
+        const width = bounds().width;
+        const height = bounds().height;
+        if (width <= 0 || height <= 0)
+            return false;
+        const changed = _input(ModuleInputKind.pointerDown, width / 2,
+            height / 2, 1, 0, width, height, 0, 0);
+        if (changed != 0)
+            invalidate();
+        return changed != 0;
+    }
+
     bool openModulePopup(string path, int width, int height, string state)
     {
         auto popupWidget = new ModuleWidget(path, _assetBase, _token, _dispatch,

@@ -3,7 +3,7 @@ module aurora.widgets.texteditor;
 import aurora.canvas : Canvas;
 import aurora.color : Color;
 import aurora.event : Event, EventType, Key, KeyModifier, MouseButton;
-import aurora.font : FontFace, FontRole, fontPixelSize;
+import aurora.font : FontFace, FontRole, fontPixelSize, fontScaleForPixelSize;
 import aurora.icons : IconKind;
 import aurora.text.atlas : FontSystem;
 import aurora.text.layout : CaretAffinity, CaretPosition, TextLayout, TextLayoutOptions;
@@ -1176,16 +1176,18 @@ class TextEditor : Widget
 
         if (_buffer.length == 0 && _placeholder.length > 0 && !focused())
         {
+            const placeholderScale = _pixelSizeOverride > 0
+                ? fontScaleForPixelSize(_pixelSizeOverride) : palette.fontScale;
             int placeholderX = _padding;
             if (_contentCentered)
             {
                 const viewport = maxInt(1, bounds().width - _padding * 2);
                 const measured = canvas.measureText(_placeholder,
-                    palette.fontScale, FontRole.monospace, palette.monospaceFont);
+                    placeholderScale, FontRole.monospace, palette.monospaceFont);
                 placeholderX = _padding + (viewport - measured.width) / 2;
             }
             content.drawText(Point(placeholderX, _padding), _placeholder,
-                palette.textMuted, palette.fontScale, FontRole.monospace,
+                palette.textMuted, placeholderScale, FontRole.monospace,
                 palette.monospaceFont);
         }
         else

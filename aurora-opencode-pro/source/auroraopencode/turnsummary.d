@@ -62,19 +62,71 @@ public final class TurnWorkSummary : VBox
     // projection. Collapsing must not become a message's own hidden state.
     void restoreRows()
     {
-        foreach (row, visible; _visibility) row.setVisible(visible);
+        if (_visibility is null) return;
+        // Only restore rows this summary still owns. A retained row adopted
+        // by another summary during projection already carries its new state.
+        foreach (row; children())
+            if (auto visible = row in _visibility)
+                if (row.visible() != *visible) row.setVisible(*visible);
         _visibility = null;
     }
 
-    void update(Widget[] rows, string title, string detail, bool attention)
+    /// Snapshot the intrinsic visibility of this summary's rows before a
+    /// projection moves retained widgets between summaries.
+    void collectIntrinsic(ref bool[Widget] destination) const
     {
-        restoreRows();
-        reconcileChildren(rows);
+        if (_visibility is null) return;
+        foreach (row, visible; _visibility)
+            destination[row] = visible;
+    }
+
+    void update(Widget[] rows, string title, string detail, bool attention,
+        const(bool[Widget])* carriedVisibility = null)
+    {
+        auto oldChildren = children().dup;
+        bool[Widget] keep;
+        foreach (row; rows) keep[row] = true;
+        // Restore only rows this summary is releasing; rows that remain keep
+        // their current visibility without a needless hide/show round trip.
+        foreach (row; oldChildren)
+            if (row !in keep)
+            {
+                if (auto visible = row in _visibility)
+                {
+                    if (row.visible() != *visible) row.setVisible(*visible);
+                    _visibility.remove(row);
+                }
+            }
+        bool changed = reconcileChildren(rows);
+        foreach (row; rows)
+        {
+            if (row !in _visibility)
+            {
+                if (carriedVisibility !is null)
+                    if (auto carried = row in *carriedVisibility)
+                        _visibility[row] = *carried;
+                if (row !in _visibility)
+                    _visibility[row] = row.visible();
+            }
+            const wanted = !_collapsed && _visibility[row];
+            if (row.visible() != wanted)
+            {
+                row.setVisible(wanted);
+                changed = true;
+            }
+        }
+        // Drop visibility entries for rows another summary took over. Its
+        // ownership now tracks them, and restoreRows must not touch them.
+        Widget[] stale;
+        foreach (row, _; _visibility)
+            if (row !in keep) stale ~= row;
+        foreach (row; stale) _visibility.remove(row);
+        const contentChanged = _title != title || _detail != detail ||
+            _attention != attention;
         _title = title;
         _detail = detail;
         _attention = attention;
-        applyVisibility();
-        invalidate();
+        if (changed || contentChanged) invalidate();
     }
 
     private void applyVisibility()
@@ -82,7 +134,8 @@ public final class TurnWorkSummary : VBox
         foreach (row; children())
         {
             if (row !in _visibility) _visibility[row] = row.visible();
-            row.setVisible(!_collapsed && _visibility[row]);
+            const wanted = !_collapsed && _visibility[row];
+            if (row.visible() != wanted) row.setVisible(wanted);
         }
     }
 

@@ -28,6 +28,11 @@ class Separator : Widget
         }
     }
 
+    Orientation orientation() const @safe pure nothrow @nogc
+    {
+        return _orientation;
+    }
+
     protected override void onPaint(ref Canvas canvas)
     {
         const color = theme().border;

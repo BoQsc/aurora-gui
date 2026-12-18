@@ -53,27 +53,44 @@ final class PluginView : LiteView
 
     bool setActive(string id, bool active)
     {
-        return false;
+        if (api.setActive is null)
+            return false;
+        api.setActive(api.context, toStringz(id), active ? 1 : 0);
+        return true;
     }
 
     bool activate(string id)
     {
-        return false;
+        return api.activate !is null &&
+            api.activate(api.context, toStringz(id)) != 0;
     }
 
     bool setMenu(string id, JSONValue[] items)
     {
-        return false;
+        if (api.setMenu is null)
+            return false;
+        return api.setMenu(api.context, toStringz(id),
+            toStringz(JSONValue(items).toString())) != 0;
     }
 
     string pickFile(string title, string initialPath)
     {
-        return "";
+        if (api.pickFile is null)
+            return "";
+        char[] buffer = new char[32768];
+        if (!api.pickFile(api.context, toStringz(title),
+                toStringz(initialPath), buffer.ptr,
+                cast(int) buffer.length))
+            return "";
+        return fromStringz(buffer.ptr).idup;
     }
 
     bool closeHost()
     {
-        return false;
+        if (api.closeHost is null)
+            return false;
+        api.closeHost(api.context);
+        return true;
     }
 }
 

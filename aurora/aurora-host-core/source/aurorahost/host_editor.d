@@ -351,6 +351,13 @@ class HostTextEditor : Widget
         invalidate();
     }
 
+    void clearTextColor()
+    {
+        if (!_customTextColor) return;
+        _customTextColor = false;
+        invalidate();
+    }
+
     void setPadding(int value)
     {
         value = maxInt(0, value);

@@ -235,7 +235,7 @@ private void drawField(CanvasApi* canvas, int x, int y, int width, int field,
     string value, bool secret)
 {
     const active = focus == field;
-    canvas.roundedRect(canvas.context, x, y, width, 32, 5,
+    canvas.roundedRect(canvas.context, x, y, width, 32, 8,
         color("$canvas", 0xff0f1117),
         active ? color("$accent", 0xff4f8cff)
                : color("$border", 0xff3a3a45), 1);
@@ -262,7 +262,7 @@ private void drawToggle(CanvasApi* canvas, int y, int kind, bool value,
     string label)
 {
     const x = 18;
-    canvas.roundedRect(canvas.context, x, y + 2, 18, 18, 4,
+    canvas.roundedRect(canvas.context, x, y + 2, 18, 18, 5,
         value ? color("$accent", 0xff4f8cff)
               : color("$canvas", 0xff0f1117),
         color("$border", 0xff3a3a45), 1);
@@ -277,10 +277,10 @@ private void drawToggle(CanvasApi* canvas, int y, int kind, bool value,
 private void drawButton(CanvasApi* canvas, int x, int y, int width, int height,
     int kind, string label, bool accent, string data = "")
 {
-    canvas.roundedRect(canvas.context, x, y, width, height, 5,
-        accent ? color("$accent", 0xff4f8cff)
+    canvas.roundedRect(canvas.context, x, y, width, height, 8,
+        accent ? color("$accentStrong", 0xff4f8cff)
                : color("$panelRaised", 0xff151b25),
-        accent ? color("$accent", 0xff4f8cff)
+        accent ? color("$accentStrong", 0xff4f8cff)
                : color("$border", 0xff3a3a45), 1);
     text(canvas, x, y, width, height, label,
         accent ? color("$white", 0xffffffff)
@@ -344,15 +344,16 @@ export extern(C) void aurora_ui_module_paint(const(CanvasApi)* api,
     hits = null;
     if (mode == ButtonMode)
     {
-        canvas.roundedRect(canvas.context, 0, 0, width, height, 6,
-            color("$panel", 0xff12151d), color("$border", 0xff3a3a45), 1);
+        canvas.roundedRect(canvas.context, 0, 0, width, height, 8,
+            color("$panelRaised", 0xff151b25),
+            color("$border", 0xff3a3a45), 1);
         text(canvas, 8, 0, width - 16, height, "Settings",
-            color("$text", 0xffe8ecf4), 13, ModuleAlignment.center);
+            color("$text", 0xffe8ecf4), 12, ModuleAlignment.center);
         addHit(1, 0, 0, width, height);
         return;
     }
 
-    canvas.roundedRect(canvas.context, 0, 0, width, height, 8,
+    canvas.roundedRect(canvas.context, 0, 0, width, height, 12,
         color("$panel", 0xff12151d), color("$border", 0xff3a3a45), 1);
     text(canvas, 18, 14, width - 36, 24, "Connection",
         color("$text", 0xffe8ecf4), 18, ModuleAlignment.left);
@@ -379,9 +380,10 @@ export extern(C) void aurora_ui_module_paint(const(CanvasApi)* api,
     text(canvas, 18, 280, width - 36, 18, "API key",
         color("$muted", 0xff8b94a7), 11, ModuleAlignment.left);
     drawField(canvas, 18, 298, width - 36, FieldKey, values[FieldKey], true);
-    text(canvas, 18, 334, width - 36, 18,
-        keySet ? "Key set" : "No key", color("$faint", 0xff5f6878), 11,
-        ModuleAlignment.left);
+    if (!keySet)
+        text(canvas, 18, 334, width - 36, 18,
+            "No API key — enter one to connect",
+            color("$faint", 0xff5f6878), 11, ModuleAlignment.left);
 
     drawToggle(canvas, 360, 20, thinkingOn, "Thinking");
     drawToggle(canvas, 386, 21, toolsOn, "Workspace tools");

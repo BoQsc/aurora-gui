@@ -372,10 +372,10 @@ final class LiteController
             if (prompt == "Summarize this file" &&
                 (workspace.length == 0 || !exists(workspace)))
             {
-                safeActivate("settings-button");
-                setStatus(workspace.length == 0
-                    ? "Set a workspace to summarize files"
-                    : "Choose an existing workspace");
+                if (!safeActivate("settings-button"))
+                    setStatus(workspace.length == 0
+                        ? "Set a workspace to summarize files"
+                        : "Choose an existing workspace");
                 refreshView();
                 return;
             }
@@ -1096,7 +1096,6 @@ final class LiteController
             saveActivePreferences();
             auto currentSession = _store.sessions[cast(size_t) current];
             if (currentSession.messages.length == 0 &&
-                currentSession.draft.strip.length == 0 &&
                 currentSession.name.strip == "New chat" &&
                 !currentSession.pinned && !currentSession.archived)
             {
@@ -1383,6 +1382,8 @@ final class LiteController
     void refreshView()
     {
         safeSetVisible("menu-bar", false);
+        safeSetVisible("status-kind", false);
+        safeSetVisible("empty-starters", false);
         int index = active();
         const hasSession = index >= 0;
         string title = "New chat";
@@ -1401,7 +1402,8 @@ final class LiteController
         }
         safeSetText("session-title", title);
         safeSetText("session-meta", meta);
-        safeSetVisible("empty-starters", !hasSession || count == 0);
+        safeSetVisible("session-header", hasSession && count > 0);
+        safeSetVisible("session-meta", hasSession && count > 0);
         safeSetText("app-status", _status);
         safeSetText("lite-send", _session.busy() ? "Stop" : "Send");
         safeSetEnabled("lite-send", true);
@@ -1415,13 +1417,17 @@ final class LiteController
         safeSetVisible("tool-activity", _toolActivity.length > 0);
         safeSetText("thinking-toggle",
             "Thinking: " ~ (_settings.thinkingOn ? "On" : "Off"));
+        safeSetActive("thinking-toggle", _settings.thinkingOn);
         safeSetText("tools-toggle",
             "Tools: " ~ (_settings.toolsOn ? "On" : "Off"));
+        safeSetActive("tools-toggle", _settings.toolsOn);
         safeSetText("write-toggle",
             "Writes: " ~ (_settings.allowWrites ? "On" : "Off"));
+        safeSetActive("write-toggle", _settings.allowWrites);
         safeSetVisible("write-toggle", _settings.toolsOn);
         safeSetText("plan-toggle",
             "Plan: " ~ (_settings.planOn ? "On" : "Off"));
+        safeSetActive("plan-toggle", _settings.planOn);
         safeSetText("queue",
             "Queue" ~ (_queuedPrompt.length > 0 ? " (1)" : ""));
         safeSetEnabled("queue", _session.busy());
@@ -1443,7 +1449,6 @@ final class LiteController
         safeSetVisible("connection-test", _connectionDetails);
         safeSetVisible("connection-latency", _connectionDetails);
         const workspace = _settings.workspace.strip;
-        safeSetHeight("connection-card", _connectionDetails ? 340 : 172);
         safeSetText("workspace-label", workspace.length == 0
             ? "No workspace"
             : exists(workspace) ? workspace : "Workspace missing");
@@ -1472,6 +1477,12 @@ final class LiteController
         const provider = isOpenCodeBaseUrl(_settings.baseUrl) ? "OpenCode" :
             isOpenAiBaseUrl(_settings.baseUrl) ? "OpenAI" : "Custom provider";
         const connected = _settings.apiKey.length > 0;
+        safeSetVisible("connection-hint", !connected);
+        int cardHeight = 104;
+        if (!connected) cardHeight += 24;
+        if (workspace.length > 0) cardHeight += 24;
+        if (workspace.length > 0 && exists(workspace)) cardHeight += 34;
+        safeSetHeight("connection-card", _connectionDetails ? 320 : cardHeight);
         safeSetText("connection-title",
             connected ? provider ~ " connected" : "Connect a provider");
         safeSetText("connection-hint", connected
@@ -1516,6 +1527,12 @@ final class LiteController
     private void safeSetVisible(string id, bool visible)
     {
         try _view.setVisible(id, visible);
+        catch (Exception) {}
+    }
+
+    private void safeSetActive(string id, bool active)
+    {
+        try _view.setActive(id, active);
         catch (Exception) {}
     }
 

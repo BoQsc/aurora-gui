@@ -90,6 +90,13 @@ class Label : Widget
         measureAndInvalidate();
     }
 
+    bool hasCustomColor() const @safe pure nothrow @nogc { return _customColor; }
+    Color customColor() const @safe pure nothrow @nogc { return _color; }
+    int pixelSizeOverride() const @safe pure nothrow @nogc
+    {
+        return _pixelSizeOverride;
+    }
+
     void setEllipsis(bool value)
     {
         _ellipsis = value;

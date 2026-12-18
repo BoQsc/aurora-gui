@@ -123,6 +123,14 @@ source rebuilds cannot close or block the visible window. Pass `--exe` to use an
 already-built host, and `--replace PID` to close the old window only after the
 new copy is running.
 
+**Agent rule.** Reuse one `live_host.py` runtime for the whole task. Check for
+an existing host/control port before launching; never start a fresh visible host
+for each check or kill/relaunch it in a loop. Inspect through the control
+channel (`screenshot`, `snapshot`) or `aurora-host-headless --render`; use
+`--replace PID` only for one announced, controlled relaunch after host changes.
+Reserve `--no-single-instance --no-activate --start-minimized` for disposable
+tests, not for the development window.
+
 A live window is protected from external force termination, refuses a
 `HWND_TOPMOST`/`WS_EX_TOPMOST` pin, and ignores OS-level mouse and keyboard
 injection aimed at it. Drive it through the control channel or CLI; do not move
@@ -309,11 +317,22 @@ with an `action` field emits an action event instead of the default activation
 event. All widget access happens on the UI thread; the reader thread only queues
 commands.
 
-`reload` reparses the scene file used at launch and replaces the retained tree in
-the existing window. `--watch` does the same automatically when the file's
-modification time changes. A reload keeps the window and control session alive;
-invalid scene edits are reported on stderr and leave the previous tree visible.
-`setIcon` replaces the live window icon from a base64 ICO until the next reload.
+`reload` reparses the scene file used at launch and reconciles the retained
+widget tree by key in the existing window. Same-type nodes are updated in place
+and child lists are reconciled without detaching retained subtrees; a type
+change replaces the widget but restores saved keyed state by node id, and a
+removed node keeps its state for a later re-add. `--watch` does the same
+automatically when the file's modification time changes. A reload keeps the
+window and control session alive; keyed runtime state (editor
+text/selection/focus/scroll, runtime text, canvas commands/tick, tab items,
+visible/enabled/height overrides, menu items, and chrome style/icon/active/
+colors/font-size overrides) is preserved unless the corresponding scene value
+explicitly changed. Image, separator, component and surface widgets are reused
+in place while their type/component/props/surface-spec identity matches.
+Successful reloads emit `EVENT {"event":"sceneReloaded"}`.
+Invalid scene edits are reported on stderr, retried within a short bounded
+window for the same timestamp, and leave the previous tree visible. `setIcon`
+replaces the live window icon from a base64 ICO until the next reload.
 
 Canvas and surface nodes opt into events with `"events":["pointer","key","tick"]`.
 Pointer events report local `x`/`y`, button, and modifiers; wheel events also

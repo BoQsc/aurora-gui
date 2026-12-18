@@ -286,6 +286,7 @@ private string requestInstructions(string text)
                 requestPattern!(`\b(?:files?|documents?|directories|directory|folder|repository|repo|project|package|` ~
                 `module|app|application|database|printer|code|implementation|feature|service|widget|page|website|dashboard|game|` ~
                 `tests?|suite|fixture|script|archive|image|video|audio|screenshot|font|layout|panel|button|icon|categories|settings|` ~
+                `goals?|bars?|` ~
                 `work|outcomes?|deliverables?|requirements|behaviou?r|improvements|parser|classifier|compiler|renderer|` ~
                 `interpreter)\b|` ~
                 `\b(?:make|write|create|generate)\s+(?:it|this|that)\b`)()));
@@ -782,6 +783,7 @@ RequestIntent requestIntent(string text)
             `\b(?:file|directory|folder|repository|repo|project|package|module|app|application|program|software|code|parser|` ~
             `database|printer|panel|widget|button|icon|categories|window|menu|layout|settings|elements|fps|` ~
             `tests?|checks?|build|green|passing|stable|working|running|errors?|warnings?|regressions?|coverage|` ~
+            `features?|migrations?|everything|goals?|early|premature|completion|pauses?|accuracy|reliability|stops?|` ~
             `work|outcomes?|deliverables?|requirements)\b|` ~
             `\b(?:it|this|that)\s*[.!?]*$)`)) return RequestIntent.changeRequest;
         return RequestIntent.analysis;
@@ -1130,9 +1132,10 @@ bool explicitlyNewTask(string text)
 {
     text = requestInstructions(text);
     const value = text.toLower();
-    return value.startsWith("new task") || value.startsWith("instead,") ||
-        value.startsWith("instead ") || value.startsWith("forget that") ||
-        value.startsWith("switch to ");
+    // "Instead, verify the fix" and "Switch to the parser fix" amend the work
+    // in flight; they do not authorize replacing the objective or pausing an
+    // active goal. Only an explicit task reset starts a new task.
+    return value.startsWith("new task") || value.startsWith("forget that");
 }
 
 /// Explicit references to ongoing work refine its acceptance. Independent

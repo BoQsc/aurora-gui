@@ -400,6 +400,7 @@ class DevProject
             try remove(tempPath);
             catch (Exception) {}
             applyScene(_window, next, _registry);
+            _registry.notifySceneReloaded();
             return "";
         }
         catch (Exception error)

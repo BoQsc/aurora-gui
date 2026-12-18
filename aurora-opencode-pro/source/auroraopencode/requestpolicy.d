@@ -143,7 +143,11 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     // checkpoints, and it reserves its own bytes so compaction cannot push the
     // request past the selected context target.
     const currentStateText = durableTaskPrompt(session, policy.nestedPlans);
-    const stateBytes = currentStateText.length
+    // Callers may already carry the durable task block in their base system
+    // prompt. Appending it again duplicated the authoritative scope and the
+    // ownership directive in the same request.
+    const stateInSystem = currentStateText.length > 0 && systemText.canFind(currentStateText);
+    const stateBytes = currentStateText.length && !stateInSystem
         ? currentStateText.length + "system".length + 16 : 0;
     auto fixedBytes = requestMessageBytes(result.messages) +
         requestToolDefinitionBytesFallback(result.tools) + 64 + stateBytes;
@@ -203,7 +207,7 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     // A live compaction checkpoint already carries the authoritative task
     // context; appending the same state again would double it and crowd the
     // current working set out of the selected window.
-    if (currentStateText.length && !checkpointOnActivePath(session))
+    if (currentStateText.length && !checkpointOnActivePath(session) && !stateInSystem)
     {
         ChatRequestMessage currentState;
         currentState.role = "system";

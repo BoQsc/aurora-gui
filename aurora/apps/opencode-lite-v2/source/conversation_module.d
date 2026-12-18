@@ -1,6 +1,7 @@
 module conversation_module;
 
 import aurorahost.ui_module_abi;
+import opencodelite.settings : LiteSettings, loadSettings;
 import opencodelite.store : LiteMessage, LiteSession, SessionStore, loadStore,
     sessionIndex, sessionsPath;
 import std.algorithm : canFind, max, min;
@@ -32,7 +33,7 @@ private struct TextRun
 
 private struct Hit
 {
-    int kind; // 1 thinking, 2 latest, 3 menu, 4 message, 5 link
+    int kind; // 1 thinking, 2 latest, 3 menu, 4 message, 5 link, 6 starter
     int x, y, width, height;
     string data;
 }
@@ -42,6 +43,9 @@ private struct MenuEntry
     string label;
     string copy;
 }
+
+private enum int MessageGap = 16;
+private enum int MaxContentWidth = 920;
 
 private __gshared const(HostApi)* host;
 private __gshared SessionStore store;
@@ -185,12 +189,54 @@ private void updateCursor(int x, int y)
 {
     foreach (hit; hits)
         if ((hit.kind == 1 || hit.kind == 2 || hit.kind == 3 ||
-            hit.kind == 5) && hitContains(hit, x, y))
+            hit.kind == 5 || hit.kind == 6) && hitContains(hit, x, y))
         {
             requestCursor(1);
             return;
         }
     requestCursor(0);
+}
+
+private void paintEmptyState(CanvasApi* canvas, int width, int height)
+{
+    const settings = loadSettings();
+    const workspace = settings.workspace.strip;
+    string summarizeNote = "Choose a workspace";
+    if (workspace.length > 0 && exists(workspace))
+        summarizeNote = settings.toolsOn
+            ? "Summarize workspace files" : "Enable Tools to use";
+    const blockWidth = min(720, max(240, width - 48));
+    const left = (width - blockWidth) / 2;
+    const gap = 12;
+    const buttonWidth = max(120, (blockWidth - gap * 2) / 3);
+    const buttonHeight = 66;
+    const top = max(24, (height - 160) / 2);
+    canvas.fillRect(canvas.context, left + blockWidth / 2 - 24, top,
+        48, 2, color("$accent", 0xff4f8cff));
+    text(canvas, left, top + 14, blockWidth, 30, "Start a conversation",
+        color("$text", 0xffe8ecf4), 22, ModuleAlignment.center);
+    text(canvas, left, top + 48, blockWidth, 22,
+        "Ask a question, or pick a starter below.",
+        color("$muted", 0xff8b94a7), 13, ModuleAlignment.center);
+    string[] titles = ["Explain this code", "Draft a plan",
+        "Summarize a file"];
+    string[] notes = ["Paste or reference code", "Turn a goal into steps",
+        summarizeNote];
+    string[] actions = ["starter-prompt:Explain this code",
+        "starter-prompt:Draft a plan", "starter-prompt:Summarize this file"];
+    const buttonY = top + 88;
+    foreach (index; 0 .. 3)
+    {
+        const x = left + index * (buttonWidth + gap);
+        canvas.roundedRect(canvas.context, x, buttonY, buttonWidth,
+            buttonHeight, 10, color("$panelRaised", 0xff151b25),
+            color("$border", 0xff3a3a45), 1);
+        text(canvas, x + 6, buttonY + 12, buttonWidth - 12, 20, titles[index],
+            color("$text", 0xffe8ecf4), 13, ModuleAlignment.center);
+        text(canvas, x + 6, buttonY + 36, buttonWidth - 12, 18, notes[index],
+            color("$muted", 0xff8b94a7), 11, ModuleAlignment.center);
+        addHit(6, x, buttonY, buttonWidth, buttonHeight, actions[index]);
+    }
 }
 
 private void addRun(ref TextRun[] runs, string text, int style,
@@ -641,18 +687,18 @@ private int messageHeight(CanvasApi* canvas, LiteMessage message, int width)
 }
 
 private void drawMessage(CanvasApi* canvas, LiteMessage message, int index,
-    int top, int width, int height, bool draw)
+    int top, int left, int width, int height, bool draw)
 {
     if (draw && message.role == "user")
     {
-        canvas.roundedRect(canvas.context, 0, top, width, height, 10,
+        canvas.roundedRect(canvas.context, left, top, width, height, 10,
             color("$userBubble", 0xff171d27),
             color("$userBubble", 0xff171d27), 1);
-        canvas.fillRect(canvas.context, 0, top, 3, height,
+        canvas.fillRect(canvas.context, left, top, 3, height,
             color("$accent", 0xff4f8cff));
     }
     if (draw && message.status == "failed")
-        canvas.fillRect(canvas.context, 0, top, 3, height,
+        canvas.fillRect(canvas.context, left, top, 3, height,
             color("$danger", 0xffe87e7e));
     const role = message.role == "user" ? "You" :
         message.role == "system" ? "System" : "Aurora";
@@ -667,41 +713,45 @@ private void drawMessage(CanvasApi* canvas, LiteMessage message, int index,
         : message.status == "failed" ? color("$danger", 0xffe87e7e)
         : color("$muted", 0xff8b94a7);
     if (draw)
-        text(canvas, 14, top + 8, max(1, width - 28 - 100), 20, label,
+        text(canvas, left + 14, top + 8, max(1, width - 28 - 110), 20, label,
             roleColor, 12, ModuleAlignment.left);
     if (message.reasoning.length > 0 && draw)
     {
         const buttonText = isExpanded(message.id)
             ? "Hide thinking" : "Thinking";
-        text(canvas, max(14, width - 114), top + 8, 100, 20, buttonText,
-            color("$muted", 0xff8b94a7), 12, ModuleAlignment.right);
-        addHit(1, max(14, width - 114), top + 6, 100, 20, message.id);
+        const pillX = left + max(14, width - 112);
+        canvas.roundedRect(canvas.context, pillX, top + 6, 98, 22, 6,
+            color("$codePanel", 0xff1a1a20),
+            color("$border", 0xff3a3a45), 1);
+        text(canvas, pillX, top + 6, 98, 22, buttonText,
+            color("$muted", 0xff8b94a7), 11, ModuleAlignment.center);
+        addHit(1, pillX, top + 6, 98, 22, message.id);
     }
     int y = top + 34;
     if (message.reasoning.length > 0 && isExpanded(message.id))
     {
-        const thinkingHeight = renderMarkdown(canvas, message.reasoning, 14,
+        const thinkingHeight = renderMarkdown(canvas, message.reasoning, left + 14,
             y + 8, width - 28, 13, color("$muted", 0xff8b94a7), draw) + 16;
         if (draw)
-            canvas.roundedRect(canvas.context, 10, y, width - 20,
+            canvas.roundedRect(canvas.context, left + 10, y, width - 20,
                 thinkingHeight, 6, color("$codePanel", 0xff1a1a20),
                 color("$codePanel", 0xff1a1a20), 1);
         if (draw)
-            renderMarkdown(canvas, message.reasoning, 14, y + 8, width - 28,
+            renderMarkdown(canvas, message.reasoning, left + 14, y + 8, width - 28,
                 13, color("$muted", 0xff8b94a7), true);
         y += thinkingHeight + 8;
     }
     if (message.content.length > 0)
-        y += renderMarkdown(canvas, message.content, 14, y, width - 28, 14,
+        y += renderMarkdown(canvas, message.content, left + 14, y, width - 28, 14,
             color("$text", 0xffe8ecf4), draw);
     if (message.error.length > 0)
     {
         if (draw)
-            text(canvas, 14, y + 2, width - 28, 18, message.error,
+            text(canvas, left + 14, y + 2, width - 28, 18, message.error,
                 color("$danger", 0xffe87e7e), 12, ModuleAlignment.left);
         y += 20;
     }
-    addHit(4, 0, top, width, height, to!string(index));
+    addHit(4, left, top, width, height, to!string(index));
 }
 
 private void drawMenu(CanvasApi* canvas, int width, int height)
@@ -717,8 +767,8 @@ private void drawMenu(CanvasApi* canvas, int width, int height)
         x = max(0, width - menuWidth);
     if (y + menuHeight > height)
         y = max(0, height - menuHeight);
-    canvas.roundedRect(canvas.context, x, y, menuWidth, menuHeight, 6,
-        color("$panel", 0xff12151d), color("$border", 0xff3a3a45), 1);
+    canvas.roundedRect(canvas.context, x, y, menuWidth, menuHeight, 8,
+        color("$panelRaised", 0xff151b25), color("$border", 0xff3a3a45), 1);
     foreach (index, entry; menu)
     {
         const itemY = y + 4 + cast(int) index * itemHeight;
@@ -829,12 +879,15 @@ export extern(C) void aurora_ui_module_paint(const(CanvasApi)* api,
     auto canvas = cast(CanvasApi*) api;
     reloadStore(false);
     const messages = activeMessages();
+    const contentWidth = min(MaxContentWidth, max(240, width - 48));
+    const contentLeft = (width - contentWidth) / 2;
     int totalHeight = 0;
     if (messages.length == 0)
         totalHeight = 0;
     else
         foreach (message; messages)
-            totalHeight += messageHeight(canvas, message, width) + 14;
+            totalHeight += messageHeight(canvas, message, contentWidth) +
+                MessageGap;
     const maximum = max(0, totalHeight - height);
     if (follow)
         scrollY = maximum;
@@ -849,42 +902,29 @@ export extern(C) void aurora_ui_module_paint(const(CanvasApi)* api,
 
     if (messages.length == 0)
     {
-        const contentWidth = min(540, max(220, width - 48));
-        const left = (width - contentWidth) / 2;
-        const top = max(24, height / 2 - 58);
-        canvas.fillRect(canvas.context, left + contentWidth / 2 - 24, top,
-            48, 2, color("$accent", 0xff4f8cff));
-        text(canvas, left, top + 16, contentWidth, 30,
-            "Start a conversation", color("$text", 0xffe8ecf4), 22,
-            ModuleAlignment.center);
-        text(canvas, left, top + 52, contentWidth, 22,
-            "Ask a question, or choose a starter above.",
-            color("$muted", 0xff8b94a7), 13, ModuleAlignment.center);
-        text(canvas, left, top + 76, contentWidth, 20,
-            "You can also type below and press Enter.",
-            color("$faint", 0xff5f6878), 12, ModuleAlignment.center);
+        paintEmptyState(canvas, width, height);
         return;
     }
 
     int y = 0;
     foreach (index, message; messages)
     {
-        const messageHeightValue = messageHeight(canvas, message, width);
+        const messageHeightValue = messageHeight(canvas, message, contentWidth);
         const top = y - scrollY;
         if (top + messageHeightValue > 0 && top < height)
-            drawMessage(canvas, message, cast(int) index, top, width,
-                messageHeightValue, true);
-        y += messageHeightValue + 14;
+            drawMessage(canvas, message, cast(int) index, top, contentLeft,
+                contentWidth, messageHeightValue, true);
+        y += messageHeightValue + MessageGap;
     }
 
     if (maximum > 0)
     {
         if (scrollY < maximum - 2)
         {
-            const buttonX = max(8, width - 92);
+            const buttonX = max(8, contentLeft + contentWidth - 84);
             const buttonY = max(8, height - 38);
             canvas.roundedRect(canvas.context, buttonX, buttonY, 80, 28, 6,
-                color("$panel", 0xff12151d),
+                color("$panelRaised", 0xff151b25),
                 color("$border", 0xff3a3a45), 1);
             text(canvas, buttonX, buttonY, 80, 28, "Latest",
                 color("$muted", 0xff8b94a7), 12, ModuleAlignment.center);
@@ -991,6 +1031,13 @@ export extern(C) int aurora_ui_module_input(int kind, int x, int y,
                 {
                     if (host !is null && host.openPath !is null)
                         host.openPath(cast(void*) host.context,
+                            toStringz(hit.data));
+                    return 1;
+                }
+                if (hit.kind == 6)
+                {
+                    if (host !is null && host.dispatch !is null)
+                        host.dispatch(cast(void*) host.context,
                             toStringz(hit.data));
                     return 1;
                 }

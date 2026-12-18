@@ -293,9 +293,18 @@ public bool goalActive(const ref ChatSession session)
 public bool goalOutstandingWork(const ref ChatSession session)
 {
     import auroraopencode.executioncontrol : executionState;
-    return session.verificationStatus == "required" ||
+    if (session.verificationStatus == "required" ||
         session.verificationStatus == "failed" || session.contract.dependency.length > 0 ||
-        executionState(session).pendingChecks.length > 0;
+        executionState(session).pendingChecks.length > 0)
+        return true;
+    foreach (step; session.taskSteps)
+        if (step.status != "completed") return true;
+    foreach (plan; session.nestedPlans)
+        foreach (step; plan.steps)
+            if (step.status != "completed") return true;
+    foreach (item; session.contract.workItems)
+        if (item.step.status != "completed") return true;
+    return false;
 }
 
 /// The goal block is dynamic request context, deliberately outside the cached
@@ -474,12 +483,20 @@ private bool clauseNegatedBefore(string plain, size_t start)
 /// is history, not an open outcome.
 private bool resolvedOrHistorical(string plain, size_t start, size_t end)
 {
-    if (matchFirst(clauseBefore(plain, start, 100),
-            regex(`\b(?:before|previously|earlier|initially|originally|first attempt|used to)\b`)).length)
+    const before = clauseBefore(plain, start, 100);
+    if (matchFirst(before,
+            regex(`\b(?:before|previously|earlier|initially|originally|first attempt|used to|fixed)\b`)).length)
         return true;
     auto after = end + 160 < plain.length ? plain[end .. end + 160] : plain[end .. $];
-    return matchFirst(after,
-        regex(`\b(?:now|after|since|fixed|passes|passed|resolved|corrected|achieved|met|verified)\b`)).length > 0;
+    if (matchFirst(after,
+        regex(`\b(?:now|after|since|fixed|passes|passed|resolved|corrected|achieved|met|verified)\b`)).length)
+        return true;
+    // A result that states the successful current outcome before mentioning
+    // the earlier failure is still complete.
+    const current = plain[start .. end];
+    const success = regex(`\b(?:pass(?:es|ed)?|fixed|verified|complete|completed|done|resolved|green|works?)\b`);
+    return (matchFirst(before, success).length > 0 || matchFirst(current, success).length > 0) &&
+        matchFirst(after, regex(`\b(?:earlier|before|previously)\b`)).length > 0;
 }
 
 private bool declaredNoneAfter(string plain, size_t end)
@@ -576,19 +593,41 @@ private bool declaresDeferredWork(string text)
 {
     const plain = text.toLower.replace("*", "").replace("_", " ").splitLines.join(" ");
     enum negativePattern =
-        `\bnot\s+(?:yet\s+)?(?:implemented|done|addressed|verified|complete|completed|finished|ready|updated|fixed|run|tested|checked)\b|` ~
+        `\bnot\s+(?:yet\s+)?(?:implemented|done|addressed|verified|passed|complete|completed|finished|ready|updated|fixed|run|tested|checked)\b|` ~
+        `\bnot\s+(?:all|every|everything|anything|something)\b[^.;\n]{0,60}\b(?:verified|complete|completed|done|finished|tested|passing|passed|working)\b|` ~
         `\b(?:isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't)\s+(?:yet\s+|been\s+)?(?:complete|completed|finished|done|ready|updated|fixed|run|tested|checked|verified)\b|` ~
         `\b(?:has|have|had)\s+not\s+(?:yet\s+)?been\s+(?:run|tested|verified|checked|done|completed|implemented|fixed)\b|` ~
-        `\b(?:can't|cannot|couldn't|could not|wasn't able to|weren't able to|unable to)\s+(?:yet\s+)?(?:verify|test|check|confirm|run|complete|finish|validate)\b|` ~
+        `\b(?:can't|cannot|couldn't|could not|wasn't able to|weren't able to|was not able to|were not able to|am not able to|isn't able to|aren't able to|not able to|unable to)\s+(?:yet\s+)?(?:verify|test|check|confirm|run|complete|finish|validate|get\s+(?:it\s+|this\s+)?working|make\s+(?:it\s+|this\s+)?work)\b|` ~
+        `\b(?:didn't|did not|doesn't|does not|won't|will not|hasn't|haven't|has not|have not|hadn't|had not)\s+(?:yet\s+)?(?:pass(?:ed)?|work|run|finish|finished|complete|completed|test|tested|check|checked|verify|verified|fix|fixed|implement|implemented|resolve|resolved|solve|solved|address|addressed)\b|` ~
+        `\b(?:isn't|aren't|is not|are not)\s+(?:yet\s+)?(?:working|passing|green|fixed|ready|functional)\b|` ~
+        `\bnothing\s+(?:is|are|was|were)\s+(?:complete|completed|done|finished|verified|working|green)\b|` ~
+        `\bnone\s+of\s+[^.;\n]{0,40}\b(?:passed|pass|completed|finished|verified)\b|` ~
+        `\bno\s+(?:verification|tests?|checks?|testing|review|validation)\s+yet\b|` ~
+        `\b(?:hasn't|haven't|has not|have not|hadn't|had not)\s+(?:yet\s+)?(?:happened|occurred|started|begun)\b|` ~
+        `\bnot\s+yet\b|` ~
+        `\bnot\s+passing\b|` ~
+        `\bnot\s+(?:yet\s+)?in\s+place\b|` ~
         `\b(?:still|yet)\s+to\s+(?:be\s+)?(?:done|complete|completed|implemented|verified|tested|run|checked|fixed|updated|addressed)\b`;
     enum positivePattern =
-        `\b(?:is|are|remains?|stays?|left|kept|still) (?:currently |still )?(?:deferred|postponed|shelved|on hold)\b|` ~
+        `\b(?:is|are|was|were|remains?|stays?|left|kept|still) (?:currently |still )?(?:deferred|postponed|shelved|on hold)\b|` ~
         `\b(?:deferred|postponed|shelved) (?:to|until|for) (?:a |the )?(?:later|next|future|follow-up|follow up)\b|` ~
         `\b(?:left|kept|put|held)\s+(?:for|to|until)\s+(?:later|(?:the\s+)?next\s+(?:pass|turn|round|iteration|step|time)|(?:a\s+)?future\s+(?:pass|turn|round))\b|` ~
+        `\bhalf-?finished\b|` ~
         `\b(?:future work|pending work|deferred work|unresolved work)\b|` ~
+        `\bunresolved\s+(?:items?|issues?|work|tasks?|steps?|outcomes?|checks?)\b|` ~
+        `\bonly\s+(?:part|a\s+part|some|a\s+portion)\b[^.;\n]{0,60}\b(?:done|complete|completed|finished|implemented|verified|working)\b|` ~
+        `\bonly\s+(?:the\s+)?[\w-]+\s+(?:is|are|was|were)\s+(?:done|complete|completed|finished|implemented|verified|working)\b|` ~
+        `\bonly\s+partial(?:ly)?\b|` ~
+        `\bran\s+out\s+of\s+time\b|` ~
+        `\b(?:bug|issue|problem|failure|error|defect|regression|crash)s?\s+(?:still\s+)?persists?\b|` ~
+        `\b(?:is|are|remains?|stays?)\s+(?:still\s+)?red\b|` ~
+        `\b(?:work|changes?|tests?|checks?|verification|review|attention|fix(?:es)?)\b\s+(?:is|are|was|were)\s+(?:still\s+)?(?:needed|required|necessary|pending|outstanding)\b|` ~
+        `\bremains?\s+to\s+(?:be\s+)?(?:verify|verified|test|tested|check|checked|fix|fixed|complete|completed|implement|implemented|run|update|updated)\b|` ~
+        `\b(?:blocked|waiting)\s+(?:on|for|until)\b|` ~
+        `\b(?:still|remains?)\s+blocked\b|\b(?:is|are)\s+(?:still\s+)?blocked\b|` ~
         `\b(?:still\s+)?(?:needs?|requires?)(?:\s+(?:further|more))?(?:\s+to(?:\s+be)?)?\s+(?:testing|tested|tests?|verification|verify|verified|checking|checked|checks?|running|run|fixing|fixed|implementation|implementing|updating|updated|work|attention|review)\b|` ~
         `\b(?:pending|awaiting)\b|` ~
-        `\b(?:is|are|remains?|stays?|there\s+(?:is|are))\s+still\b[^.;\n]{0,70}\b(?:issue|problem|bug|defect|gap|work|task|step|item|check|test|verification|migration|outcome|open|unresolved|pending)\b|` ~
+        `\b(?:is|are|remains?|stays?|there(?:'s|\s+is|\s+are))\s+still\b[^.;\n]{0,70}\b(?:issue|problem|bug|defect|gap|work|task|step|item|check|test|verification|migration|outcome|open|unresolved|pending)\b|` ~
         `\b(?:is|are|remains?|stays?)\s+(?:still\s+)?(?:in\s+progress|unfinished|incomplete|unresolved|unverified|untested|partial(?:ly)?)\b|` ~
         `\b(?:goal|outcome|work|task|issue|problem|item|step|migration|fix|implementation)\b[^.;\n]{0,35}\b(?:is|are|remains?|stays?|still)\s+(?:still\s+)?open\b|` ~
         `\bwork\s+in\s+progress\b|` ~
@@ -677,10 +716,11 @@ private bool declaresUnmetGoal(string summary)
         `\b(?:recorded as|closed as|remains|remained|result is|result remains) (?:a |the )?(?:total |critical )?failure\b|` ~
         `\bnot an? (?:[\w.-]+ ){0,3}success\b|` ~
         `\bnot\s+all\b[^.;\n]{0,70}\b(?:complete|completed|done|finished|verified|met|addressed)\b|` ~
-        `\bnot\s+(?:yet\s+)?(?:complete|completed|finished|done|implemented|verified)\b|` ~
+        `\bnot\s+(?:yet\s+)?(?:complete|completed|finished|done|implemented|verified|met|achieved|satisfied|fulfilled)\b|` ~
         `\b(?:isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't)\s+(?:yet\s+|been\s+)?(?:complete|completed|finished|done|ready|verified)\b|` ~
         `\b(?:goal|outcome|result|task|work|implementation|feature)\b[^.;\n]{0,40}\b(?:is|are|remains?|stays?|was|were)\s+(?:still\s+)?(?:open|incomplete|unfinished|partial(?:ly)?)\b|` ~
-        `\bpartially\s+(?:implemented|done|complete|completed|finished)\b`;
+        `\bpartially\s+(?:implemented|done|complete|completed|finished)\b|` ~
+        `\b(?:goal|task|work|outcome|result)\b[^.;\n]{0,35}\b(?:cannot|can't|can not|will not|won't|could not|couldn't|was not able to|were not able to)\s+(?:be\s+)?(?:complete|completed|finish|finished|achieve|achieved|meet|met|verify|verified|deliver|delivered|fix|fixed|pass|passed)\b`;
     foreach (found; matchAll(text, regex(pattern)))
     {
         const start = found.pre.length;
@@ -693,8 +733,9 @@ private bool declaresUnmetGoal(string summary)
         return true;
     }
     enum failurePattern =
-        `\b(?:build|tests?|suite|checks?|verification|renderer|app|application|program|implementation|feature|parser|gui|installer)\b[^.;\n]{0,45}\b(?:still\s+)?(?:fails?|failed|failing|broken)\b|` ~
-        `\bstill\s+(?:fails?|failing|broken)\b`;
+        `\b(?:build|tests?|suite|checks?|verification|renderer|app|application|program|implementation|feature|parser|gui|installer|goal|task|outcome|work)\b[^.;\n]{0,45}\b(?:still\s+)?(?:fails?|failed|failing|broken|crash(?:es|ed|ing)?)\b|` ~
+        `\bstill\s+(?:fails?|failing|broken)\b|` ~
+        `\bthere\s+(?:is|are)\s+(?:still\s+)?(?:a\s+|an\s+)?(?:failing|broken|failed)\b`;
     foreach (found; matchAll(text, regex(failurePattern)))
     {
         const start = found.pre.length;
@@ -771,13 +812,14 @@ public string goalCompletionError(const ref ChatSession session, string argument
     }
     if (!field("summary").length)
         return "goal_complete requires a concise summary of the verified result.";
-    // A resume or a new instruction starts a new work interval. Plan and
-    // verification from before that boundary cannot certify it; the latest
-    // request must record new work first.
-    if (goalRequestWithoutNewEvidence(session))
+    const answerGoal = goalIsAnswerTurn(session);
+    // A resume or a new instruction starts a new work interval for outcome
+    // goals. Plan and verification from before that boundary cannot certify
+    // it; the latest request must record new work first. An answer goal is
+    // proved by its reply itself, not by a mutation receipt.
+    if (!answerGoal && goalRequestWithoutNewEvidence(session))
         return "The latest request has no new work yet. The recorded plan and verification predate it; " ~
             "take a substantive action or update the plan before calling goal_complete.";
-    const answerGoal = goalIsAnswerTurn(session);
     // A summary that reports the requested outcome as unmet cannot complete
     // the goal, whatever receipts or checklist state the turn has. Automatic
     // continuation stops only through goal_complete, so accepting this wording
@@ -837,6 +879,10 @@ public string goalCompletionError(const ref ChatSession session, string argument
             return "A work item is deferred (" ~ taskExcerpt(item.step.text, 120) ~ "). " ~
                 "A deferred item is unfinished work: complete it and record its evidence " ~
                 "before calling goal_complete. The persistent goal never completes with deferred work.";
+
+    if (answerGoal && goalOutstandingWork(session))
+        return "The persistent goal still has open recorded work. Finish the remaining outcomes " ~
+            "before calling goal_complete; the goal remains active.";
 
     if (!answerGoal)
     {

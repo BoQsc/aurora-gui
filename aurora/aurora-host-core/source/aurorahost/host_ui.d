@@ -15,7 +15,9 @@ enum ChromeStyle
     flat,
     status,
     avatar,
-    sidebar
+    sidebar,
+    primary,
+    toggle
 }
 
 ChromeStyle parseChromeStyle(string name, ChromeStyle fallback = ChromeStyle.standard)
@@ -30,6 +32,8 @@ ChromeStyle parseChromeStyle(string name, ChromeStyle fallback = ChromeStyle.sta
         case "status": return ChromeStyle.status;
         case "avatar": return ChromeStyle.avatar;
         case "sidebar": return ChromeStyle.sidebar;
+        case "primary": return ChromeStyle.primary;
+        case "toggle": return ChromeStyle.toggle;
         default: return fallback;
     }
 }
@@ -187,6 +191,18 @@ final class HostTooltip : HBox
         layoutTree();
         invalidate();
     }
+
+    /** Follow the hosting window's effective theme once attached. */
+    void applyTheme(const Theme palette)
+    {
+        setBackground(palette.panelElevated);
+        setBorder(palette.border, 3);
+        _label.setColor(palette.text);
+        const measured = measure();
+        setBounds(Rect(0, 0, measured.width, measured.height));
+        layoutTree();
+        invalidate();
+    }
 }
 
 /**
@@ -247,6 +263,28 @@ class ChromeButton : Button
         invalidate();
     }
 
+    void clearTextColor()
+    {
+        if (!_hasTextColor) return;
+        _hasTextColor = false;
+        invalidate();
+    }
+
+    ChromeStyle chromeStyle() const @safe pure nothrow @nogc
+    {
+        return _chromeStyle;
+    }
+
+    IconKind chromeIcon() const @safe pure nothrow @nogc
+    {
+        return _chromeIcon;
+    }
+
+    bool activeState() const @safe pure nothrow @nogc { return _active; }
+    int pixelSize() const @safe pure nothrow @nogc { return _pixelSize; }
+    bool hasTextColor() const @safe pure nothrow @nogc { return _hasTextColor; }
+    Color customTextColor() const @safe pure nothrow @nogc { return _textColor; }
+
     private int textPixelSize()
     {
         const palette = theme();
@@ -271,8 +309,13 @@ class ChromeButton : Button
         const height = bounds().height;
         if (width <= 0 || height <= 0) return;
         const body = Rect(0, 0, width, height);
-        const textColor = !enabled() ? palette.disabled :
+        Color textColor = !enabled() ? palette.disabled :
             (_hasTextColor ? _textColor : palette.text);
+        if (_chromeStyle == ChromeStyle.primary && enabled() && !_hasTextColor)
+            textColor = palette.selectionText;
+        if (_chromeStyle == ChromeStyle.toggle && _active && enabled() &&
+            !_hasTextColor)
+            textColor = palette.selectionText;
         auto layout = textLayout();
         const measured = layout.measuredSize();
         if (_chromeStyle == ChromeStyle.avatar)
@@ -297,6 +340,19 @@ class ChromeButton : Button
 
         switch (_chromeStyle)
         {
+            case ChromeStyle.primary:
+                background = !enabled() ? palette.buttonBackground :
+                    pressed() ? palette.accentPressed :
+                    (hovered() ? palette.accentHover : palette.accent);
+                paintBackground = true;
+                break;
+            case ChromeStyle.toggle:
+                background = !enabled() ? palette.buttonBackground :
+                    _active ? palette.selection :
+                    pressed() ? palette.buttonPressed :
+                    (hovered() ? palette.buttonHover : palette.buttonBackground);
+                paintBackground = true;
+                break;
             case ChromeStyle.menu:
                 if (_active || pressed())
                 {
@@ -357,9 +413,15 @@ class ChromeButton : Button
 
         if (paintBackground)
         {
-            if (_chromeStyle == ChromeStyle.standard)
+            if (_chromeStyle == ChromeStyle.toggle)
+                canvas.drawRoundedRect(body, radius, background,
+                    _active ? palette.accent : palette.border,
+                    _active ? 2 : palette.borderWidth);
+            else if (_chromeStyle == ChromeStyle.standard)
                 canvas.drawRoundedRect(body, radius, background,
                     palette.border, palette.borderWidth);
+            else if (_chromeStyle == ChromeStyle.primary)
+                canvas.fillRoundedRect(body, radius, background);
             else
                 canvas.fillRoundedRect(body, radius, background);
         }
@@ -392,6 +454,14 @@ class ChromeButton : Button
         if (_active && _chromeStyle == ChromeStyle.sidebar)
             canvas.fillRect(Rect(0, 3, 2, maxInt(1, height - 6)),
                 palette.accent);
+        if (focused() && enabled())
+        {
+            const ring = 2;
+            canvas.fillRect(Rect(0, 0, width, ring), palette.accent);
+            canvas.fillRect(Rect(0, height - ring, width, ring), palette.accent);
+            canvas.fillRect(Rect(0, 0, ring, height), palette.accent);
+            canvas.fillRect(Rect(width - ring, 0, ring, height), palette.accent);
+        }
     }
 }
 
@@ -402,9 +472,9 @@ class HostMenuButton : ChromeButton
 
     void delegate() onEmpty;
 
-    this(string text = "")
+    this(string text = "", ChromeStyle style = ChromeStyle.menu)
     {
-        super(text, IconKind.none, ChromeStyle.menu);
+        super(text, IconKind.none, style);
     }
 
     void setItems(ContextMenuItem[] items)

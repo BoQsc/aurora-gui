@@ -74,6 +74,7 @@ private __gshared string query;
 private __gshared int selected;
 private __gshared string stateText;
 private __gshared Hit[] hits;
+private __gshared bool hovered;
 
 private uint color(string name, uint fallback)
 {
@@ -110,9 +111,12 @@ private void requestCursor(int kind)
 
 private void updateCursor(int x, int y)
 {
+    hovered = false;
     foreach (hit; hits)
         if (contains(hit, x, y))
         {
+            if (hit.kind == 1 || hit.kind == 2)
+                hovered = true;
             requestCursor(hit.kind == 3 ? 2 : 1);
             return;
         }
@@ -249,18 +253,21 @@ export extern(C) void aurora_ui_module_paint(const(CanvasApi)* api,
     hits = null;
     if (mode == ButtonMode)
     {
-        canvas.roundedRect(canvas.context, 0, 0, width, height, 6,
-            color("$panel", 0xff12151d), color("$border", 0xff3a3a45), 1);
+        const hot = hovered;
+        canvas.roundedRect(canvas.context, 0, 0, width, height, 8,
+            hot ? color("$buttonHover", 0xff263447)
+                : color("$panelRaised", 0xff151b25),
+            color("$border", 0xff3a3a45), 1);
         text(canvas, 8, 0, width - 16, height, "Commands",
-            color("$text", 0xffe8ecf4), 13, ModuleAlignment.center);
+            color("$text", 0xffe8ecf4), 12, ModuleAlignment.center);
         addHit(1, 0, 0, width, height);
         return;
     }
 
     canvas.roundedRect(canvas.context, 0, 0, width, height, 8,
         color("$panel", 0xff12151d), color("$border", 0xff3a3a45), 1);
-    canvas.roundedRect(canvas.context, 10, 10, width - 20, 34, 5,
-        color("$canvas", 0xff0f1117), color("$border", 0xff3a3a45), 1);
+    canvas.roundedRect(canvas.context, 10, 10, width - 20, 34, 8,
+        color("$canvas", 0xff0f1117), color("$accent", 0xff4f8cff), 1);
     addHit(3, 10, 10, width - 20, 34);
     if (query.length == 0)
         text(canvas, 18, 10, width - 36, 34, "Search commands",
@@ -277,9 +284,13 @@ export extern(C) void aurora_ui_module_paint(const(CanvasApi)* api,
         if (needle.length > 0 && label.toLower.indexOf(needle) < 0)
             continue;
         if (visible == selected)
-            canvas.roundedRect(canvas.context, 10, y, width - 20, RowHeight, 5,
-                color("$selection", 0xff315b99),
-                color("$selection", 0xff315b99), 1);
+        {
+            canvas.roundedRect(canvas.context, 10, y, width - 20, RowHeight, 6,
+                color("$railSelection", 0xff223650),
+                color("$railSelection", 0xff223650), 1);
+            canvas.fillRect(canvas.context, 10, y, 3, RowHeight,
+                color("$accent", 0xff4f8cff));
+        }
         text(canvas, 18, y, width - 36, RowHeight, label,
             color("$text", 0xffe8ecf4), 13, ModuleAlignment.left);
         addHit(2, 10, y, width - 20, RowHeight, to!string(visible));
