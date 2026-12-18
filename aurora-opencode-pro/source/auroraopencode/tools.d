@@ -68,6 +68,7 @@ import core.thread : Thread;
 import auroraopencode.workerbudget : WorkerBudget;
 import auroraopencode.developerpolicy : DeveloperToolPolicy, sourceEditBlocked, sourceRebuildBlocked, syncCapturedSource;
 import auroraopencode.checkout : checkoutIdentity, CheckoutLease;
+import auroraopencode.shellcommands : logShellCommand;
 
 public __gshared string delegate() developerSourceDirectoryHandler;
 public __gshared string delegate(string, string[], bool) developerSourceEditCheckHandler;
@@ -3370,6 +3371,7 @@ private ToolExecution startBackgroundProcess(string[] argv, string workdir,
     }
 
     Pid pid;
+    logShellCommand(argv, workdir, toolName, true);
     try pid = spawnProcess(argv, inputPipe.readEnd, outFile, outFile, null,
         Config.suppressConsole, workdir);
     catch (Exception error)
@@ -4167,6 +4169,7 @@ private Tuple!(string, bool) runProcess(string[] argv, string workdir,
         if (outFile.isOpen) collectException(outFile.close());
         if (!preserveOutput) collectException(remove(outPath));
     }
+    logShellCommand(argv, workdir, toolName, false);
     try pid = spawnProcess(argv, nullStdin.isOpen ? nullStdin : stdin,
         outFile, outFile, null, Config.suppressConsole, workdir);
     catch (Exception error)
