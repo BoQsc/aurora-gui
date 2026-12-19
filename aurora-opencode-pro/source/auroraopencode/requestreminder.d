@@ -2,9 +2,9 @@ module auroraopencode.requestreminder;
 
 import auroraopencode.core : ChatSession, ChatRequestMessage, activeMessagePath;
 import std.algorithm : sort;
-import std.file : dirEntries, exists, isDir, isFile, readText, SpanMode;
+import std.file : dirEntries, exists, isDir, isFile, mkdirRecurse, readText, SpanMode, write;
 import std.json : JSONType, JSONValue, parseJSON;
-import std.path : buildPath, extension;
+import std.path : buildPath, dirName, extension;
 import std.process : environment;
 import std.string : indexOf, strip, toLower;
 
@@ -45,6 +45,19 @@ struct RequestReminder
     string id;
     string label;
     string text;
+}
+
+/// Effective reminder definition plus its source and current activation state,
+/// for user-visible tracking and editing in the Aurora OpenCode UI.
+struct RequestReminderView
+{
+    RequestReminderDefinition definition;
+    string label;
+    string source;
+    string filePath;
+    bool programmatic;
+    bool active;
+    string activeText;
 }
 
 /// Optional diagnostic hook. A failing profile is skipped so it cannot break
@@ -209,7 +222,7 @@ RequestReminderDefinition parseRequestReminderDefinition(string json,
 }
 
 RequestReminderDefinition[] loadRequestReminderDefinitionsFromDirectory(
-    string directory, ref string[] errors)
+    string directory, ref string[] errors, string[string]* filePaths = null)
 {
     RequestReminderDefinition[] definitions;
     if (directory.length == 0)
@@ -240,7 +253,12 @@ RequestReminderDefinition[] loadRequestReminderDefinitionsFromDirectory(
     foreach (file; files)
     {
         try
-            definitions ~= parseRequestReminderDefinition(readText(file), file);
+        {
+            auto definition = parseRequestReminderDefinition(readText(file), file);
+            definitions ~= definition;
+            if (filePaths !is null)
+                (*filePaths)[definition.id] = file;
+        }
         catch (Exception error)
             errors ~= file ~ ": " ~ error.msg;
     }
@@ -260,6 +278,60 @@ private string projectReminderDefinitionsDirectory(string workspace)
     if (workspace.length == 0)
         return "";
     return buildPath(workspace, ".aurora", "reminders");
+}
+
+private string safeReminderFileStem(string id)
+{
+    string result;
+    foreach (char ch; id)
+    {
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9') || ch == '-' || ch == '_')
+            result ~= ch;
+        else
+            result ~= '_';
+    }
+    return result.length ? result : "reminder";
+}
+
+private string writableReminderDefinitionPath(string id, string workspace)
+{
+    auto userDir = userReminderDefinitionsDirectory();
+    if (userDir.length)
+        return buildPath(userDir, safeReminderFileStem(id) ~ ".json");
+    auto projectDir = projectReminderDefinitionsDirectory(workspace);
+    if (projectDir.length)
+        return buildPath(projectDir, safeReminderFileStem(id) ~ ".json");
+    return "";
+}
+
+/// Persist a definition as the JSON file the loader reads on the next request.
+void saveRequestReminderDefinition(string path, RequestReminderDefinition definition)
+{
+    if (path.length == 0)
+        throw new Exception("reminder definition has no writable path");
+    if (definition.id.length == 0)
+        throw new Exception("reminder id must not be empty");
+    if (strip(definition.text).length == 0)
+        throw new Exception("reminder text must not be empty");
+    const parent = dirName(path);
+    if (parent.length && !exists(parent))
+        mkdirRecurse(parent);
+    JSONValue root;
+    root["id"] = JSONValue(definition.id);
+    root["title"] = JSONValue(definition.label.length
+        ? definition.label : definition.id);
+    if (definition.description.length)
+        root["description"] = JSONValue(definition.description);
+    root["order"] = JSONValue(definition.order);
+    root["enabled"] = JSONValue(definition.enabled);
+    JSONValue match;
+    match["workspaceContains"] = JSONValue(definition.workspaceContains);
+    match["keywords"] = JSONValue(definition.keywords);
+    match["recentUserMessages"] = JSONValue(definition.recentUserMessages);
+    root["match"] = match;
+    root["text"] = JSONValue(definition.text);
+    write(path, root.toPrettyString() ~ "\n");
 }
 
 private bool containsAnyKeyword(string text, const string[] keywords)
@@ -452,6 +524,115 @@ RequestReminder[] activeRequestReminders(const ref ChatSession session,
             profile.label.length ? profile.label : profile.id, text);
     }
     return result;
+}
+
+/// Merge built-in, user, project and registered reminder definitions by id, then
+/// evaluate them for this conversation so the UI can show what is tracked and
+/// what is actually attached to the current request context.
+RequestReminderView[] inspectRequestReminders(const ref ChatSession session,
+    string workspace)
+{
+    requestReminderErrors = null;
+    RequestReminderView[] views;
+    size_t[string] positions;
+
+    void addView(RequestReminderView view)
+    {
+        if (view.definition.id.length == 0)
+            return;
+        if (auto existing = view.definition.id in positions)
+            views[*existing] = view;
+        else
+        {
+            positions[view.definition.id] = views.length;
+            views ~= view;
+        }
+    }
+
+    void addDefinition(RequestReminderDefinition definition, string source,
+        string filePath)
+    {
+        RequestReminderView view;
+        view.definition = definition;
+        view.label = definition.label.length ? definition.label : definition.id;
+        view.source = source;
+        view.filePath = filePath.length ? filePath
+            : writableReminderDefinitionPath(definition.id, workspace);
+        addView(view);
+    }
+
+    foreach (definition; _definitions.values)
+        addDefinition(definition, "built-in", "");
+    foreach (profile; _profiles.values)
+    {
+        RequestReminderDefinition definition;
+        definition.id = profile.id;
+        definition.label = profile.label.length ? profile.label : profile.id;
+        definition.description = profile.description;
+        definition.order = profile.order;
+        definition.enabled = true;
+        RequestReminderView view;
+        view.definition = definition;
+        view.label = definition.label;
+        view.source = "registered profile";
+        view.filePath = writableReminderDefinitionPath(profile.id, workspace);
+        view.programmatic = true;
+        addView(view);
+    }
+    string[] loadErrors;
+    string[string] userPaths, projectPaths;
+    foreach (definition; loadRequestReminderDefinitionsFromDirectory(
+        userReminderDefinitionsDirectory(), loadErrors, &userPaths))
+    {
+        auto path = definition.id in userPaths;
+        addDefinition(definition, "user", path !is null ? *path : "");
+    }
+    foreach (definition; loadRequestReminderDefinitionsFromDirectory(
+        projectReminderDefinitionsDirectory(workspace), loadErrors,
+        &projectPaths))
+    {
+        auto path = definition.id in projectPaths;
+        addDefinition(definition, "project", path !is null ? *path : "");
+    }
+    requestReminderErrors = loadErrors;
+    sort!((a, b) => a.definition.order != b.definition.order
+        ? a.definition.order < b.definition.order
+        : a.definition.id < b.definition.id)(views);
+    foreach (ref view; views)
+    {
+        if (view.programmatic)
+        {
+            auto profile = view.definition.id in _profiles;
+            if (profile is null || (*profile).active is null)
+                continue;
+            try
+            {
+                view.active = (*profile).active(session, workspace);
+                if (view.active && (*profile).render !is null)
+                    view.activeText = strip((*profile).render(session, workspace));
+            }
+            catch (Throwable error)
+            {
+                reportReminderFailure(view.definition.id, error);
+                view.active = false;
+            }
+            continue;
+        }
+        if (!view.definition.enabled)
+            continue;
+        try
+        {
+            view.active = definitionActive(view.definition, session, workspace);
+            if (view.active)
+                view.activeText = strip(view.definition.text);
+        }
+        catch (Throwable error)
+        {
+            reportReminderFailure(view.definition.id, error);
+            view.active = false;
+        }
+    }
+    return views;
 }
 
 string formatRequestReminderText(const RequestReminder reminder)

@@ -133,6 +133,8 @@ import auroraopencode.checkpointbarrier : CheckpointBarrier;
 import auroraopencode.agentresult : subagentResult;
 
 import auroraopencode.requestbuilder : projectRequestMessages;
+import auroraopencode.requestreminder : RequestReminderDefinition, RequestReminderView,
+    inspectRequestReminders, requestReminderErrors, saveRequestReminderDefinition;
 import auroraopencode.restorestore : RestoreBundle, readRestoreBundle,
     readThreadHistory, readThreadHistoryPreview, historyFilePath;
 import auroraopencode.outputguard : agentOutputIssue, outputFailurePrefix,
@@ -15250,6 +15252,8 @@ public final class OpenCodeRoot : VBox
     private CheckBox _toolsBox;
     // experimental: planmode - user-triggered propose-before-editing.
     private CheckBox _planModeBox;
+    private Button _remindersButton;
+    private string _reminderDialogSummary;
     private Button _approvePlanButton;
     private Button _adjustPlanButton;
     private Button _rejectPlanButton;
@@ -19071,6 +19075,11 @@ private string _suggestExcludeId;
         _planModeBox.setId("oc-planmode");
         hugCheckBoxLabel(_planModeBox, "Plan");
         _planModeBox.onChanged = delegate(bool value) { togglePlanMode(value); };
+        _remindersButton = composerControls.add(new Button("Reminders"));
+        _remindersButton.setId("oc-reminders");
+        _remindersButton.onClick = delegate() { showRemindersDialog(); };
+        addButtonTooltip(_remindersButton,
+            "View and edit reminders attached to requests");
         _approvePlanButton = composerControls.add(new Button("Approve"));
         _approvePlanButton.setId("oc-plan-approve");
         _approvePlanButton.onClick = delegate() { approvePlanMode(); };
@@ -32664,6 +32673,270 @@ private void pollButtonSuggestionRequest()
         updateKeyBadge();
     }
 
+    private string reminderListText(const string[] items)
+    {
+        string result;
+        foreach (index, item; items)
+        {
+            if (index) result ~= ", ";
+            result ~= item;
+        }
+        return result;
+    }
+
+    private string[] parseReminderList(string raw)
+    {
+        import std.string : split, strip;
+        string[] result;
+        foreach (part; raw.split(","))
+        {
+            const value = strip(part);
+            if (value.length) result ~= value;
+        }
+        return result;
+    }
+
+    private int parseReminderInt(string raw, int fallback)
+    {
+        import std.conv : to;
+        import std.string : strip;
+        try return to!int(strip(raw));
+        catch (Exception) { return fallback; }
+    }
+
+    private RequestReminderView[] currentReminderViews()
+    {
+        if (_current >= 0)
+            return inspectRequestReminders(_sessions[_current],
+                workspaceForSession(_current));
+        ChatSession blank;
+        return inspectRequestReminders(blank, activeWorkspace());
+    }
+
+    private VBox reminderEntryCard(RequestReminderView entry)
+    {
+        auto card = new VBox(4, Insets(10));
+        auto header = new HBox(8);
+        auto name = header.add(new Label(entry.label ~ " [" ~ entry.definition.id ~ "]"));
+        name.setScale(1);
+        name.setColor(opencodeText);
+        auto state = header.add(new Label(entry.active ? "Active" :
+            (entry.definition.enabled ? "Inactive" : "Disabled")));
+        state.setScale(1);
+        state.setColor(opencodeMuted);
+        header.add(new Spacer());
+        auto toggle = header.add(new Button(entry.definition.enabled ? "Disable" : "Enable"));
+        toggle.setId("oc-reminder-toggle-" ~ entry.definition.id);
+        toggle.onClick = delegate()
+        {
+            auto updated = entry.definition;
+            updated.enabled = !updated.enabled;
+            try
+            {
+                saveRequestReminderDefinition(entry.filePath, updated);
+                updateStatus("Reminder " ~ (updated.enabled ? "enabled" : "disabled") ~
+                    ": " ~ updated.id);
+            }
+            catch (Exception error)
+            {
+                updateStatus("Reminder save failed: " ~ error.msg);
+            }
+            showRemindersDialog();
+        };
+        auto edit = header.add(new Button("Edit"));
+        edit.setId("oc-reminder-edit-" ~ entry.definition.id);
+        edit.onClick = delegate() { showReminderEditorDialog(entry); };
+        card.add(header);
+        header.layoutHints().preferredHeight = 32;
+        const sourceText = "Source: " ~ (entry.source.length ? entry.source : "built-in") ~
+            (entry.filePath.length ? " · " ~ entry.filePath : "");
+        auto source = card.add(new Label(sourceText));
+        source.setScale(1);
+        source.setColor(opencodeMuted);
+        source.layoutHints().preferredHeight = 20;
+        const previewText = entry.definition.text.length
+            ? entry.definition.text : entry.activeText;
+        int cardHeight = 32 + 20 + 20 + 8;
+        if (previewText.length)
+        {
+            auto preview = card.add(new Label(previewText));
+            preview.setScale(1);
+            preview.setColor(opencodeMuted);
+            preview.layoutHints().preferredWidth = 620;
+            preview.layoutHints().preferredHeight = 42;
+            cardHeight += 42 + 4;
+        }
+        card.layoutHints().preferredHeight = cardHeight;
+        return card;
+    }
+
+    private void showRemindersDialog()
+    {
+        if (_activePopup !is null) _activePopup.dismiss();
+        auto entries = currentReminderViews();
+        string[] activeIds;
+        foreach (entry; entries)
+            if (entry.active) activeIds ~= entry.definition.id;
+        _reminderDialogSummary = entries.length == 0
+            ? "No reminders defined"
+            : (activeIds.length
+                ? "Tracked active: " ~ reminderListText(activeIds)
+                : "No reminders active for this conversation");
+
+        auto content = new VBox(8, Insets(16));
+        content.layoutHints().preferredWidth = 700;
+        auto title = content.add(new Label("Request reminders"));
+        title.setPixelSize(opencodeFontTitle);
+        auto summary = content.add(new Label(_reminderDialogSummary));
+        summary.setId("oc-reminders-summary");
+        summary.setScale(1);
+        summary.setColor(opencodeMuted);
+        auto hint = content.add(new Label(
+            "Reminders tracked for this conversation. Active ones are attached to the next request."));
+        hint.setScale(1);
+        hint.setColor(opencodeMuted);
+        if (entries.length == 0)
+        {
+            auto empty = content.add(new Label(
+                "Add a reminder JSON file under a user or project reminders folder to get started."));
+            empty.setScale(1);
+            empty.setColor(opencodeMuted);
+        }
+        foreach (entry; entries)
+        {
+            content.add(reminderEntryCard(entry));
+            content.add(new Separator(Orientation.horizontal));
+        }
+        if (requestReminderErrors.length)
+        {
+            auto loadError = content.add(new Label(
+                "Reminder load error: " ~ requestReminderErrors[0]));
+            loadError.setScale(1);
+            loadError.setColor(opencodeMuted);
+        }
+        auto footer = new HBox(8);
+        footer.layoutHints().preferredHeight = 36;
+        footer.add(new Spacer());
+        auto close = footer.add(new Button("Close"));
+        close.setId("oc-reminders-close");
+        close.onClick = delegate() { dismissPopup(); };
+        content.add(footer);
+
+        auto popup = new PopupOverlay(content, this);
+        popup.setAnchor(Rect.init, PopupPlacement.centered);
+        popup.setRequestedSize(Size(740, 560));
+        popup.setBackdrop(Color.rgba(0, 0, 0, 150));
+        popup.onDismissed = delegate() { _activePopup = null; };
+        openPopup(popup);
+    }
+
+    private void showReminderEditorDialog(RequestReminderView entry)
+    {
+        if (_activePopup !is null) _activePopup.dismiss();
+        import std.conv : to;
+        import std.string : strip;
+        auto definition = entry.definition;
+        auto content = new VBox(4, Insets(16));
+        content.layoutHints().preferredWidth = 640;
+        auto title = content.add(new Label("Edit reminder · " ~ definition.id));
+        title.setPixelSize(opencodeFontTitle);
+        auto source = content.add(new Label("Saves to: " ~ entry.filePath));
+        source.setScale(1);
+        source.setColor(opencodeMuted);
+
+        auto titleHint = content.add(new Label("Title"));
+        titleHint.setScale(1);
+        titleHint.setColor(opencodeMuted);
+        auto titleField = new TextField(definition.label);
+        titleField.setId("oc-reminder-title");
+        content.add(titleField);
+
+        auto orderHint = content.add(new Label("Order"));
+        orderHint.setScale(1);
+        orderHint.setColor(opencodeMuted);
+        auto orderField = new TextField(to!string(definition.order));
+        orderField.setId("oc-reminder-order");
+        content.add(orderField);
+
+        auto matchHint = content.add(new Label("Match keywords (comma separated)"));
+        matchHint.setScale(1);
+        matchHint.setColor(opencodeMuted);
+        auto keywordsField = new TextField(reminderListText(definition.keywords));
+        keywordsField.setId("oc-reminder-keywords");
+        content.add(keywordsField);
+
+        auto workspaceHint = content.add(new Label("Workspace contains (comma separated)"));
+        workspaceHint.setScale(1);
+        workspaceHint.setColor(opencodeMuted);
+        auto workspaceField = new TextField(reminderListText(definition.workspaceContains));
+        workspaceField.setId("oc-reminder-workspace");
+        content.add(workspaceField);
+
+        auto recentHint = content.add(new Label("Recent user messages to scan"));
+        recentHint.setScale(1);
+        recentHint.setColor(opencodeMuted);
+        auto recentField = new TextField(to!string(definition.recentUserMessages));
+        recentField.setId("oc-reminder-recent");
+        content.add(recentField);
+
+        bool enabled = definition.enabled;
+        auto enabledCheck = new CheckBox("Enabled");
+        enabledCheck.setId("oc-reminder-enabled");
+        enabledCheck.setChecked(enabled, false);
+        enabledCheck.onChanged = delegate(bool value) { enabled = value; };
+        content.add(enabledCheck);
+
+        auto textHint = content.add(new Label("Reminder text"));
+        textHint.setScale(1);
+        textHint.setColor(opencodeMuted);
+        auto textEditor = new TextArea(definition.text);
+        textEditor.setId("oc-reminder-text");
+        textEditor.layoutHints().preferredHeight = 150;
+        textEditor.layoutHints().minHeight = 80;
+        content.add(textEditor);
+
+        auto footer = new HBox(8);
+        footer.layoutHints().preferredHeight = 36;
+        footer.add(new Spacer());
+        auto cancel = footer.add(new Button("Cancel"));
+        cancel.setId("oc-reminder-cancel");
+        cancel.onClick = delegate() { showRemindersDialog(); };
+        auto save = footer.add(new Button("Save"));
+        save.setId("oc-reminder-save");
+        save.onClick = delegate()
+        {
+            RequestReminderDefinition updated = definition;
+            updated.label = strip(titleField.textUtf8());
+            if (updated.label.length == 0) updated.label = updated.id;
+            updated.order = parseReminderInt(orderField.textUtf8(), definition.order);
+            updated.keywords = parseReminderList(keywordsField.textUtf8());
+            updated.workspaceContains = parseReminderList(workspaceField.textUtf8());
+            const recent = parseReminderInt(recentField.textUtf8(),
+                definition.recentUserMessages);
+            updated.recentUserMessages = recent < 0 ? 0 : recent;
+            updated.enabled = enabled;
+            updated.text = textEditor.textUtf8();
+            try
+            {
+                saveRequestReminderDefinition(entry.filePath, updated);
+                updateStatus("Reminder saved: " ~ updated.id);
+                showRemindersDialog();
+            }
+            catch (Exception error)
+            {
+                updateStatus("Reminder save failed: " ~ error.msg);
+            }
+        };
+        content.add(footer);
+
+        auto popup = new PopupOverlay(content, this);
+        popup.setAnchor(Rect.init, PopupPlacement.centered);
+        popup.setRequestedSize(Size(720, 690));
+        popup.setBackdrop(Color.rgba(0, 0, 0, 150));
+        popup.onDismissed = delegate() { _activePopup = null; };
+        openPopup(popup);
+    }
+
     /// Show the exact system prompt that is sent with every request, in a
     /// read-only, scrollable viewer. Reuses the live settings (legacy-tools
     /// toggle) and the active workspace, so what you see is what the model gets.
@@ -41951,6 +42224,28 @@ private void pollButtonSuggestionRequest()
         showSystemPromptDialog();
         auto viewer = cast(TextArea) findWidgetById(this, "oc-system-prompt");
         return viewer is null ? "" : viewer.textUtf8();
+    }
+
+    public bool remindersButtonPresentForTesting()
+    {
+        return findWidgetById(this, "oc-reminders") !is null;
+    }
+
+    public string remindersDialogSummaryForTesting()
+    {
+        showRemindersDialog();
+        return findWidgetById(this, "oc-reminders-summary") is null ? ""
+            : _reminderDialogSummary;
+    }
+
+    public bool reminderEditorPresentForTesting()
+    {
+        auto entries = currentReminderViews();
+        if (entries.length == 0) return false;
+        showReminderEditorDialog(entries[0]);
+        return findWidgetById(this, "oc-reminder-title") !is null &&
+            findWidgetById(this, "oc-reminder-text") !is null &&
+            findWidgetById(this, "oc-reminder-save") !is null;
     }
 
     /// Test-only: dismiss whatever popup is open.

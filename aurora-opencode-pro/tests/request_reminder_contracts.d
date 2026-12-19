@@ -3,10 +3,11 @@ module request_reminder_contracts;
 import auroraopencode.core : ChatSession, ChatMessage, ChatRequestMessage;
 import auroraopencode.hostreminder : registerAuroraHostReminderProfile;
 import auroraopencode.requestpolicy : RequestPolicy, prepareAgentRequest;
-import auroraopencode.requestreminder : RequestReminderProfile,
+import auroraopencode.requestreminder : RequestReminderProfile, RequestReminderView,
     activeRequestReminders, appendRequestReminders, clearRequestReminderProfiles,
     formatRequestReminderText, registerRequestReminderProfile,
-    requestReminderErrors, requestReminderMessages, requestReminderProfiles,
+    inspectRequestReminders, requestReminderErrors, requestReminderMessages,
+    requestReminderProfiles, saveRequestReminderDefinition,
     unregisterRequestReminderProfile;
 import std.file : mkdirRecurse, rmdirRecurse, tempDir, write;
 import std.functional : toDelegate;
@@ -19,6 +20,14 @@ private void require(bool condition, string message)
 {
     if (!condition)
         throw new Exception(message);
+}
+
+private RequestReminderView findReminderView(RequestReminderView[] views, string id)
+{
+    foreach (view; views)
+        if (view.definition.id == id)
+            return view;
+    throw new Exception("reminder view not found: " ~ id);
 }
 
 private bool alwaysActive(const ref ChatSession session, string workspace)
@@ -258,6 +267,29 @@ int main()
         overrideReminders[0].id == "aurora-host" &&
         overrideReminders[0].text == "Project-specific Aurora Host reminder.",
         "project-local definition did not override built-in Aurora Host profile");
+
+    // The UI-facing inspection exposes effective source/file/active state, and
+    // saving a toggled definition changes both the file and the next tracked state.
+    auto inspected = inspectRequestReminders(overrideSession, workspace);
+    auto hostView = findReminderView(inspected, "aurora-host");
+    require(hostView.source == "project" && hostView.active &&
+        hostView.filePath == buildPath(definitions, "aurora-host.json"),
+        "inspectRequestReminders did not report effective project source/file/active state");
+    auto toggled = hostView.definition;
+    toggled.enabled = false;
+    saveRequestReminderDefinition(hostView.filePath, toggled);
+    auto afterToggle = inspectRequestReminders(overrideSession, workspace);
+    auto toggledView = findReminderView(afterToggle, "aurora-host");
+    require(toggledView.definition.enabled == false && toggledView.active == false,
+        "saved disabled reminder definition did not update tracked state");
+    toggled.enabled = true;
+    toggled.text = "Edited from the UI contract.";
+    saveRequestReminderDefinition(hostView.filePath, toggled);
+    auto afterEdit = inspectRequestReminders(overrideSession, workspace);
+    auto editedView = findReminderView(afterEdit, "aurora-host");
+    require(editedView.active &&
+        editedView.definition.text == "Edited from the UI contract.",
+        "saved edited reminder text did not update tracked state");
 
     clearRequestReminderProfiles();
     writeln("PASS request reminders: generic registry, per-request injection, history isolation, editable definitions, project override, Aurora Host profile");
