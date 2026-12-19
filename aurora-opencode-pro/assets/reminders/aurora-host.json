@@ -1,0 +1,13 @@
+{
+  "id": "aurora-host",
+  "title": "Aurora Host",
+  "description": "Depth reminder active for work on Aurora Host itself",
+  "order": 100,
+  "enabled": true,
+  "match": {
+    "workspaceContains": ["aurora-host", "aurora_host", "aurora\\apps\\", "aurora/apps/"],
+    "keywords": ["aurora host", "aurora-host", "aurora_host", "aurorahost"],
+    "recentUserMessages": 24
+  },
+  "text": "Subject: Aurora Host itself (host runtime, host-core, live scenes, and host apps), unless the user explicitly narrows the subject to something else — not a demo or an adjacent artifact.\nDepth floor: treat every named feature/example and \"or similar\" as a minimum scope. Cover the relevant capability class: nested composition, overlays/hover/tooltips, state and persistence, keyboard/focus, resize, empty/error paths, and complete end-to-end workflows.\nBefore finishing: run a shallow-result audit and verify behavior with real interaction, state or pixel evidence. A happy-path smoke check or a built control is not depth."
+}

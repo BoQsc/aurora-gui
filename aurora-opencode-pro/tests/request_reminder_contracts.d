@@ -6,10 +6,14 @@ import auroraopencode.requestpolicy : RequestPolicy, prepareAgentRequest;
 import auroraopencode.requestreminder : RequestReminderProfile,
     activeRequestReminders, appendRequestReminders, clearRequestReminderProfiles,
     formatRequestReminderText, registerRequestReminderProfile,
-    requestReminderMessages, requestReminderProfiles, unregisterRequestReminderProfile;
+    requestReminderErrors, requestReminderMessages, requestReminderProfiles,
+    unregisterRequestReminderProfile;
+import std.file : mkdirRecurse, rmdirRecurse, tempDir, write;
 import std.functional : toDelegate;
+import std.path : buildPath;
 import std.string : indexOf;
 import std.stdio : writeln;
+import std.uuid : randomUUID;
 
 private void require(bool condition, string message)
 {
@@ -178,7 +182,84 @@ int main()
     require(activeRequestReminders(unrelated, "C:/repo/other").length == 0,
         "Aurora Host profile leaked into an unrelated request");
 
+    // Editable project-local definitions load live, can be changed between
+    // requests, isolate malformed files, and can override a built-in profile.
+    const root = buildPath(tempDir(), "aurora-reminders-" ~ randomUUID().toString());
+    void cleanup()
+    {
+        try { rmdirRecurse(root); }
+        catch (Exception) {}
+    }
+    scope (exit) cleanup();
+    const workspace = buildPath(root, "workspace");
+    const definitions = buildPath(workspace, ".aurora", "reminders");
+    mkdirRecurse(definitions);
+    write(buildPath(definitions, "project-rule.json"),
+        `{
+          "id": "project-rule",
+          "title": "Project Rule",
+          "order": 5,
+          "match": {"keywords": ["special project"]},
+          "text": "Project-file reminder text."
+        }`);
+    write(buildPath(definitions, "broken.json"), `{"id":`);
+    ChatSession fileSession;
+    ChatMessage fileMessage;
+    fileMessage.id = "file-request";
+    fileMessage.role = "user";
+    fileMessage.content = "Work on the special project today.";
+    fileSession.messages ~= fileMessage;
+    fileSession.activeLeafId = fileMessage.id;
+    auto fileReminders = activeRequestReminders(fileSession, workspace);
+    require(fileReminders.length == 1 && fileReminders[0].id == "project-rule" &&
+        fileReminders[0].text == "Project-file reminder text.",
+        "project-local reminder definition did not load and activate from JSON");
+    require(requestReminderErrors.length == 1 &&
+        requestReminderErrors[0].indexOf("broken.json") >= 0,
+        "malformed reminder definition was not isolated and reported");
+
+    write(buildPath(definitions, "disabled.json"),
+        `{
+          "id": "disabled-rule",
+          "order": 1,
+          "enabled": false,
+          "match": {"keywords": ["special project"]},
+          "text": "This disabled rule must not appear."
+        }`);
+    write(buildPath(definitions, "project-rule.json"),
+        `{
+          "id": "project-rule",
+          "order": 5,
+          "match": {"keywords": ["special project"]},
+          "text": "Edited project reminder text."
+        }`);
+    auto editedReminders = activeRequestReminders(fileSession, workspace);
+    require(editedReminders.length == 1 &&
+        editedReminders[0].text == "Edited project reminder text.",
+        "editing a reminder definition did not take effect on the next request");
+
+    write(buildPath(definitions, "aurora-host.json"),
+        `{
+          "id": "aurora-host",
+          "title": "Project Aurora Host",
+          "order": 100,
+          "match": {"keywords": ["aurora host"]},
+          "text": "Project-specific Aurora Host reminder."
+        }`);
+    ChatSession overrideSession;
+    ChatMessage overrideMessage;
+    overrideMessage.id = "override-request";
+    overrideMessage.role = "user";
+    overrideMessage.content = "Deepen Aurora Host itself.";
+    overrideSession.messages ~= overrideMessage;
+    overrideSession.activeLeafId = overrideMessage.id;
+    auto overrideReminders = activeRequestReminders(overrideSession, workspace);
+    require(overrideReminders.length == 1 &&
+        overrideReminders[0].id == "aurora-host" &&
+        overrideReminders[0].text == "Project-specific Aurora Host reminder.",
+        "project-local definition did not override built-in Aurora Host profile");
+
     clearRequestReminderProfiles();
-    writeln("PASS request reminders: generic registry, per-request injection, history isolation, Aurora Host profile");
+    writeln("PASS request reminders: generic registry, per-request injection, history isolation, editable definitions, project override, Aurora Host profile");
     return 0;
 }
