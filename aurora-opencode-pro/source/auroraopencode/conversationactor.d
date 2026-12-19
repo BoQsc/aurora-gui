@@ -494,7 +494,7 @@ public final class ConversationActor
     {
         images.archive(message);
         message.id = messageId(); message.parentId = session.activeLeafId;
-        if (!message.time.length) message.time = frameTime;
+        message.stampTime(frameUnix, frameTime);
         session.messages ~= message; session.activeLeafId = message.id; session.updatedAt = frameUnix;
         if (currentCommandSerial) currentInputRetained = true;
         engine.invalidateProjection();

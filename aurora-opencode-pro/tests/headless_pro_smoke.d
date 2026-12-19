@@ -6,6 +6,8 @@ import aurora.render.software : SoftwareRenderer;
 import aurora.surface : Surface;
 import auroraopencode.appui : OpenCodeRoot, SessionListView,
     explorerRevealArguments;
+import auroraopencode.conversationencode : messagesToJson;
+import auroraopencode.conversationcodec : decodeMessages;
 import auroraopencode.turnsummary : TurnWorkSummary;
 import auroraopencode.core : ChatMessage, ChatRequestMessage, ChatSession,
     OpenCodeToolCall, Settings, contextBudgetForModel, loadSettings,
@@ -6503,20 +6505,32 @@ int main(string[] args)
         root.newChatForTesting();
         root.addConversationForTesting(["user", "assistant", "user"],
             ["go", spacingText, "later"]);
+        // Isolate the optical-spacing contract from the new clock footer.
+        root.setMessageTimestampForTesting(1, 0, "");
         root.tickTree(0.02);
         assert(paintProjection(root, driver), "plain prose spacing repaint failed");
         const plainHeight = root.bubbleHeightForTesting(1);
+        const plainFooter = root.bubbleFooterTextForTesting(1);
+        const plainHeading = root.bubbleDateHeadingForTesting(1);
 
         root.newChatForTesting();
         root.addConversationForTesting(["user"], ["go"]);
         root.appendToolRequestTurnForTesting("", "call-spacing", "update_plan",
             `{"plan":[]}`, spacingText);
         root.appendToolReplyForTesting("call-spacing", "plan updated");
+        // Keep this synthetic compact transcript undated so the assertion
+        // measures only the optical bottom inset.
+        root.setMessageTimestampForTesting(1, 0, "");
         root.tickTree(0.02);
         assert(paintProjection(root, driver), "prose/action spacing repaint failed");
         const compactHeight = root.bubbleHeightForTesting(1);
         assert(compactHeight == plainHeight - 6,
-            "prose before an action group kept excess bottom inset");
+            "prose before an action group kept excess bottom inset (plain=" ~
+            to!string(plainHeight) ~ " compact=" ~ to!string(compactHeight) ~
+            " plainFooter='" ~ plainFooter ~ "' compactFooter='" ~
+            root.bubbleFooterTextForTesting(1) ~ "' plainHeading='" ~
+            plainHeading ~ "' compactHeading='" ~
+            root.bubbleDateHeadingForTesting(1) ~ "')");
         const prose = root.bubbleBoundsForTesting(1);
         // Classic transcripts wrap the action group in the turn-work summary;
         // the redesign uses the activity batch. Measure whichever row exists.
@@ -6552,6 +6566,7 @@ int main(string[] args)
         // Trailing user keeps the last assistant reply from being the "latest"
         // one, so no Regenerate pill footer inflates a one-line row.
         root.addConversationForTesting(["user"], ["done"]);
+        root.clearMessageTimestampsForTesting();
         root.openActivityDetailsForTesting();
         if (!root.firstToolGroupCollapsedForTesting())
             root.toggleFirstToolGroupForTesting();
@@ -6720,11 +6735,9 @@ int main(string[] args)
     }
 
     // Real transcript shape: collapsed tool rows interleaved with assistant
-    // replies that carry reasoning + answer text, exactly like a restored
-    // session (tools and replies alternate). Every restored message has a
-    // `time`, but a bare timestamp must not reserve the footer line, or each
-    // reply grows `fontPixelSize(1) + 4` px taller than the tool rows around it
-    // and the transcript reads as alternating tight/wide gaps.
+    // replies that carry reasoning + answer text. Settled replies now reserve a
+    // compact clock footer, while tool rows remain unchanged and the divider is
+    // attached only to the first conversation bubble of each known local day.
     {
         root.newChatForTesting();
         root.addConversationForTestingWithReasoning(
@@ -6746,10 +6759,80 @@ int main(string[] args)
         root.tickTree(0.02);
         assert(paintProjection(root, driver), "reply/tool repaint (time) failed");
         foreach (i; 0 .. 5)
-            assert(root.bubbleHeightForTesting(i) == bare[i],
-                "a bare timestamp added phantom height to row " ~ to!string(i) ~
-                " (" ~ to!string(bare[i]) ~ " -> " ~
-                to!string(root.bubbleHeightForTesting(i)) ~ ")");
+        {
+            const isReply = i == 1 || i == 3;
+            if (isReply)
+                assert(root.bubbleHeightForTesting(i) > bare[i],
+                    "a settled reply did not reserve its clock footer at row " ~
+                    to!string(i));
+            else
+                assert(root.bubbleHeightForTesting(i) == bare[i],
+                    "a tool row picked up a timestamp footer at row " ~
+                    to!string(i));
+        }
+        assert(root.bubbleFooterTextForTesting(1) == "18:38",
+            "legacy message clock was not preserved in the footer");
+        assert(root.bubbleFooterTextForTesting(3) == "18:38",
+            "legacy assistant clock was not preserved in the footer");
+        assert(root.bubbleDateHeadingForTesting(1) == "",
+            "legacy message invented a date divider without a timestamp");
+
+        const nowUnix = Clock.currTime.toUnixTime;
+        const expectedClock =
+            OpenCodeRoot.messageClockLabelForTesting(nowUnix, "18:38");
+        assert(OpenCodeRoot.messageClockLabelForTesting(0, "18:38") == "18:38",
+            "legacy clock label changed without a timestamp");
+        assert(OpenCodeRoot.messageDayHeadingForTesting(nowUnix, nowUnix) == "Today",
+            "today's timestamp did not produce Today");
+        assert(OpenCodeRoot.messageDayHeadingForTesting(nowUnix - 86_400, nowUnix) ==
+            "Yesterday", "yesterday's timestamp did not produce Yesterday");
+        assert(OpenCodeRoot.messageDayHeadingForTesting(0, nowUnix) == "",
+            "legacy timestamp produced a day heading");
+
+        root.setMessageTimestampForTesting(1, nowUnix, "18:38");
+        root.setMessageTimestampForTesting(3, nowUnix, "18:38");
+        root.tickTree(0.02);
+        assert(paintProjection(root, driver), "timestamped repaint failed");
+        assert(root.messageCreatedAtForTesting(1) == nowUnix,
+            "message createdAt was not retained");
+        assert(root.bubbleFooterTextForTesting(1) == expectedClock,
+            "timestamped footer did not use the local clock");
+        assert(root.bubbleDateHeadingForTesting(1) == "Today",
+            "first conversation bubble of the day did not get Today");
+        assert(root.bubbleDateHeadingForTesting(3) == "",
+            "second same-day reply repeated the day divider");
+
+        const olderUnix = nowUnix - 2 * 86_400;
+        root.setMessageTimestampForTesting(3, olderUnix, "18:38");
+        root.tickTree(0.02);
+        assert(paintProjection(root, driver), "older-day repaint failed");
+        const olderHeading =
+            OpenCodeRoot.messageDayHeadingForTesting(olderUnix, nowUnix);
+        assert(olderHeading.length > 0 && olderHeading != "Today",
+            "older timestamp did not produce a dated divider");
+        assert(root.bubbleDateHeadingForTesting(3) == olderHeading,
+            "day divider did not move to the first bubble of the older day");
+
+        ChatMessage stamped;
+        stamped.role = "user";
+        stamped.content = "timestamp round-trip";
+        stamped.stampTime(nowUnix, "18:38");
+        ChatSession restored;
+        decodeMessages(messagesToJson([stamped]), restored);
+        assert(restored.messages.length == 1 &&
+            restored.messages[0].createdAt == nowUnix &&
+            restored.messages[0].time == "18:38",
+            "message createdAt did not round-trip through conversation JSON");
+        ChatMessage legacy;
+        legacy.role = "user";
+        legacy.content = "legacy";
+        legacy.time = "09:05";
+        ChatSession legacyRestored;
+        decodeMessages(messagesToJson([legacy]), legacyRestored);
+        assert(legacyRestored.messages.length == 1 &&
+            legacyRestored.messages[0].createdAt == 0 &&
+            legacyRestored.messages[0].time == "09:05",
+            "legacy message did not preserve its clock without a date");
         // Collapsed tool rows keep one pitch, and every bubble boundary sits
         // exactly one column spacing from the next.
         foreach (i; 0 .. 4)
@@ -6761,7 +6844,7 @@ int main(string[] args)
                 to!string(i));
         }
         window.saveScreenshot("build\\uniform-row-pitch-replies.ppm");
-        writeln("Replies and tool rows share one gap (no timestamp band)");
+        writeln("Message clocks and day dividers preserve transcript spacing");
     }
 
     // Repetition guides rather than controls: all three identical calls execute

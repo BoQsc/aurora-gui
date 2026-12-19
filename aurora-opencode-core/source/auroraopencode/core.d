@@ -766,6 +766,16 @@ public struct ChatMessage
     string reasoning;
     string providerContent; // Original provider text when exact-format delivery removes wrappers.
     string time;       // "HH:MM" local wall-clock, empty when unknown
+    // Unix seconds when the message was created/sent, used for localizable
+    // time/date display. 0 means unknown (legacy records keep `time` only).
+    long createdAt;
+    /// Record a message's wall-clock fallback and localizable timestamp without
+    /// overwriting values already present (for example after an insert replay).
+    void stampTime(long unixSeconds, string wallClock)
+    {
+        if (createdAt == 0 && unixSeconds > 0) createdAt = unixSeconds;
+        if (time.length == 0 && wallClock.length > 0) time = wallClock;
+    }
     bool failed;       // assistant reply that ended in an error
     string error;      // display-only failure; never replayed as assistant prose
     string finishReason; // provider stop reason; identifies truncated replies

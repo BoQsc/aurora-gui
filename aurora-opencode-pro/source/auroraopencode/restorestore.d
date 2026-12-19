@@ -7,11 +7,12 @@ import auroraopencode.runtime : AgentRuntime, AgentRuntimeEvent, AgentEventKind,
 import auroraopencode.attachmentstore : AttachmentStore;
 import auroraopencode.conversationcodec : decodeSessionMetadata, decodeMessages;
 import std.json : JSONValue, JSONType, parseJSON;
-import std.file : exists, readText, dirEntries, SpanMode;
+import std.file : exists, getSize, readText, dirEntries, SpanMode;
 import std.path : buildPath, baseName;
 import std.string : startsWith, indexOf;
 import std.conv : to;
 import std.algorithm : splitter;
+import std.stdio : File;
 
 public struct RestoredHistory
 {
@@ -98,6 +99,152 @@ public RestoredHistory readThreadHistory(string directory, string id)
         result.messages = detached.messages;
     }
     catch (Exception error) { result.error = error.msg; }
+    return result;
+}
+
+private bool jsonWhitespace(char ch) pure nothrow @safe @nogc
+{
+    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+}
+
+private bool jsonQuoteEscaped(const(char)[] data, size_t quote) pure nothrow @safe @nogc
+{
+    size_t slashes;
+    while (quote > slashes && data[quote - slashes - 1] == '\\')
+        ++slashes;
+    return (slashes & 1) != 0;
+}
+
+private char[] readTailBytes(string path, ulong fileSize, size_t wanted)
+{
+    auto file = File(path, "rb");
+    const offset = fileSize > wanted ? fileSize - wanted : 0;
+    if (offset) file.seek(cast(long) offset);
+    auto buffer = new char[cast(size_t) (fileSize - offset)];
+    size_t received;
+    while (received < buffer.length)
+    {
+        const got = file.rawRead(buffer[received .. $]);
+        if (!got.length) break;
+        received += got.length;
+    }
+    return buffer[0 .. received];
+}
+
+/// Extract a valid JSON array containing up to `limit` complete trailing
+/// message objects. The scan is bounded to the supplied tail bytes and only
+/// recognizes top-level objects inside the thread file's `messages` array.
+private bool tailMessageArrayJson(const(char)[] data, size_t limit,
+    out string arrayJson)
+{
+    arrayJson = "";
+    if (data.length == 0 || limit == 0) return false;
+    size_t end = data.length;
+    while (end > 0 && jsonWhitespace(data[end - 1])) --end;
+    if (end < 2 || data[end - 1] != '}') return false;
+    --end;
+    while (end > 0 && jsonWhitespace(data[end - 1])) --end;
+    if (end == 0 || data[end - 1] != ']') return false;
+    const arrayClose = end - 1;
+    size_t pos = arrayClose;
+    size_t first = arrayClose;
+    size_t count;
+    while (count < limit)
+    {
+        while (pos > 0 && jsonWhitespace(data[pos - 1])) --pos;
+        if (pos == 0 || data[pos - 1] != '}') return false;
+        const objEnd = pos;
+        bool inString;
+        size_t depth;
+        size_t objStart = size_t.max;
+        size_t i = objEnd;
+        while (i > 0)
+        {
+            const ch = data[i - 1];
+            if (inString)
+            {
+                if (ch == '"' && !jsonQuoteEscaped(data, i - 1))
+                    inString = false;
+            }
+            else if (ch == '"') inString = true;
+            else if (ch == '}') ++depth;
+            else if (ch == '{')
+            {
+                --depth;
+                if (depth == 0)
+                {
+                    objStart = i - 1;
+                    break;
+                }
+            }
+            --i;
+        }
+        if (objStart == size_t.max) return false;
+        first = objStart;
+        ++count;
+        pos = objStart;
+        if (count >= limit) break;
+        size_t sep = pos;
+        while (sep > 0 && jsonWhitespace(data[sep - 1])) --sep;
+        if (sep == 0) return false;
+        if (data[sep - 1] == ',') pos = sep - 1;
+        else if (data[sep - 1] == '[') { pos = 0; break; }
+        else return false;
+    }
+    arrayJson = ("[" ~ data[first .. arrayClose] ~ "]").idup;
+    return true;
+}
+
+/// Read only the tail of a saved conversation file so the last visible page
+/// can be rendered before a large full-history parse finishes. The returned
+/// messages are valid only when they form the active linear tail; callers
+/// must still load the complete history before sending or mutating.
+public RestoredHistory readThreadHistoryPreview(string directory, string id,
+    string activeLeafId, size_t maxMessages)
+{
+    RestoredHistory result;
+    if (maxMessages == 0) return result;
+    try
+    {
+        const path = historyFilePath(directory, id);
+        if (!exists(path)) return result;
+        const fileSize = getSize(path);
+        enum size_t initialWindow = 1024 * 1024;
+        enum size_t secondWindow = 4 * 1024 * 1024;
+        enum size_t finalWindow = 16 * 1024 * 1024;
+        string arrayJson;
+        bool found;
+        foreach (attempt; 0 .. 3)
+        {
+            const size_t request = attempt == 0 ? initialWindow :
+                attempt == 1 ? secondWindow : finalWindow;
+            const wanted = fileSize < request ? cast(size_t) fileSize : request;
+            auto tail = readTailBytes(path, fileSize, wanted);
+            if (tailMessageArrayJson(tail, maxMessages, arrayJson))
+            {
+                found = true;
+                break;
+            }
+            if (wanted >= fileSize) break;
+        }
+        if (!found) return result;
+        auto value = parseJSON(arrayJson);
+        if (value.type != JSONType.array || value.array.length == 0)
+            return result;
+        auto attachments = AttachmentStore(buildPath(directory, "attachments"));
+        attachments.hydrate(value);
+        ChatSession detached;
+        detached.id = id;
+        decodeMessages(value, detached);
+        if (!detached.messages.length) return result;
+        if (activeLeafId.length &&
+            detached.messages[$ - 1].id != activeLeafId) return result;
+        foreach (i; 1 .. detached.messages.length)
+            if (detached.messages[i].parentId != detached.messages[i - 1].id)
+                return result;
+        result.messages = detached.messages;
+    }
+    catch (Exception) {}
     return result;
 }
 

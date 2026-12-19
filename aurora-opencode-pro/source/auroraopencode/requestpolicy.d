@@ -7,6 +7,7 @@ import auroraopencode.contextpolicy : checkpointOnActivePath, compactRequestMess
     prepareCompactedRequest, sessionInstructionsBlock;
 import auroraopencode.desktoproute : desktopRoute;
 import auroraopencode.planmode : planModeEnabledBySetting, planModePromptBlock;
+import auroraopencode.requestreminder : requestReminderMessages;
 
 import auroraopencode.projectioncache : RequestProjectionCache, ProjectionRevision, projectContext;
 import std.algorithm : canFind;
@@ -166,8 +167,12 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     const stateInSystem = currentStateText.length > 0 && systemText.canFind(currentStateText);
     const stateBytes = currentStateText.length && !stateInSystem
         ? currentStateText.length + "system".length + 16 : 0;
+    auto reminderMessages = requestReminderMessages(session,
+        session.contract.workspace);
     auto fixedBytes = requestMessageBytes(result.messages) +
         requestToolDefinitionBytesFallback(result.tools) + 64 + stateBytes;
+    if (reminderMessages.length)
+        fixedBytes += requestMessageBytes(reminderMessages);
     ChatRequestMessage[] history;
     bool created, fallback;
     if (policy.forceCompact)
@@ -231,6 +236,7 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
         currentState.content = currentStateText;
         result.messages ~= currentState;
     }
+    result.messages ~= reminderMessages;
     return result;
 }
 

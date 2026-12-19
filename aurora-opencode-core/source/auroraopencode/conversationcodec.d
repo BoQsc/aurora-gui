@@ -157,6 +157,9 @@ public void applyMessageFields(JSONValue messageValue, ref ChatMessage message)
         if (f.type == JSONType.string) message.attachmentsJson = f.str;
     if (auto f = "time" in messageValue.object)
         message.time = f.str;
+    if (auto f = "createdAt" in messageValue.object)
+        if (f.type == JSONType.integer && f.integer >= 0)
+            message.createdAt = f.integer;
     if (auto f = "failed" in messageValue.object)
         message.failed = f.type == JSONType.true_;
     if (auto f = "error" in messageValue.object)

@@ -345,6 +345,22 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
         }
     }
 
+    // A queued follow-up waits for the current authorized work. Without this,
+    // settling an open checklist would immediately promote the queued message
+    // and cut off the unfinished plan. With no queued message (or once every
+    // step is complete), the normal delivery/settle path below still applies.
+    if (!goalActive(session) && policy.toolsEnabled &&
+        session.queuedFollowUps.length > 0 &&
+        hasIncompleteTaskSteps(session))
+    {
+        result.action = TurnAction.request;
+        result.turnStatus = "running";
+        result.taskStatus = "active";
+        result.guidance = "Continue the unfinished plan before starting the queued follow-up.";
+        result.status = "Continuing unfinished work before the queued follow-up…";
+        return result;
+    }
+
     // A delivered reply settles here. An open checklist stays recorded as
     // unfinished active work (Continue), but it never restarts the turn on its
     // own after the model has written its final answer.

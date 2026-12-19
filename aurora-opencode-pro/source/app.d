@@ -531,6 +531,8 @@ int main(string[] args)
 /// The real entry point; wrapped by `main` so any uncaught Throwable is logged.
 private int runApp(string[] args)
 {
+    import auroraopencode.hostreminder : registerAuroraHostReminderProfile;
+    registerAuroraHostReminderProfile();
     // A console-subsystem exe already owns its console; probe once to learn
     // whether it was inherited from a shell (interactive console) or created by
     // Explorer for this process alone (desktop window).

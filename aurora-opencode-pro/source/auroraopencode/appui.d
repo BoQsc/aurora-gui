@@ -133,7 +133,8 @@ import auroraopencode.checkpointbarrier : CheckpointBarrier;
 import auroraopencode.agentresult : subagentResult;
 
 import auroraopencode.requestbuilder : projectRequestMessages;
-import auroraopencode.restorestore : RestoreBundle, readRestoreBundle, readThreadHistory, historyFilePath;
+import auroraopencode.restorestore : RestoreBundle, readRestoreBundle,
+    readThreadHistory, readThreadHistoryPreview, historyFilePath;
 import auroraopencode.outputguard : agentOutputIssue, outputFailurePrefix,
     outputRecoveryMarker, outputIssueDescription;
 import auroraopencode.agentloop : recoverAgent;
@@ -621,6 +622,37 @@ private static string clockTimeLabel(SysTime when)
     return pad(when.hour) ~ ":" ~ pad(when.minute);
 }
 
+// Trial message time/date display. Flip this off to restore the previous
+// footer/transcript layout without removing the stored timestamps.
+private enum bool messageTimeDateDisplay = true;
+
+/// Localizable message clock derived from the stored Unix timestamp. Legacy
+/// messages without a timestamp keep their already-formatted wall-clock string.
+private static string messageClockLabel(long createdAt, string legacyTime)
+{
+    if (!messageTimeDateDisplay || createdAt <= 0) return legacyTime;
+    return clockTimeLabel(SysTime.fromUnixTime(createdAt).toLocalTime);
+}
+
+/// Local calendar-day heading for a timestamped message, or "" for legacy
+/// records whose day is unknown.
+private static string messageDayHeading(long createdAt, long nowUnix)
+{
+    if (!messageTimeDateDisplay || createdAt <= 0 || nowUnix <= 0) return "";
+    const localNow = SysTime.fromUnixTime(nowUnix).toLocalTime;
+    const todayKey = localNow.toISOExtString()[0 .. 10];
+    const yesterdayKey = (localNow - days(1)).toISOExtString()[0 .. 10];
+    const dayKey = SysTime.fromUnixTime(createdAt).toLocalTime
+        .toISOExtString()[0 .. 10];
+    return sessionDayHeading(dayKey, todayKey, yesterdayKey);
+}
+
+private static void stampMessageNow(ref ChatMessage message)
+{
+    const now = Clock.currTime;
+    message.stampTime(now.toUnixTime, clockTimeLabel(now));
+}
+
 private string currentTimestamp()
 {
     return clockTimeLabel(Clock.currTime);
@@ -945,6 +977,7 @@ private final class MessageBubble : Widget
     private static immutable int padH = 10;
     private static immutable int padV = 6;
     private static immutable int gap = 4;
+    private static immutable int dateDividerHeight = 30;
     private int thinkingIndent() const
     {
         return id() == "oc-activity-reasoning" ? 16 : 0;
@@ -986,6 +1019,7 @@ private final class MessageBubble : Widget
     private bool _toolDeferred;
     private string _error;
     private string _time;
+    private string _dateHeading;
     private string _usageText;
     // Live output-token count mirrored onto the Thinking header. It grows as
     // tokens stream (a local estimate refined by the provider's exact usage) and
@@ -1985,6 +2019,19 @@ private final class MessageBubble : Widget
         invalidate();
     }
 
+    void setDateHeading(string value)
+    {
+        if (_dateHeading == value) return;
+        _dateHeading = value;
+        invalidate();
+    }
+
+    /// Test-only: the day divider painted above this bubble ("" when none).
+    public string dateHeadingForTesting() const
+    {
+        return _dateHeading;
+    }
+
     void setUsageText(string value)
     {
         if (_usageText == value) return;
@@ -1996,6 +2043,12 @@ private final class MessageBubble : Widget
     public string usageTextForTesting()
     {
         return _usageText;
+    }
+
+    /// Test-only: the composed meta footer text currently rendered.
+    public string footerTextForTesting()
+    {
+        return footerText();
     }
 
     /// Set the live/final output-token count shown on the Thinking header.
@@ -2833,7 +2886,7 @@ private final class MessageBubble : Widget
         const innerWidth = maxInt(24, available.width - 2 * padH);
         const bottomPad = _compactBottom && _role == "assistant" &&
             _content.length > 0 && !_failed && !footerVisible() ? 0 : padV;
-        int height = topInset() + bottomPad;
+        int height = dateHeaderHeight() + topInset() + bottomPad;
         if (hasThinking() && !_reasoningInActivity)
         {
             // Thinking header (slim) always; full reasoning only when expanded.
@@ -2925,6 +2978,7 @@ private final class MessageBubble : Widget
 
     protected override void onLayout()
     {
+        const int dateTop = dateHeaderHeight();
         if (_editingInPlace && _inlineEditor !is null)
         {
             const panelW = userPanelWidth(bounds().width);
@@ -2933,7 +2987,7 @@ private final class MessageBubble : Widget
             const textWidth = _role == "user" ?
                 maxInt(24, panelW - 2 * padH) :
                 maxInt(1, bounds().width - 2 * padH);
-            _inlineEditor.setBounds(Rect(textX, padV, textWidth,
+            _inlineEditor.setBounds(Rect(textX, dateTop + padV, textWidth,
                 inlineEditorHeight(textWidth)));
             return;
         }
@@ -2941,7 +2995,7 @@ private final class MessageBubble : Widget
             !_sentAttachments.visible()) return;
         const panelW = userPanelWidth(bounds().width);
         const stripWidth = maxInt(24, panelW - 2 * padH);
-        int y = padV;
+        int y = dateTop + padV;
         if (_content.length > 0)
         {
             auto contentLayout = shapedContent(stripWidth);
@@ -2966,6 +3020,8 @@ private final class MessageBubble : Widget
         const palette = theme();
         const width = bounds().width;
         const height = bounds().height;
+        const int dateTop = dateHeaderHeight();
+        if (dateTop > 0) drawDateHeading(canvas, width, dateTop);
 
         // Message flow mirrors the original opencode TUI (session/index.tsx):
         // the user's turn is a subtle panel with a colored left accent bar,
@@ -2985,19 +3041,22 @@ private final class MessageBubble : Widget
             // A queued prompt is dimmed (rather than accent-highlighted) and
             // carries a footer hint, so a prompt typed while the turn is live
             // reads as pending instead of sent.
-            canvas.fillRoundedRect(Rect(userX, 0, panelW, height), 8,
+            canvas.fillRoundedRect(Rect(userX, dateTop, panelW,
+                height - dateTop), 8,
                 opencodePanel);
-            canvas.fillRect(Rect(userX + panelW - accentW, 0, accentW, height),
+            canvas.fillRect(Rect(userX + panelW - accentW, dateTop, accentW,
+                height - dateTop),
                 _queued ? opencodeMuted : opencodeAccent);
         }
         else if (_failed)
         {
-            canvas.fillRect(Rect(0, 0, accentW, height), opencodeErrorRed);
+            canvas.fillRect(Rect(0, dateTop, accentW, height - dateTop),
+                opencodeErrorRed);
         }
 
         const innerWidth = maxInt(1, width - 2 * padH);
         prepareThinkingSegments(innerWidth);
-        int y = topInset();
+        int y = dateTop + topInset();
 
         if (hasThinking() && !_reasoningInActivity)
         {
@@ -4427,7 +4486,40 @@ private final class MessageBubble : Widget
         return _usageText.length > 0 || _actionLabel.length > 0 ||
             _secondaryActionLabel.length > 0 ||
             _tertiaryActionLabel.length > 0 ||
-            _versionTotal > 0;
+            _versionTotal > 0 || hasMessageClock();
+    }
+
+    /// Trial clock: shown only on settled, visible conversation bubbles.
+    /// Queued prompts have not been sent; streaming replies get their persisted
+    /// timestamp when they settle; previews/tool rows stay unchanged.
+    private bool hasMessageClock() const
+    {
+        if (!messageTimeDateDisplay) return false;
+        if (_role != "user" && _role != "assistant") return false;
+        if (_queued || _streaming || _hidden || _preservedPreview) return false;
+        // Intermediate prose that introduces an action group stays optical-
+        // tight; only the turn's final visible reply carries the clock footer.
+        if (_compactBottom) return false;
+        return _time.length > 0;
+    }
+
+    private int dateHeaderHeight() const
+    {
+        return _dateHeading.length > 0 ? dateDividerHeight : 0;
+    }
+
+    private string footerText() const
+    {
+        if (hasMessageClock())
+        {
+            if (_usageText.length == 0) return _time;
+            const separator = _usageText.startsWith(" • ") ? " · " :
+                _usageText.startsWith(" · ") ? " · " : " · ";
+            return _time ~ separator ~
+                (_usageText.startsWith(" • ") || _usageText.startsWith(" · ")
+                    ? _usageText[3 .. $] : _usageText);
+        }
+        return _usageText.length > 0 ? _usageText : _time;
     }
 
     /// Added height below the reply for the bottom-aligned footer. The
@@ -4443,7 +4535,7 @@ private final class MessageBubble : Widget
         if (_queued && _usageText.length > 0 && _actionLabel.length > 0)
             return 19 + 6 + fontPixelSize(1) + 4;
         if (_actionLabel.length > 0 || _versionTotal > 0)
-            return 19 + 6;
+            return 19 + 6 + (hasMessageClock() ? fontPixelSize(1) + 2 : 0);
         return fontPixelSize(1) + 4;
     }
 
@@ -4572,16 +4664,41 @@ private final class MessageBubble : Widget
     private void drawFooter(ref Canvas canvas, int width, int height)
     {
         if (!footerVisible()) return;
-        const footer = _usageText.length > 0 ? _usageText : _time;
+        const footer = footerText();
         if (footer.length == 0) return;
         const panelW = _queued ? userPanelWidth(width) : width;
         auto layout = canvas.layoutText(toUTF32(footer), 1, FontRole.ui,
             cast(FontFace) theme().uiFont, maxInt(1, panelW - 2 * padH), false);
         const x = width - padH - cast(int) layout.width;
+        const bool offsetForControl =
+            (_queued && _actionLabel.length > 0) ||
+            (hasMessageClock() &&
+                (_actionLabel.length > 0 || _versionTotal > 0));
         const y = height - padV - cast(int) layout.height -
-            (_queued && _actionLabel.length > 0 ? 24 : 0);
+            (offsetForControl ? 24 : 0);
         canvas.drawLayout(Point(maxInt(0, x), maxInt(0, y)), layout,
             opencodeMuted);
+    }
+
+    private void drawDateHeading(ref Canvas canvas, int width, int height)
+    {
+        const available = maxInt(1, width - 2 * padH);
+        auto layout = canvas.layoutText(toUTF32(_dateHeading), 1,
+            FontRole.ui, cast(FontFace) theme().uiFont, available, false);
+        const labelWidth = cast(int) layout.width;
+        const labelHeight = cast(int) layout.height;
+        const textX = maxInt(padH, (width - labelWidth) / 2);
+        const textY = maxInt(0, (height - labelHeight) / 2);
+        const lineY = textY + labelHeight / 2;
+        const lineGap = 8;
+        if (textX > padH + lineGap)
+            canvas.fillRect(Rect(padH, lineY, textX - padH - lineGap, 1),
+                opencodeBorder);
+        const tailX = textX + labelWidth + lineGap;
+        if (tailX < width - padH)
+            canvas.fillRect(Rect(tailX, lineY, width - padH - tailX, 1),
+                opencodeBorder);
+        canvas.drawLayout(Point(textX, textY), layout, opencodeMuted);
     }
 
     override bool onMouseMove(ref Event event)
@@ -15011,11 +15128,13 @@ public final class OpenCodeRoot : VBox
         // key so flipping the switch re-renders the transcript instead of
         // keeping bubbles cached in their old shape.
         bool continuation;
-        string thinking, search, workspace;
+        string thinking, search, workspace, dayHeading;
     }
     private StableRowCache!(MessageBubble, BubbleVersion) _bubbleCache;
     private StableRowCache!(DeferredTranscriptRow, BubbleVersion) _deferredRows;
     private StableRowCache!(TurnNest, BubbleVersion[]) _settledNests;
+    // Precomputed per-message day divider text for the current transcript path.
+    private string[size_t] _messageDayHeadings;
     private IntroOverlay _introOverlay;
     // Exact text the currently highlighted intro pill inserted at the front of
     // the composer, kept so pressing the pill again removes precisely that and
@@ -15884,7 +16003,7 @@ private string _suggestExcludeId;
         ChatMessage message;
         message.role = "user";
         message.internal = true;
-        message.time = currentTimestamp();
+        stampMessageNow(message);
         message.authorId = child.subagentId;
         message.content = "Task from the orchestrator: " ~
             (task.length > 0 ? task : "(see the parent plan)") ~
@@ -15920,7 +16039,7 @@ private string _suggestExcludeId;
         if (auto runtime = hubId in _conversationRuntimes)
             if ((*runtime).turnCancelled) return;
         auto note = subagentResult(_sessions[childIndex]);
-        note.time = currentTimestamp();
+        stampMessageNow(note);
         appendMessage(_sessions[hubIndex], note);
         publishThreadUpdated(_sessions[hubIndex]);
         markDirty();
@@ -16279,7 +16398,7 @@ private string _suggestExcludeId;
         appendQueuedGuidance(_sessions[index]);
         ChatMessage recovery;
         recovery.role = "user"; recovery.internal = true;
-        recovery.content = prompt; recovery.time = currentTimestamp();
+        recovery.content = prompt; stampMessageNow(recovery);
         appendMessage(_sessions[index], recovery);
         startChatRequest(index);
         markDirty();
@@ -18385,7 +18504,7 @@ private string _suggestExcludeId;
                 note.failed = true;
                 note.content = "Rebuild is unavailable: this app is not built " ~
                     "from its own source package, so there is nothing to build.";
-                note.time = currentTimestamp();
+                stampMessageNow(note);
                 appendMessage(_sessions[_current], note);
                 markDirty();
                 rebuildMessageColumn();
@@ -20707,7 +20826,20 @@ private string _suggestExcludeId;
         // Drafts are per conversation: store the text of the one we are leaving
         // and show the one we are opening, so the persisted draft matches the
         // conversation it belongs to.
+        string leavingDraftId;
+        bool leavingDraftChanged;
+        if (_current >= 0 && _current < cast(int) _sessions.length && _input !is null)
+        {
+            leavingDraftId = _sessions[_current].id;
+            leavingDraftChanged = _sessions[_current].draft != _input.textUtf8();
+        }
         syncComposerDraft();
+        if (leavingDraftChanged && leavingDraftId.length > 0)
+        {
+            if (_draftsDirty.length == 0)
+                _draftPersistDue = MonoTime.currTime + msecs(750);
+            _draftsDirty[leavingDraftId] = true;
+        }
         _current = index;
         auto queuedAttachments = _sessions[index].id in _draftAttachments;
         showComposerAttachments(queuedAttachments is null ? null : *queuedAttachments);
@@ -20769,8 +20901,10 @@ private string _suggestExcludeId;
         followNewestMessage();
         rebuildMessageColumn();
         adoptSessionProvider(index);
-        _settings.model = resolveAvailableModel(_sessions[index].model);
-        _sessions[index].model = _settings.model;
+        const resolvedModel = resolveAvailableModel(_sessions[index].model);
+        const modelChanged = resolvedModel != _sessions[index].model;
+        _settings.model = resolvedModel;
+        if (modelChanged) _sessions[index].model = resolvedModel;
         pinSessionThinkingMode(index);
         // Opening a conversation must not rewrite the saved app-wide mode: the
         // composer resolves this chat's own Thinking state, and Settings keeps
@@ -20778,7 +20912,6 @@ private string _suggestExcludeId;
         // into Settings, and the next rebuild persisted it.
         _modelButton.setText(_settings.model);
         refreshThinkingControl();
-        markDirty();
         updateStatus("");
         refreshUsageBadge();
         refreshTimerBadge(true);
@@ -20791,6 +20924,15 @@ private string _suggestExcludeId;
         // Update only the row indicators when the unread dot cleared; opening a
         // conversation does not reorder the recency list or rebuild its rows.
         if (clearedUnread) refreshSessionRowStatus();
+        // Opening a chat is a read, not an edit. Marking it dirty here made the
+        // debounced snapshot deep-copy every chat browsed since the last save
+        // (tens of megabytes for long histories) on the UI thread a few seconds
+        // after switching. Only persist when opening actually changed durable
+        // session state; the file-context base remains primed without a write.
+        if (clearedUnread || modelChanged) markDirty();
+        else if (_settings.smartFileContext && _sessions[index].messages.length)
+            _fileContext.rememberBase(_sessions[index].id,
+                _sessions[index].messages[$ - 1], workspaceForSession(index));
     }
 
     private void selectSessionByRow(int row)
@@ -21235,6 +21377,7 @@ private string _suggestExcludeId;
     /// owns a queued rebuild always runs it exactly once.
     private void rebuildMessageColumnNow()
     {
+        _messageDayHeadings = null;
         // The transcript only ever renders the current conversation, so make
         // sure its messages are in memory before rebuilding.
         if (_current >= 0) requestThreadLoad(_current);
@@ -21492,6 +21635,35 @@ private string _suggestExcludeId;
                 finalAssistantByTurn[scannedTurn] = index;
         }
         string openTurn = "";
+
+        // One date divider per local day, attached to the first visible
+        // user/assistant bubble. Store it by message index so deferred and
+        // cached rows receive the same heading without adding transcript rows.
+        if (messageTimeDateDisplay)
+        {
+            const nowUnix = Clock.currTime.toUnixTime;
+            string previousDayKey;
+            foreach (slot, index; path)
+            {
+                const candidate = session.messages[index];
+                if (candidate.internal || owner[slot] != size_t.max) continue;
+                if (candidate.role != "user" && candidate.role != "assistant")
+                    continue;
+                if (candidate.createdAt <= 0) continue;
+                if (candidate.role == "assistant" &&
+                    candidate.toolCalls.length > 0 &&
+                    candidate.content.length == 0 &&
+                    thinkingText[slot].length == 0 && !candidate.failed &&
+                    !(index < versionTotals.length && versionTotals[index] > 1))
+                    continue;
+                const dayKey = SysTime.fromUnixTime(candidate.createdAt)
+                    .toLocalTime.toISOExtString()[0 .. 10];
+                if (dayKey == previousDayKey) continue;
+                const heading = messageDayHeading(candidate.createdAt, nowUnix);
+                if (heading.length > 0) _messageDayHeadings[index] = heading;
+                previousDayKey = dayKey;
+            }
+        }
 
         // In-flight rows (streamed tool arguments, running tools, activity) and
         // the streaming reply belong to the newest *top-level* turn, and only
@@ -23641,6 +23813,8 @@ private void pollButtonSuggestionRequest()
         presentation.thinking = thinkingText;
         presentation.search = _searchQuery;
         presentation.workspace = workspaceForSession(_current);
+        if (auto heading = index in _messageDayHeadings)
+            presentation.dayHeading = *heading;
         return presentation;
     }
 
@@ -23739,6 +23913,8 @@ private void pollButtonSuggestionRequest()
         bubble.setRole(message.role);
         bubble.setContinuation(presentation.continuation);
         bubble.setMessageIndex(cast(int) index);
+        if (presentation.dayHeading.length > 0)
+            bubble.setDateHeading(presentation.dayHeading);
         // Edited prompts / regenerated replies have sibling runs; show the
         // `< n/m >` branch switcher so the user can flip back and continue.
         if (index < versionTotals.length && versionTotals[index] > 1)
@@ -23830,8 +24006,9 @@ private void pollButtonSuggestionRequest()
                 _messagesScroll.invalidate();
             };
         }
-        if (message.time.length > 0)
-            bubble.setTime(message.time);
+        const displayTime = messageClockLabel(message.createdAt, message.time);
+        if (displayTime.length > 0)
+            bubble.setTime(displayTime);
         if (message.failed)
         {
             bubble.setFailed("");
@@ -24231,7 +24408,7 @@ private void pollButtonSuggestionRequest()
         auto session = &_sessions[sessionIndex];
         ChatMessage message;
         message.role = "assistant";
-        message.time = currentTimestamp();
+        stampMessageNow(message);
         appendMessage(*session, message);
 
         if (_current != sessionIndex)
@@ -24496,7 +24673,7 @@ private void pollButtonSuggestionRequest()
                     message.content = normalized;
                 }
             }
-            if (message.time.length == 0) message.time = currentTimestamp();
+            if (message.time.length == 0) stampMessageNow(*message);
             message.finishReason = cancelled ? "cancelled" : finishReason;
             if (completionTokens > 0 || totalTokens > 0)
             {
@@ -24594,7 +24771,7 @@ private void pollButtonSuggestionRequest()
         if (decision.recordedSummary.length)
         {
             ChatMessage summary;
-            summary.role = "assistant"; summary.time = currentTimestamp();
+            summary.role = "assistant"; stampMessageNow(summary);
             summary.content = decision.recordedSummary;
             appendMessage(*session, summary);
             rebuildMessageColumn();
@@ -24619,7 +24796,7 @@ private void pollButtonSuggestionRequest()
         {
             ChatMessage guidance;
             guidance.role = "user"; guidance.internal = true;
-            guidance.time = currentTimestamp(); guidance.content = decision.guidance;
+            stampMessageNow(guidance); guidance.content = decision.guidance;
             appendMessage(*session, guidance);
         }
         session.turnStatus = decision.turnStatus;
@@ -24732,7 +24909,7 @@ private void pollButtonSuggestionRequest()
         {
             ChatMessage reply;
             reply.role = "assistant";
-            reply.time = currentTimestamp();
+            stampMessageNow(reply);
             appendMessage(*session, reply);
             replyIndex = session.messages.length - 1;
         }
@@ -25122,7 +25299,7 @@ private void pollButtonSuggestionRequest()
                 const recovery = recoverAgent(*session, "goal_without_action", round);
                 ChatMessage guidance;
                 guidance.role = "user"; guidance.internal = true;
-                guidance.time = currentTimestamp();
+                stampMessageNow(guidance);
                 guidance.content = recovery.guidance ~ goalStallInstruction(*session, round);
                 appendMessage(*session, guidance);
                 ++session.goalTurns;
@@ -25435,7 +25612,7 @@ private void pollButtonSuggestionRequest()
         ChatMessage note;
         note.role = "user";
         note.internal = true;
-        note.time = currentTimestamp();
+        stampMessageNow(note);
         note.content = "Repeated no-progress tool batch stopped after " ~
             to!string(consecutive) ~ " consecutive identical requests. The newest " ~
             "result is already recorded. When the task continues, choose a " ~
@@ -25735,7 +25912,7 @@ private void pollButtonSuggestionRequest()
                     "Text displayed inside Aurora's chat is conversation text, not proof " ~
                     "that another application's UI changed.";
                 imageMessage.images = _pendingToolImages.dup;
-                imageMessage.time = currentTimestamp();
+                stampMessageNow(imageMessage);
                 appendMessage(*session, imageMessage);
                 _pendingToolImages.length = 0;
                 // The tool rows were flushed before this evidence message was
@@ -25786,7 +25963,7 @@ private void pollButtonSuggestionRequest()
                     ChatMessage reminder;
                     reminder.role = "user";
                     reminder.internal = true;
-                    reminder.time = currentTimestamp();
+                    stampMessageNow(reminder);
                     reminder.content = planReminderText(*session);
                     appendMessage(*session, reminder);
                 }
@@ -25800,7 +25977,7 @@ private void pollButtonSuggestionRequest()
                 ChatMessage guidance;
                 guidance.role = "user";
                 guidance.internal = true;
-                guidance.time = currentTimestamp();
+                stampMessageNow(guidance);
                 guidance.content = _pendingProgressGuidance;
                 appendMessage(*session, guidance);
                 _pendingProgressGuidance = "";
@@ -25846,7 +26023,7 @@ private void pollButtonSuggestionRequest()
             guidance.role = "user";
             guidance.internal = control;
             guidance.content = text;
-            guidance.time = currentTimestamp();
+            stampMessageNow(guidance);
             appendMessage(session, guidance);
             if (!control) acceptTaskRequest(session, text, session.activeLeafId, true);
         }
@@ -26524,7 +26701,7 @@ private void pollButtonSuggestionRequest()
         ChatMessage guidance;
         guidance.role = "user";
         guidance.internal = true;
-        guidance.time = currentTimestamp();
+        stampMessageNow(guidance);
         guidance.content = (lead.length ? lead ~ "\n" : "") ~
             goalResumeInstruction(*session);
         appendMessage(*session, guidance);
@@ -26835,7 +27012,7 @@ private void pollButtonSuggestionRequest()
         ChatMessage userMessage;
         userMessage.role = "user";
         userMessage.content = baseText ~ attachmentSuffix;
-        userMessage.time = currentTimestamp();
+        stampMessageNow(userMessage);
         // Explicit images are always forwarded. Their durable names render as
         // transcript pills instead of being appended as transport prose.
         auto images = visionImagesForAttachments(attachments);
@@ -27271,7 +27448,7 @@ private void pollButtonSuggestionRequest()
         ChatMessage userMessage;
         userMessage.role = "user";
         userMessage.content = text;
-        userMessage.time = currentTimestamp();
+        stampMessageNow(userMessage);
         appendMessage(*session, userMessage);
         acceptTaskRequest(*session, text, session.activeLeafId);
         appendComposerContext(*session, text, workspaceForSession(sessionIndex));
@@ -28686,7 +28863,7 @@ private void pollButtonSuggestionRequest()
                 note.role = "user";
                 note.internal = true;
                 note.content = "Aurora maintainer update: " ~ _pendingDeveloperNote;
-                note.time = currentTimestamp();
+                stampMessageNow(note);
                 appendMessage(*session, note);
                 _developerNotifiedRevision[key] = _developerUpstreamRevision;
                 markDirty();
@@ -29238,7 +29415,7 @@ private void pollButtonSuggestionRequest()
         ChatMessage continuation;
         continuation.role = "user";
         continuation.internal = true;
-        continuation.time = currentTimestamp();
+        stampMessageNow(continuation);
         if (truncatedFinishReason(message.finishReason))
             continuation.content = "Continuation request: the provider ended " ~
                 "the previous response at its output limit. Continue exactly " ~
@@ -29425,6 +29602,8 @@ private void pollButtonSuggestionRequest()
     /// Leave in-place edit mode (Cancel, Esc, or a conversation switch).
     private void cancelInlineMessageEdit()
     {
+        const hadEditState = _inlineEditBubble !is null ||
+            _inlineEditPreviousSession.length > 0;
         auto bubble = _inlineEditBubble;
         _inlineEditBubble = null;
         if (bubble !is null) bubble.endInlineEdit();
@@ -29443,7 +29622,7 @@ private void pollButtonSuggestionRequest()
         }
         _messageColumn.invalidate();
         _messagesScroll.invalidate();
-        markDirty();
+        if (hadEditState) markDirty();
     }
 
     // -- model picker -----------------------------------------------------
@@ -35048,9 +35227,16 @@ private void pollButtonSuggestionRequest()
         ensureStateDirectory();
         try
         {
-            auto sessions = snapshotChatSessions(_sessions);
-            const current = _current;
+            auto headers = _sessions.dup;
             auto loaded = _threadLoaded.dup;
+            foreach (ref session; headers)
+                if ((session.id in _threadPreviewLoaded) !is null)
+                {
+                    session.messages = null;
+                    loaded[session.id] = false;
+                }
+            auto sessions = snapshotChatSessions(headers);
+            const current = _current;
             const sequence = _runtime.latestSequence();
             const bytes = _runtime.journalSize();
             _snapshotRepository.commit(delegate() {
@@ -35098,7 +35284,9 @@ private void pollButtonSuggestionRequest()
         {
             const dirty = (session.id in _dirtyThreads) !is null;
             auto flag = session.id in _threadLoaded;
-            loaded[session.id] = dirty && (flag is null || *flag || session.messages.length > 0);
+            const previewOnly = (session.id in _threadPreviewLoaded) !is null;
+            loaded[session.id] = !previewOnly && dirty &&
+                (flag is null || *flag || session.messages.length > 0);
             if (!loaded[session.id]) session.messages = null;
         }
         auto sessions = snapshotChatSessions(headers);
@@ -35318,6 +35506,10 @@ private void pollButtonSuggestionRequest()
     private bool _threadStoreActive;
     private bool _restoringSessions;
     private bool[string] _threadLoadsPending;
+    // Unloaded histories can render a bounded last-page preview immediately.
+    // The id stays here until the whole verified history replaces it, so
+    // preview rows are never used for sends or deferred mutations.
+    private bool[string] _threadPreviewLoaded;
     private string[string] _threadLoadErrors;
     private struct HistoryResult { string id; ChatMessage[] messages; string error; }
     private HistoryResult[] _historyResults;
@@ -35356,11 +35548,23 @@ private void pollButtonSuggestionRequest()
         const id = _sessions[index].id;
         auto loaded = id in _threadLoaded;
         if (!_threadStoreActive || loaded is null || *loaded ||
-            _sessions[index].messages.length || id in _threadLoadsPending) return;
+            id in _threadLoadsPending) return;
+        const previewLoaded = (id in _threadPreviewLoaded) !is null;
+        if (_sessions[index].messages.length && !previewLoaded) return;
         const directory = opencodeStateDirectory();
         const wake = _window.serviceWake();
         _threadLoadErrors.remove(id);
         _threadLoadsPending[id] = true;
+        if (!_sessions[index].messages.length)
+        {
+            auto preview = readThreadHistoryPreview(directory, id,
+                _sessions[index].activeLeafId, messageHistoryPageSize);
+            if (preview.messages.length)
+            {
+                _sessions[index].messages = preview.messages;
+                _threadPreviewLoaded[id] = true;
+            }
+        }
         // Large reads share the snapshot owner, never the intent/effect queue.
         if (!_snapshotRepository.submit(delegate() {
             HistoryResult result;
@@ -35374,6 +35578,8 @@ private void pollButtonSuggestionRequest()
         {
             _threadLoadsPending.remove(id);
             _threadLoadErrors[id] = "History loader queue is full";
+            if (_threadPreviewLoaded.remove(id))
+                _sessions[index].messages = null;
             updateStatus("History loader is busy; select the conversation again to retry.");
         }
     }
@@ -35421,6 +35627,17 @@ private void pollButtonSuggestionRequest()
             _threadLoadsPending.remove(result.id);
             if (result.error.length)
             {
+                if (_threadPreviewLoaded.remove(result.id))
+                {
+                    foreach (i, ref session; _sessions)
+                        if (session.id == result.id)
+                        {
+                            session.messages = null;
+                            if (cast(int) i == _current)
+                                rebuildMessageColumn();
+                            break;
+                        }
+                }
                 _threadLoadErrors[result.id] = result.error;
                 logError("Conversation history could not be loaded: " ~ result.error);
                 updateStatus("Conversation history could not be loaded; select it again to retry. Waiting actions are preserved.");
@@ -35430,7 +35647,10 @@ private void pollButtonSuggestionRequest()
                 if (session.id == result.id)
                 {
                     // A late read never replaces newer messages.
-                    if (!session.messages.length) session.messages = result.messages;
+                    if (!session.messages.length ||
+                        (result.id in _threadPreviewLoaded) !is null)
+                        session.messages = result.messages;
+                    _threadPreviewLoaded.remove(result.id);
                     _threadLoaded[result.id] = true;
                     _threadLoadErrors.remove(result.id);
                     _restoreBundle.histories.remove(result.id);
@@ -35443,6 +35663,7 @@ private void pollButtonSuggestionRequest()
                     {
                         rebuildMessageColumn();
                         refreshUsageBadge();
+                        refreshTimerBadge(true);
                         updateStatus("Conversation loaded.");
                         recoverInvalidInputPause();
                         // The guess waits for the transcript it reads.
@@ -35485,6 +35706,11 @@ private void pollButtonSuggestionRequest()
         foreach (i, ref session; _sessions)
             if (session.id == id)
             {
+                if ((id in _threadPreviewLoaded) !is null)
+                {
+                    requestThreadLoad(cast(int) i);
+                    return false;
+                }
                 if (!session.messages.length)
                 {
                     if (auto prepared = id in _restoreBundle.histories)
@@ -35534,6 +35760,7 @@ private void pollButtonSuggestionRequest()
         foreach (ref session; _sessions)
             if (!session.projectId.length) session.projectId = sandboxProjectId;
         _threadLoaded = null;
+        _threadPreviewLoaded = null;
         foreach (session; _sessions)
             if (session.id.length > 0)
                 _threadLoaded[session.id] = false;
@@ -35601,6 +35828,7 @@ private void pollButtonSuggestionRequest()
             restoreMark = now;
         }
         _threadLoaded = null;
+        _threadPreviewLoaded = null;
         _threadStoreActive = false;
         // Fast path: a per-session store written by a previous run. Every
         // conversation's metadata comes from the small index and only the
@@ -37843,7 +38071,7 @@ private void pollButtonSuggestionRequest()
         ChatMessage message;
         message.role = "user";
         message.content = text;
-        message.time = currentTimestamp();
+        stampMessageNow(message);
         appendMessage(*session, message);
         acceptTaskRequest(*session, text, session.activeLeafId);
         publishThreadUpdated(*session);
@@ -38511,7 +38739,7 @@ private void pollButtonSuggestionRequest()
         message.role = "user";
         const summary = attachmentVisibleSummary(attachments);
         message.content = text ~ (summary.length ? "\n\n" ~ summary : "");
-        message.time = currentTimestamp();
+        stampMessageNow(message);
         message.images = visionImagesForAttachments(attachments);
         message.attachmentsJson = attachmentMetadataJson(attachments);
         appendMessage(*session, message);
@@ -38737,6 +38965,66 @@ private void pollButtonSuggestionRequest()
         if (index < 0 || index >= cast(int) session.messages.length) return;
         session.messages[cast(size_t) index].time = time;
         rebuildMessageColumn();
+    }
+
+    /// Test-only: set both the localizable timestamp and its legacy clock.
+    public void setMessageTimestampForTesting(int index, long createdAt,
+        string time)
+    {
+        if (_current < 0) return;
+        auto session = &_sessions[_current];
+        if (index < 0 || index >= cast(int) session.messages.length) return;
+        session.messages[cast(size_t) index].createdAt = createdAt;
+        session.messages[cast(size_t) index].time = time;
+        rebuildMessageColumn();
+    }
+
+    /// Test-only: clear timestamps across the current synthetic transcript so
+    /// spacing assertions isolate row geometry from date/clock chrome.
+    public void clearMessageTimestampsForTesting()
+    {
+        if (_current < 0) return;
+        foreach (ref message; _sessions[_current].messages)
+        {
+            message.createdAt = 0;
+            message.time = "";
+        }
+        rebuildMessageColumn();
+    }
+
+    public long messageCreatedAtForTesting(int index)
+    {
+        if (_current < 0 || index < 0 ||
+            index >= cast(int) _sessions[_current].messages.length) return 0;
+        return _sessions[_current].messages[cast(size_t) index].createdAt;
+    }
+
+    public static string messageClockLabelForTesting(long createdAt,
+        string legacyTime)
+    {
+        return messageClockLabel(createdAt, legacyTime);
+    }
+
+    public static string messageDayHeadingForTesting(long createdAt,
+        long nowUnix)
+    {
+        return messageDayHeading(createdAt, nowUnix);
+    }
+
+    public string bubbleDateHeadingForTesting(int index)
+    {
+        const children = messageColumnVisuals();
+        if (index < 0 || index >= cast(int) children.length) return "";
+        auto bubble = cast(MessageBubble) children[cast(size_t) index];
+        return bubble is null ? "" : bubble.dateHeadingForTesting();
+    }
+
+    public string bubbleFooterTextForTesting(int index)
+    {
+        const children = messageColumnVisuals();
+        if (index < 0 || index >= cast(int) children.length) return "";
+        auto bubble = cast(MessageBubble) children[cast(size_t) index];
+        return bubble is null ? "" : bubble.footerTextForTesting();
     }
 
     /// Test-only: number of text shapes performed by message bubbles.
@@ -38987,7 +39275,7 @@ private void pollButtonSuggestionRequest()
         ChatMessage note;
         note.role = "user";
         note.internal = true;
-        note.time = currentTimestamp();
+        stampMessageNow(note);
         note.content = content;
         appendMessage(_sessions[_current], note);
         rebuildMessageColumn();
@@ -39456,7 +39744,7 @@ private void pollButtonSuggestionRequest()
         ChatMessage message;
         message.role = "user";
         message.content = text;
-        message.time = currentTimestamp();
+        stampMessageNow(message);
         message.images = visionImagesForAttachments(_pendingAttachments);
         message.attachmentsJson = attachmentMetadataJson(_pendingAttachments);
         appendMessage(*session, message);
@@ -39505,7 +39793,7 @@ private void pollButtonSuggestionRequest()
         ChatMessage checkpoint;
         checkpoint.role = "user";
         checkpoint.internal = true;
-        checkpoint.time = currentTimestamp();
+        stampMessageNow(checkpoint);
         checkpoint.content = explorationGuidance(*session);
         appendMessage(*session, checkpoint);
         publishThreadUpdated(*session);
@@ -39567,7 +39855,7 @@ private void pollButtonSuggestionRequest()
         ChatMessage message;
         message.role = "user";
         message.content = text;
-        message.time = currentTimestamp();
+        stampMessageNow(message);
         message.images = visionImagesForAttachments(_pendingAttachments);
         message.attachmentsJson = attachmentMetadataJson(_pendingAttachments);
         appendMessage(*session, message);
@@ -40179,6 +40467,11 @@ private void pollButtonSuggestionRequest()
     public void persistForTesting()
     {
         persistState();
+    }
+
+    public bool stateDirtyForTesting() const
+    {
+        return _stateDirty;
     }
 
     /// Test-only: flush the debounced settings write immediately.
@@ -40901,7 +41194,7 @@ private void pollButtonSuggestionRequest()
         message.diffDeletions = deletions;
         message.toolDiff = diff;
         message.toolElapsedMs = elapsedMs;
-        message.time = currentTimestamp();
+        stampMessageNow(message);
         appendMessage(*session, message);
         rebuildMessageColumn();
     }
@@ -40925,7 +41218,7 @@ private void pollButtonSuggestionRequest()
         message.reasoning = reasoning;
         message.content = content;
         message.toolCalls = calls.dup;
-        message.time = currentTimestamp();
+        stampMessageNow(message);
         appendMessage(*session, message);
         rebuildMessageColumn();
     }
@@ -41192,7 +41485,7 @@ private void pollButtonSuggestionRequest()
         message.toolDiff = diff;
         message.toolElapsedMs = elapsedMs;
         message.failed = failed;
-        message.time = currentTimestamp();
+        stampMessageNow(message);
         appendMessage(*session, message);
         rebuildMessageColumn();
     }
@@ -42018,7 +42311,7 @@ private void pollButtonSuggestionRequest()
             message.toolName = call.name;
             message.content = outputs[i];
             message.toolArgs = call.arguments;
-            message.time = currentTimestamp();
+            stampMessageNow(message);
             appendMessage(*session, message);
         }
         rebuildMessageColumn();
