@@ -454,14 +454,8 @@ class ChromeButton : Button
         if (_active && _chromeStyle == ChromeStyle.sidebar)
             canvas.fillRect(Rect(0, 3, 2, maxInt(1, height - 6)),
                 palette.accent);
-        if (focused() && enabled())
-        {
-            const ring = 2;
-            canvas.fillRect(Rect(0, 0, width, ring), palette.accent);
-            canvas.fillRect(Rect(0, height - ring, width, ring), palette.accent);
-            canvas.fillRect(Rect(0, 0, ring, height), palette.accent);
-            canvas.fillRect(Rect(width - ring, 0, ring, height), palette.accent);
-        }
+        if (focusRingVisible() && enabled())
+            paintFocusOutline(canvas, body, palette, 1);
     }
 }
 

@@ -4,6 +4,7 @@ import aurora.canvas : Canvas;
 import aurora.color : Color;
 import aurora.event : Event, Key, MouseButton;
 import aurora.font : FontRole, fontPixelSize;
+import aurora.focus : paintControlFrame;
 import aurora.icons : IconKind, drawIcon;
 import aurora.text.layout : TextLayoutOptions;
 import aurora.types : CursorKind, HorizontalAlign, Point, Rect, VerticalAlign,
@@ -134,6 +135,11 @@ class Button : Widget
             onClick();
     }
 
+    protected bool focusRingVisible() const @safe pure nothrow @nogc
+    {
+        return focused() && !_focusedByPointer;
+    }
+
     override void markPointerFocus()
     {
         if (_focusedByPointer) return;
@@ -174,17 +180,16 @@ class Button : Widget
         }
 
         const rect = Rect(0, 0, bounds().width, bounds().height);
-        if (background.a != 0)
+        if (focusRingVisible())
+            paintControlFrame(canvas, rect, palette.cornerRadius, background,
+                border, palette.borderWidth, palette, true);
+        else if (background.a != 0)
         {
             if (border.a != 0)
                 canvas.drawRoundedRect(rect, palette.cornerRadius, background, border, 1);
             else
                 canvas.fillRoundedRect(rect, palette.cornerRadius, background);
         }
-
-        if (focused() && !_focusedByPointer)
-            canvas.drawRoundedRect(rect.inset(2), maxInt(1, palette.cornerRadius - 2),
-                Color.rgba(0, 0, 0, 0), palette.accent.withAlpha(180), 1);
 
         const contentOffset = _pressed ? 1 : 0;
         if (_icon != IconKind.none)

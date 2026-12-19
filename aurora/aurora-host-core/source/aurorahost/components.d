@@ -2,6 +2,7 @@ module aurorahost.components;
 
 import aurorahost.component : ComponentContext, ComponentRegistry;
 import aurorahost.design_kit : createBadge, createCard, createDivider, createStat;
+import aurorahost.inspector_ui : createInspector;
 import aurorahost.notepad_ui : createNotepad;
 import aurorahost.ui_module : ModuleWidget;
 import std.exception : enforce;
@@ -34,6 +35,11 @@ void registerBuiltinComponents(ComponentRegistry registry)
         delegate(ComponentContext context, JSONValue props)
         {
             return createDivider(context, props);
+        });
+    registry.register("host.inspector",
+        delegate(ComponentContext context, JSONValue props)
+        {
+            return createInspector(context, props);
         });
     registry.register("host.module",
         delegate(ComponentContext context, JSONValue props)

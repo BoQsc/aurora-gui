@@ -11,6 +11,7 @@ public import aurora.diagnostics;
 public import aurora.dragdrop;
 public import aurora.event;
 public import aurora.font;
+public import aurora.focus;
 public import aurora.image;
 public import aurora.icons;
 public import aurora.layout;

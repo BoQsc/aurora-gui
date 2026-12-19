@@ -4,6 +4,7 @@ import aurora.canvas : Canvas;
 import aurora.color : Color;
 import aurora.event : Event, EventType, Key, KeyModifier, MouseButton;
 import aurora.font : FontFace, FontRole, fontPixelSize, fontScaleForPixelSize;
+import aurora.focus : paintControlFrame, paintFocusOutline;
 import aurora.icons : IconKind;
 import aurora.text.atlas : FontSystem;
 import aurora.text.layout : CaretAffinity, CaretPosition, TextLayout, TextLayoutOptions;
@@ -1156,15 +1157,14 @@ class TextEditor : Widget
         if (!_transparentBackground)
         {
             if (_showBorder)
-                canvas.drawRoundedRect(full, palette.cornerRadius,
-                    palette.fieldBackground, focused() ? palette.accent :
-                    palette.border, focused() ? 2 : 1);
+                paintControlFrame(canvas, full, palette.cornerRadius,
+                    palette.fieldBackground, palette.border, palette.borderWidth,
+                    palette, focused());
             else
                 canvas.fillRect(full, palette.fieldBackground);
         }
         else if (_focusDecoration && focused())
-            canvas.drawRoundedRect(full.inset(1), palette.cornerRadius,
-                palette.fieldBackground.withAlpha(18), palette.accent.withAlpha(190), 1);
+            paintFocusOutline(canvas, full, palette, 1);
 
         const inset = !_transparentBackground && _showBorder ? 2 : 0;
         auto content = canvas.clipped(full.inset(inset));

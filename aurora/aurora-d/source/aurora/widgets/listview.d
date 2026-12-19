@@ -3,6 +3,7 @@ module aurora.widgets.listview;
 import aurora.canvas : Canvas;
 import aurora.color : Color;
 import aurora.event : Event, Key, MouseButton;
+import aurora.focus : paintFocusOutline;
 import aurora.icons : IconKind, drawIcon;
 import aurora.types : CursorKind, HorizontalAlign, Point, Rect, VerticalAlign,
     clampInt, maxInt;
@@ -363,7 +364,7 @@ class ListView : Widget
         }
 
         if (focused() && !_focusedByPointer)
-            canvas.strokeRect(full.inset(2), palette.accent.withAlpha(180), 1);
+            paintFocusOutline(canvas, full, palette, 2);
     }
 
     override bool onMouseMove(ref Event event)

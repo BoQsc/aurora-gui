@@ -84,6 +84,8 @@ Color[string] themePalette(Theme palette)
     colors["text"] = palette.text;
     colors["textMuted"] = palette.textMuted;
     colors["border"] = palette.border;
+    colors["focusBorder"] = palette.focusBorder;
+    colors["focusRing"] = palette.focusRing;
     colors["accent"] = palette.accent;
     colors["accentHover"] = palette.accentHover;
     colors["accentPressed"] = palette.accentPressed;

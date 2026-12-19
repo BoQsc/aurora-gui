@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 2,
+  "window": {
+    "title": "Aurora Host Inspector",
+    "width": 1040,
+    "height": 680,
+    "minWidth": 420,
+    "minHeight": 340,
+    "theme": "dark"
+  },
+  "root": {
+    "id": "root",
+    "type": "column",
+    "spacing": 0,
+    "padding": 0,
+    "background": "$windowBackground",
+    "children": [
+      {
+        "id": "titlebar",
+        "type": "titleBar",
+        "text": "Aurora Host Inspector",
+        "height": 34
+      },
+      {
+        "id": "inspector-row",
+        "type": "row",
+        "flex": 1,
+        "padding": 16,
+        "spacing": 0,
+        "children": [
+          {
+            "id": "inspector",
+            "type": "component",
+            "component": "host.inspector",
+            "flex": 1,
+            "props": {
+              "title": "Scene Inspector",
+              "statePath": "build/inspector-state.json",
+              "selected": "viewport",
+              "showDetails": true,
+              "compactBreakpoint": 620,
+              "emptyTitle": "Nothing to inspect",
+              "emptyBody": "Select an item or add a scene node to begin inspecting.",
+              "items": [
+                {
+                  "id": "viewport",
+                  "title": "Viewport",
+                  "status": "Active · 1040 × 680",
+                  "detail": "The main presentation area. It receives host layout, pointer input and paint ordering."
+                },
+                {
+                  "id": "scene-tree",
+                  "title": "Scene Tree",
+                  "status": "3 items · nested",
+                  "detail": "A hierarchical view of the retained scene. Rows and columns can nest arbitrarily and are preserved across reloads."
+                },
+                {
+                  "id": "properties",
+                  "title": "Properties",
+                  "status": "Persisted",
+                  "detail": "Selection and details visibility are saved to the inspector state JSON and restored after closing and reopening the host."
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

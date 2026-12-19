@@ -112,6 +112,7 @@ abstract class Widget
     private bool _resizeStretch;
     private CursorKind _cursor = CursorKind.arrow;
     private string _id;
+    private string _tooltipText;
 
     Widget parent() @safe pure nothrow @nogc { return _parent; }
     WidgetHost host() @safe pure nothrow @nogc { return _host; }
@@ -132,6 +133,8 @@ abstract class Widget
     bool compositedOpaque() const @safe pure nothrow @nogc { return _compositedOpaque; }
     CursorKind cursor() const @safe pure nothrow @nogc { return _cursor; }
     string id() const @safe pure nothrow @nogc { return _id; }
+    void setTooltipText(string value) @safe pure nothrow @nogc { _tooltipText = value; }
+    string tooltipText() const @safe pure nothrow @nogc { return _tooltipText; }
 
     ref LayoutHints layoutHints() @safe pure nothrow @nogc
     {

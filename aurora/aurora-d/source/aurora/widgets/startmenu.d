@@ -3,6 +3,7 @@ module aurora.widgets.startmenu;
 import aurora.canvas : Canvas;
 import aurora.color : Color;
 import aurora.event : Event, Key, MouseButton;
+import aurora.focus : paintControlFrame;
 import aurora.icons : IconKind, drawIcon;
 import aurora.text.unicode.grapheme : previousGraphemeBoundary;
 import aurora.types : CursorKind, HorizontalAlign, Point, Rect, Size,
@@ -583,8 +584,8 @@ class StartMenu : TransientPopup
             palette.textMuted, 1, HorizontalAlign.left, VerticalAlign.middle, true);
 
         // Search box. Keyboard text input is routed to the popup itself.
-        canvas.drawRoundedRect(_searchRect, 7, palette.fieldBackground,
-            focused() ? palette.accent : palette.border, focused() ? 2 : 1);
+        paintControlFrame(canvas, _searchRect, 7, palette.fieldBackground,
+            palette.border, palette.borderWidth, palette, focused());
         drawIcon(canvas, IconKind.search,
             Rect(_searchRect.x + 10, _searchRect.y + 10, 22, 22),
             palette.textMuted, palette.accent);

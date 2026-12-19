@@ -1113,9 +1113,9 @@ class HostTextEditor : Widget
         const palette = theme();
         const full = Rect(0, 0, bounds().width, bounds().height);
         if (_showBorder)
-            canvas.drawRoundedRect(full, palette.cornerRadius,
-                palette.fieldBackground, focused() ? palette.accent :
-                palette.border, focused() ? 2 : 1);
+            paintControlFrame(canvas, full, palette.cornerRadius,
+                palette.fieldBackground, palette.border, palette.borderWidth,
+                palette, focused());
         else
             canvas.fillRect(full, palette.fieldBackground);
 
@@ -1153,8 +1153,8 @@ class HostTextEditor : Widget
         if (_buffer.length == 0 && _placeholder.length > 0 && !focused())
         {
             auto placeholder = shapeText(_placeholder);
-            content.drawLayout(Point(_padding, _padding), placeholder,
-                palette.textMuted);
+            content.drawLayout(Point(textOriginX(), textOriginY(0, placeholder)),
+                placeholder, palette.textMuted);
         }
 
         foreach (row; first .. last)

@@ -3,6 +3,7 @@ module aurora.widgets.basic;
 import aurora.canvas : Canvas;
 import aurora.color : Color;
 import aurora.event : Event, Key, MouseButton;
+import aurora.focus : paintControlFrame;
 import aurora.types : CursorKind, HorizontalAlign, Orientation, Point, PointF, Rect,
     VerticalAlign, clampDouble, clampInt, maxInt;
 import aurora.widget : Widget;
@@ -92,8 +93,8 @@ class CheckBox : Widget
         const box = Rect(3, (bounds().height - 18) / 2, 18, 18);
         const background = !enabled() ? palette.buttonBackground :
             (_pressed ? palette.buttonPressed : (hovered() ? palette.buttonHover : palette.fieldBackground));
-        canvas.drawRoundedRect(box, 3, _checked ? palette.accent : background,
-            focused() ? palette.accent : palette.border, focused() ? 2 : 1);
+        paintControlFrame(canvas, box, 3, _checked ? palette.accent : background,
+            palette.border, palette.borderWidth, palette, focused());
         if (_checked)
         {
             const checkColor = Color.rgb(255, 255, 255);
@@ -322,9 +323,10 @@ class Slider : Widget
         canvas.fillRoundedRect(Rect(left, centerY - 2, maxInt(0, thumbX - left), 4),
             2, palette.accent);
         const thumb = Rect(thumbX - 7, centerY - 7, 14, 14);
-        canvas.drawRoundedRect(thumb, 7,
-            _dragging ? palette.accentPressed : (hovered() ? palette.accentHover : palette.accent),
-            focused() ? palette.accent.darker(30) : palette.border, focused() ? 2 : 1);
+        const thumbBackground = _dragging ? palette.accentPressed :
+            (hovered() ? palette.accentHover : palette.accent);
+        paintControlFrame(canvas, thumb, 7, thumbBackground, palette.border,
+            palette.borderWidth, palette, focused());
     }
 
     override bool onMouseDown(ref Event event)

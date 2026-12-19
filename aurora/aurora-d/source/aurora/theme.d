@@ -11,6 +11,8 @@ struct Theme
     Color text;
     Color textMuted;
     Color border;
+    Color focusBorder;
+    Color focusRing;
     Color accent;
     Color accentHover;
     Color accentPressed;
@@ -31,6 +33,8 @@ struct Theme
 
     int cornerRadius = 6;
     int borderWidth = 1;
+    int focusBorderWidth = 1;
+    int focusRingWidth = 1;
     int controlHeight = 38;
     // The default body tier maps to a readable 17 px logical EM size.
     int fontScale = cast(int) TextScale.body;
@@ -45,6 +49,8 @@ struct Theme
         t.text = Color.fromHex(0x20242a);
         t.textMuted = Color.fromHex(0x66707a);
         t.border = Color.fromHex(0xc9d0d8);
+        t.focusBorder = Color.fromHex(0x4f74b8);
+        t.focusRing = Color.fromHex(0x4f74b8, 64);
         t.accent = Color.fromHex(0x246bfd);
         t.accentHover = Color.fromHex(0x3d7cff);
         t.accentPressed = Color.fromHex(0x1855cf);
@@ -71,6 +77,8 @@ struct Theme
         t.text = Color.fromHex(0xf1f4f8);
         t.textMuted = Color.fromHex(0xaab4c0);
         t.border = Color.fromHex(0x424d59);
+        t.focusBorder = Color.fromHex(0x7e9ac8);
+        t.focusRing = Color.fromHex(0x9bb8ef, 76);
         t.accent = Color.fromHex(0x4f8cff);
         t.accentHover = Color.fromHex(0x6ca0ff);
         t.accentPressed = Color.fromHex(0x3974df);

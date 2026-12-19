@@ -128,6 +128,8 @@ struct SceneThemeOverrides
     Color[string] colors;
     int cornerRadius = -1;
     int borderWidth = -1;
+    int focusBorderWidth = -1;
+    int focusRingWidth = -1;
     int controlHeight = -1;
     int fontScale = -1;
     int spacing = -1;
@@ -1341,6 +1343,21 @@ class NodeRegistry
      * Registration order is parent-before-child, so walking in reverse keeps
      * nested controls from being shadowed by a container hint.
      */
+    private Widget hoveredTooltipWidget(Widget widget)
+    {
+        if (widget is null || !widget.visible() || !widget.enabled())
+            return null;
+        auto children = widget.children();
+        foreach_reverse (index; 0 .. children.length)
+        {
+            auto found = hoveredTooltipWidget(children[index]);
+            if (found !is null)
+                return found;
+        }
+        return widget.hovered() && widget.tooltipText().length > 0
+            ? widget : null;
+    }
+
     bool hoveredTooltip(out string id, out string text, out Rect rect)
     {
         foreach_reverse (candidate; _order)
@@ -1355,6 +1372,20 @@ class NodeRegistry
             const bounds = (*widget).bounds();
             id = candidate;
             text = *tooltip;
+            rect = Rect(origin.x, origin.y, bounds.width, bounds.height);
+            return true;
+        }
+        foreach_reverse (candidate; _order)
+        {
+            auto widget = candidate in _widgets;
+            if (widget is null || *widget is null) continue;
+            if (!(*widget).visible() || !(*widget).enabled()) continue;
+            auto target = hoveredTooltipWidget(*widget);
+            if (target is null) continue;
+            const origin = target.globalOrigin();
+            const bounds = target.bounds();
+            id = candidate;
+            text = target.tooltipText();
             rect = Rect(origin.x, origin.y, bounds.width, bounds.height);
             return true;
         }
@@ -1965,6 +1996,8 @@ private bool isThemeColor(string name)
         case "text":
         case "textMuted":
         case "border":
+        case "focusBorder":
+        case "focusRing":
         case "accent":
         case "accentHover":
         case "accentPressed":
@@ -2001,6 +2034,16 @@ private void parseThemeOverrides(JSONValue value, string label,
         if (name == "borderWidth")
         {
             overrides.borderWidth = readRange(value, name, -1, 0, 8, label);
+            continue;
+        }
+        if (name == "focusBorderWidth")
+        {
+            overrides.focusBorderWidth = readRange(value, name, -1, 0, 8, label);
+            continue;
+        }
+        if (name == "focusRingWidth")
+        {
+            overrides.focusRingWidth = readRange(value, name, -1, 0, 8, label);
             continue;
         }
         if (name == "controlHeight")
@@ -2547,6 +2590,10 @@ private Theme themeWithOverrides(const Scene scene)
         palette.cornerRadius = overrides.cornerRadius;
     if (overrides.borderWidth >= 0)
         palette.borderWidth = overrides.borderWidth;
+    if (overrides.focusBorderWidth >= 0)
+        palette.focusBorderWidth = overrides.focusBorderWidth;
+    if (overrides.focusRingWidth >= 0)
+        palette.focusRingWidth = overrides.focusRingWidth;
     if (overrides.controlHeight >= 0)
         palette.controlHeight = overrides.controlHeight;
     if (overrides.fontScale >= 0)
@@ -2565,6 +2612,10 @@ private Theme themeWithOverrides(const Scene scene)
         palette.textMuted = *value;
     if (auto value = "border" in overrides.colors)
         palette.border = *value;
+    if (auto value = "focusBorder" in overrides.colors)
+        palette.focusBorder = *value;
+    if (auto value = "focusRing" in overrides.colors)
+        palette.focusRing = *value;
     if (auto value = "accent" in overrides.colors)
         palette.accent = *value;
     if (auto value = "accentHover" in overrides.colors)

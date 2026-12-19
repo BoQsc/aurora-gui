@@ -1,16 +1,16 @@
 {
   "status": "ok",
   "phase": "relaunching",
-  "reason": "Deploy the shell command journal and its launch-boundary hooks into the running Aurora OpenCode Pro app.",
+  "reason": "Deploy the tracked request-reminders button/dialog/editor and publish from committed 43d1df0 source.",
   "command": "dub build --build=release",
   "exe": "C:\\Users\\windows10\\Documents\\github_repositories\\aurora-gui\\aurora-opencode-pro\\aurora-opencode-pro.exe",
   "dir": "C:\\Users\\windows10\\Documents\\github_repositories\\aurora-gui\\aurora-opencode-pro",
-  "startedAt": "2026-12-18 11:30:27.2096099 UTC",
-  "finishedAt": "2026-12-18 11:31:32.2406802 UTC",
-  "durationMs": 65030,
+  "startedAt": "2026-12-19 18:29:22.0222988 UTC",
+  "finishedAt": "2026-12-19 18:30:32.9557197 UTC",
+  "durationMs": 70933,
   "exitCode": 0,
   "errors": [],
-  "publishStatus": "failed",
-  "publishDetail": "Publishing with installed runtime required: MSVCR120.dll",
+  "publishStatus": "published",
+  "publishDetail": "Published and publicly verified aurora-opencode-pro.exe to Forge project fg_698edca9f4704bcc (5ec8e7889f15).",
   "publishLog": "C:\\Users\\windows10\\Documents\\github_repositories\\aurora-gui\\aurora-opencode-pro\\publish.log"
 }
