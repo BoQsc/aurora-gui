@@ -619,7 +619,7 @@ bool correctiveFollowUpRequest(string text)
 bool inactionComplaint(string text)
 {
     text = requestInstructions(text);
-    const normalized = " " ~ text.toLower.split().join(" ") ~ " ";
+    const normalized = wordPhraseText(text);
     foreach (phrase; [" you are not fixing ", " you're not fixing ",
             " not fixing what ", " you are not doing ", " you're not doing ",
             " not doing anything ", " not doing anythign ",
@@ -634,7 +634,62 @@ bool inactionComplaint(string text)
             " nothing is happening ", " nothing is being done ", " no progress ",
             " why are you not ", " why aren't you ", " why you are not ",
             " why you aren't ", " you are not working ", " you're not working ",
-            " just sitting "])
+            " just sitting ", " how will we progress ", " how do we progress ",
+            " how are we going to progress ", " how will you progress ",
+            " why we are not progressing ", " why are we not progressing "])
+        if (normalized.canFind(phrase)) return true;
+    return false;
+}
+
+private string wordPhraseText(string text)
+{
+    import std.array : join;
+    return " " ~ join(requestWords(requestInstructions(text)), " ") ~ " ";
+}
+
+/// Feedback that a requested outcome is absent, invisible, or unchanged is a
+/// corrective action signal, not an invitation to explain or stop. Genuine
+/// "why don't I see..." cause questions still retain their diagnostic path via
+/// the leading-question guard in requestIntent.
+bool visibilityFeedbackRequest(string text)
+{
+    text = requestInstructions(text);
+    import std.regex : matchFirst;
+    const normalized = wordPhraseText(text);
+    if (matchFirst(normalized,
+        `\b(?:do not|don't|dont|cannot|can't)\s+(?:see|seeing)\s+(?:the\s+|any\s+|a\s+|an\s+|my\s+|your\s+)?(?:live|notepad|window|screen|app|application|program|programme|ui|interface|page|panel|dialog|palette|button|control|change|changes|difference|update|result|fix|effect|progress|anything)\b`))
+        return true;
+    foreach (phrase; [" not showing ", " not visible ", " not reflected ",
+            " not applied ", " not updated ", " not changed ", " unchanged ",
+            " looks the same ", " looks unchanged ", " still looks the same ",
+            " still looks old ", " still looks like the old ", " still the old ",
+            " no visible change ", " no change is visible ", " same as before ",
+            " hasn't changed ", " has not changed ", " haven't changed ",
+            " have not changed ", " didn't change ", " did not change ",
+            " didn't update ", " did not update ", " still shows the old ",
+            " still showing the old ", " nothing changed ", " nothing has changed "])
+        if (normalized.canFind(phrase)) return true;
+    return false;
+}
+
+/// A complaint that the agent is making the user wait, prompt again, or carry
+/// the progression itself is authorization to continue the work, even when it
+/// arrives as a why/how question.
+bool progressOwnershipComplaint(string text)
+{
+    text = requestInstructions(text);
+    const normalized = wordPhraseText(text);
+    foreach (phrase; [" waiting on me ", " waiting for me ", " wait on me ",
+            " wait for me ", " why are you waiting ", " why you are waiting ",
+            " why are we waiting ", " what are you waiting for ",
+            " what are we waiting for ", " why are you asking me ",
+            " why you are asking me ", " why do you ask me ",
+            " why do i have to ", " why do i keep ", " why must i ",
+            " constantly have to ", " always have to ", " keep telling you ",
+            " keep asking you ", " have to keep telling ", " expect you to do ",
+            " expected you to do ", " why are you making me ", " why make me ",
+            " do it yourself ", " don't wait for me ", " dont wait for me ",
+            " stop waiting for me "])
         if (normalized.canFind(phrase)) return true;
     return false;
 }
@@ -728,6 +783,11 @@ RequestIntent requestIntent(string text)
     }
     if (continuation) return RequestIntent.continuation;
     if (continuesWork(text)) return RequestIntent.continuation;
+    if (!explicitExplanationOnly(text) && progressOwnershipComplaint(text))
+        return RequestIntent.continuation;
+    if (!explicitExplanationOnly(text) && visibilityFeedbackRequest(text) &&
+        (!leadingQuestion(words) || inactionComplaint(text)))
+        return RequestIntent.continuation;
     // An explicit answer-only restriction wins over a correction so the
     // requested scope is preserved ("explain why it is still broken; do not
     // change anything").
@@ -1211,7 +1271,8 @@ bool reportedFailureRequest(string text)
 /// no conventional failure phrase. Share this boundary with receipt coverage.
 bool verificationDisputedRequest(string text)
 {
-    if (reportedFailureRequest(text) || completionDisputeRequest(text)) return true;
+    if (reportedFailureRequest(text) || completionDisputeRequest(text) ||
+        visibilityFeedbackRequest(text)) return true;
     // Feedback about wasted checking changes the agent's approach, not the
     // truth of an otherwise current receipt. Do not provoke more retesting.
     const value = paddedLower(requestInstructions(text));

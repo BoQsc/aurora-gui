@@ -4,6 +4,7 @@ import auroraopencode.core;
 import auroraopencode.taskflow;
 import auroraopencode.taskcontinuation;
 import auroraopencode.requestintent;
+import auroraopencode.systemprompt : renderSystemPrompt, SystemPromptContext;
 import auroraopencode.contextpolicy : durableTaskPrompt, latestActualUserRequest;
 import auroraopencode.taskpolicy : requiredEvidence;
 import auroraopencode.turnpolicy;
@@ -176,6 +177,38 @@ int main()
     assert(requestIntent("Why is it still not switching immediately?") == RequestIntent.diagnosis,
         "a genuine why-question must remain a diagnosis");
     assert(requestIntent("Can you complete it?") == RequestIntent.implementation);
+    assert(requestIntent("So how will we progress, i do not see live notepad changed") ==
+        RequestIntent.continuation,
+        "visibility/progress feedback must continue the active work, not ask for another command");
+    assert(requestIntent("I do not see the live notepad changed") == RequestIntent.continuation);
+    assert(requestIntent("still looks the same, nothing changed in the app") == RequestIntent.continuation);
+    assert(requestIntent("why are you waiting on me to do things") == RequestIntent.continuation);
+    assert(requestIntent("I constantly have to tell you to do the thing I expect you to do.") ==
+        RequestIntent.continuation);
+    assert(requestIntent("Why is it still not switching immediately?") == RequestIntent.diagnosis,
+        "a genuine why-question must remain diagnosis");
+    assert(requestIntent("Why don't I see the live notepad changed?") != RequestIntent.continuation,
+        "a genuine diagnostic question must not silently resume action");
+
+    ChatSession progressFeedback;
+    request(progressFeedback, "Rework the Live Notepad visual theme.");
+    const progressObjective = progressFeedback.objective;
+    progressFeedback.taskStatus = "completed";
+    progressFeedback.verificationStatus = "passed";
+    request(progressFeedback, "So how will we progress, i do not see live notepad changed");
+    assert(progressFeedback.objective == progressObjective &&
+        progressFeedback.contract.currentIntent == "continuation" &&
+        progressFeedback.taskStatus == "active" &&
+        progressFeedback.verificationStatus == "required",
+        "visibility feedback on completed work did not resume it and invalidate stale verification");
+
+    const prompt = renderSystemPrompt(SystemPromptContext.init);
+    assert(prompt.indexOf("Treat the user's report that requested work is missing, unchanged, invisible, wrong, or not progressing as corrective action") >= 0,
+        "system prompt lost corrective-action intent guidance");
+    assert(prompt.indexOf("do not hand routine technical steps to the user") >= 0,
+        "system prompt allows offloading routine work to the user");
+    assert(prompt.indexOf("complete all feasible steps") >= 0,
+        "system prompt lacks feasible-progress guidance for blocked optional paths");
 
     writeln("PASS current-request ownership; exact background preservation; pause, explanation, resume, restart, completed-continue, casual reply and active-goal amendment");
     return 0;

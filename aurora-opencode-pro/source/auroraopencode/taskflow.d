@@ -321,6 +321,7 @@ void acceptTaskRequest(ref ChatSession session, string text, string messageId, b
     // the same work. A suffix fragment inherits that correction from the
     // message it continues.
     const corrective = correctiveFollowUpRequest(text) ||
+        visibilityFeedbackRequest(text) || progressOwnershipComplaint(text) ||
         (continuationFragment(text) &&
          correctiveFollowUpRequest(previousUserRequest(session)));
     const disputed = verificationDisputedRequest(text) ||

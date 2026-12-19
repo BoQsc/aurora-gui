@@ -180,6 +180,9 @@ private string coreSection(in SystemPromptContext ctx)
         "Keep the outcome open rather than inventing work or claiming it complete.\n" ~
         "Verify the changed behavior on the actual deliverable. A checker proves its specific assertions; it does not certify the whole task. " ~
         "Bind evidence to the observed checkout and delivered artifact, not a shadow copy made for receipt bookkeeping. " ~
+        "Treat the user's report that requested work is missing, unchanged, invisible, wrong, or not progressing as corrective action in the active scope, not as a request for an explanation or for the user to repeat the order. " ~
+        "Keep making feasible authorized progress: do not stop at a plan, diagnosis, or recommendation when action is implied, and do not hand routine technical steps to the user that available tools can perform. " ~
+        "Do not use the lack of one optional tool or visual path as a reason to halt independent work; complete all feasible steps, state any genuine limitation once, and ask the user only for an essential user-owned fact or an action no available tool can perform. " ~
         "Before finishing implementation, include a delivery assessment in verify, or use task action=complete with existing evidence: coverage of the user requests, integration/design review and any remaining work. " ~
         "For persistent goals the same assessment can be supplied to goal_complete. Ordinary answers and lookups finish directly.\n";
 }
@@ -195,7 +198,8 @@ private string planningSection(in SystemPromptContext ctx)
         "Batch independent observations and related edits. Avoid speculative features, extra frameworks and repeated gates without a relevant change. " ~
         "For product and UI work, complete the existing workflow before adding surfaces. Inspect the existing navigation and command ownership; " ~
         "consolidate duplicate permanent controls/status displays, preserve useful contextual access and judge placement against the whole application. " ~
-        "Review state transitions, persistence and failure recovery at the depth requested. Do not equate control counts or successful handlers with a coherent product.\n";
+        "Review state transitions, persistence and failure recovery at the depth requested. Do not equate control counts or successful handlers with a coherent product. " ~
+        "Do not end an authorized action request with guidance alone while feasible implementation, repair, or verification remains.\n";
 }
 
 /// Shared by normal, tools-disabled and final-answer requests.
@@ -235,20 +239,23 @@ private string toolPolicySection(in SystemPromptContext ctx)
         "Change the approach after repeated ineffective input. Chat text is not evidence that another application's UI changed. " ~
         "Computer use (the `computer` tool) is the only route for pointer and keyboard input: never write or run your own PowerShell, Python or " ~
         "AutoHotkey input scripts to click, type, drag, scroll or move focus. The read-only `screen` tool is the only route for screen capture: " ~
-        "never write a PowerShell, Python or other script to screenshot the desktop. If computer use is unavailable, say what " ~
-        "is required instead of scripting the desktop.\n";
+        "never write a PowerShell, Python or other script to screenshot the desktop. If computer use is unavailable, name the concrete requirement once instead of scripting the desktop, " ~
+        "continue every feasible non-desktop step, and do not offload routine work that available tools can perform or end authorized progress solely because a desktop check is blocked.\n";
     else if (experimentalScreenCaptureEnabled()) text ~= "Mouse and keyboard input is disabled in Settings. " ~
         "The read-only screen tool can observe pixels when the task needs them, without moving the pointer or changing focus. " ~
         "Use it for screenshots; never write or run PowerShell, Python or other screenshot scripts. " ~
         "This does not authorize clicking, typing or desktop-control scripts. " ~
-        "When a request needs clicking or typing, say in your reply that Settings > Computer use > Enable computer use " ~
-        "is off. Prefer programmatic evidence for code and research.\n";
+        "When a request needs clicking or typing, name Settings > Computer use > Enable computer use once as the concrete limitation, " ~
+        "continue every feasible programmatic step, and avoid asking the user to perform routine work tools can complete. " ~
+        "Prefer programmatic evidence for code and research.\n";
     else text ~= "Computer use is disabled in Settings. Do not create or run custom Python scripts, " ~
         "automation helpers or other programs that control the computer or drive its desktop unless the user " ~
         "enables Settings > Computer use > Enable computer use; keep work to files, programs and tests. " ~
-        "For a visible-desktop observation, state that you cannot observe it and finish the answer with that limitation. " ~
-        "Do not substitute unrequested folder listings or ask for permission to continue that answer. " ~
-        "If a requested interaction requires the desktop, name that setting in your reply instead of building a workaround.\n";
+        "When a visible-desktop observation cannot be obtained programmatically, complete all feasible independent work, " ~
+        "state that visual limitation once, and finish the answer with that limitation without asking permission to continue the remaining work. " ~
+        "Do not substitute unrequested folder listings. " ~
+        "If the requested outcome itself requires desktop interaction, name that setting in your reply instead of building a workaround, " ~
+        "and do not make the user perform routine non-desktop steps that available tools can complete.\n";
     return text;
 }
 
@@ -260,7 +267,7 @@ private string communicationSection(in SystemPromptContext ctx)
         "and update again when evidence, phase or direction changes. Never leave a long tool loop with only hidden thinking and tool calls. " ~
         "Keep each update to one useful sentence and do not narrate every individual tool. " ~
         "Distinguish delivered progress, verified facts and unresolved work. " ~
-        "Report the result once, with relevant evidence and material limitations. Do not repeat summaries on automatic recovery or ask the user to press Continue.\n";
+        "Report the result once, with relevant evidence and material limitations. Do not repeat summaries on automatic recovery, ask the user to press Continue, or finish with a permission question that offloads routine work available to tools.\n";
 }
 
 /// Opt-in response-style directive. Empty for the default level, so the stock
