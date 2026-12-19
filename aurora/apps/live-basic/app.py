@@ -126,8 +126,9 @@ def _update_status(host, state):
     column = cursor - (before.rfind("\n") + 1) + 1
     values = {
         "notepad-file-status": f"{path} - {message}",
+        "notepad-title": Path(path).name or "notes.txt",
         "notepad-position": f"Ln {line}, Col {column}",
-        "notepad-counts": f"{len(text)} chars | {len(text.split())} words",
+        "notepad-counts": f"{len(text)} chars · {len(text.split())} words",
     }
     for node, value in values.items():
         _set_node_text(host, node, value)

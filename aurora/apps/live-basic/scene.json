@@ -9,7 +9,32 @@
     "theme": "dark",
     "decorated": false
   },
-
+  "themeOverrides": {
+    "windowBackground": "#0b1017",
+    "panelBackground": "#111823",
+    "panelElevated": "#172131",
+    "text": "#e6edf5",
+    "textMuted": "#8a9ab0",
+    "border": "#243246",
+    "accent": "#7aa2f7",
+    "accentHover": "#92b4ff",
+    "accentPressed": "#5f86d8",
+    "selection": "#2a4468",
+    "selectionText": "#f5f9ff",
+    "fieldBackground": "#0c131c",
+    "buttonBackground": "#1b2637",
+    "buttonHover": "#243247",
+    "buttonPressed": "#131c2a",
+    "disabled": "#58687c",
+    "danger": "#e06c75",
+    "focusBorder": "#7796c9",
+    "focusBorderWidth": 1,
+    "focusRingWidth": 1,
+    "cornerRadius": 10,
+    "borderWidth": 1,
+    "controlHeight": 36,
+    "spacing": 8
+  },
   "root": {
     "id": "root",
     "type": "column",
@@ -24,267 +49,389 @@
         "height": 34
       },
       {
-        "id": "toolbar",
-        "type": "row",
-        "height": 50,
-        "padding": 8,
-        "spacing": 8,
-        "radius": 10,
-        "background": "$panelElevated",
-        "border": "$border",
-        "children": [
-          {
-            "id": "menu-file",
-            "type": "menu",
-            "text": "File",
-            "width": 74,
-            "height": 34,
-            "tooltip": "File actions",
-            "items": [
-              {"label": "New", "shortcut": "Ctrl+N", "action": "file.new"},
-              {"label": "Open", "shortcut": "Ctrl+O", "action": "file.open"},
-              {"label": "Save", "shortcut": "Ctrl+S", "action": "file.save"},
-              {"separator": true},
-              {"label": "Command palette...", "shortcut": "Ctrl+Shift+P", "action": "palette.open"},
-              {"label": "Clear all", "action": "edit.clear"}
-            ]
-          },
-          {
-            "id": "menu-edit",
-            "type": "menu",
-            "text": "Edit",
-            "width": 74,
-            "height": 34,
-            "tooltip": "Edit actions",
-            "items": [
-              {"label": "Clear all", "action": "edit.clear"}
-            ]
-          },
-          {
-            "id": "toolbar-new",
-            "type": "button",
-            "text": "New",
-            "action": "file.new",
-            "width": 78,
-            "height": 34,
-            "tooltip": "Start a new document"
-          },
-          {
-            "id": "toolbar-open",
-            "type": "button",
-            "text": "Open",
-            "action": "file.open",
-            "width": 78,
-            "height": 34,
-            "tooltip": "Open the file at the path on the right"
-          },
-          {
-            "id": "toolbar-save",
-            "type": "button",
-            "text": "Save",
-            "action": "file.save",
-            "width": 78,
-            "height": 34,
-            "tooltip": "Save the document to the path on the right"
-          },
-          {
-            "id": "toolbar-palette",
-            "type": "button",
-            "text": "Commands",
-            "action": "palette.open",
-            "width": 112,
-            "height": 34,
-            "tooltip": "Open the command palette — search and run a command"
-          },
-          {
-            "type": "spacer",
-            "flex": 1
-          },
-          {
-            "id": "path-label",
-            "type": "label",
-            "text": "File",
-            "width": 32,
-            "height": 34,
-            "scale": 1,
-            "fontSize": 12,
-            "textColor": "$textMuted"
-          },
-          {
-            "id": "notepad-path",
-            "type": "textField",
-            "width": 260,
-            "height": 34,
-            "text": "notes.txt",
-            "placeholder": "notes.txt",
-            "events": ["change"],
-            "tooltip": "Path relative to the app build folder"
-          }
-        ]
-      },
-      {
-        "id": "editor-row",
-        "type": "row",
+        "id": "app-body",
+        "type": "column",
         "flex": 1,
         "padding": 16,
-        "spacing": 0,
+        "spacing": 12,
         "children": [
           {
-            "id": "notepad-panel",
-            "type": "column",
-            "flex": 1,
-            "padding": 14,
+            "id": "toolbar",
+            "type": "row",
+            "height": 54,
+            "padding": 8,
             "spacing": 8,
-            "radius": 12,
+            "radius": 14,
             "background": "$panelBackground",
             "border": "$border",
             "children": [
               {
-                "id": "palette-panel",
-                "type": "column",
-                "height": 316,
-                "padding": 12,
-                "spacing": 8,
-                "radius": 10,
-                "background": "$panelElevated",
-                "border": "$border",
-                "tooltip": "Command palette — type to filter and press Enter to run the top match",
-                "children": [
-                  {
-                    "id": "palette-header",
-                    "type": "row",
-                    "height": 34,
-                    "spacing": 8,
-                    "children": [
-                      {
-                        "id": "palette-kicker",
-                        "type": "label",
-                        "text": "COMMAND PALETTE",
-                        "flex": 1,
-                        "height": 30,
-                        "scale": 1,
-                        "fontSize": 12,
-                        "textColor": "$accent",
-                        "tooltip": "Search and run Live Notepad commands"
-                      },
-                      {
-                        "id": "palette-close",
-                        "type": "button",
-                        "text": "Close",
-                        "action": "palette.close",
-                        "width": 78,
-                        "height": 30,
-                        "tooltip": "Close the command palette and return to the editor"
-                      }
-                    ]
-                  },
-                  {
-                    "id": "palette-search",
-                    "type": "textField",
-                    "height": 34,
-                    "text": "",
-                    "placeholder": "Type a command, then press Enter",
-                    "submitAction": "palette.submit",
-                    "events": ["change"],
-                    "tooltip": "Fuzzy-search commands; Enter runs the top match"
-                  },
-                  {
-                    "id": "palette-status",
-                    "type": "label",
-                    "text": "4 commands",
-                    "height": 20,
-                    "scale": 1,
-                    "fontSize": 12,
-                    "textColor": "$textMuted",
-                    "allowTextClip": true,
-                    "tooltip": "Match count and recent-command hint"
-                  },
-                  {
-                    "id": "palette-result-0",
-                    "type": "button",
-                    "text": "Command 1",
-                    "action": "palette.result.0",
-                    "height": 32,
-                    "tooltip": "Run this command"
-                  },
-                  {
-                    "id": "palette-result-1",
-                    "type": "button",
-                    "text": "Command 2",
-                    "action": "palette.result.1",
-                    "height": 32,
-                    "tooltip": "Run this command"
-                  },
-                  {
-                    "id": "palette-result-2",
-                    "type": "button",
-                    "text": "Command 3",
-                    "action": "palette.result.2",
-                    "height": 32,
-                    "tooltip": "Run this command"
-                  },
-                  {
-                    "id": "palette-result-3",
-                    "type": "button",
-                    "text": "Command 4",
-                    "action": "palette.result.3",
-                    "height": 32,
-                    "tooltip": "Run this command"
-                  }
+                "id": "menu-file",
+                "type": "menu",
+                "text": "File",
+                "width": 64,
+                "height": 34,
+                "style": "toolbar",
+                "tooltip": "File actions",
+                "items": [
+                  {"label": "New", "shortcut": "Ctrl+N", "action": "file.new"},
+                  {"label": "Open", "shortcut": "Ctrl+O", "action": "file.open"},
+                  {"label": "Save", "shortcut": "Ctrl+S", "action": "file.save"},
+                  {"separator": true},
+                  {"label": "Command palette...", "shortcut": "Ctrl+Shift+P", "action": "palette.open"},
+                  {"label": "Clear all", "action": "edit.clear"}
                 ]
               },
               {
-                "id": "notepad-text",
-                "type": "textArea",
-                "flex": 1,
-                "text": "Live Notepad\n\nType here; edits reload live.",
-                "placeholder": "Start typing...",
-                "events": ["change", "cursor"],
-                "lineNumbers": true,
-                "highlightCurrentLine": true,
-                "tooltip": "Native Aurora host text editor"
+                "id": "menu-edit",
+                "type": "menu",
+                "text": "Edit",
+                "width": 64,
+                "height": 34,
+                "style": "toolbar",
+                "tooltip": "Edit actions",
+                "items": [
+                  {"label": "Clear all", "action": "edit.clear"}
+                ]
               },
               {
-                "type": "row",
-                "height": 26,
-                "spacing": 12,
+                "type": "separator",
+                "orientation": "vertical",
+                "width": 1,
+                "height": 28
+              },
+              {
+                "id": "toolbar-new",
+                "type": "button",
+                "text": "New",
+                "icon": "new",
+                "style": "toolbar",
+                "action": "file.new",
+                "width": 86,
+                "height": 34,
+                "tooltip": "Start a new document"
+              },
+              {
+                "id": "toolbar-open",
+                "type": "button",
+                "text": "Open",
+                "icon": "open",
+                "style": "toolbar",
+                "action": "file.open",
+                "width": 86,
+                "height": 34,
+                "tooltip": "Open the file at the path in the sidebar"
+              },
+              {
+                "id": "toolbar-save",
+                "type": "button",
+                "text": "Save",
+                "icon": "save",
+                "style": "toolbar",
+                "action": "file.save",
+                "width": 86,
+                "height": 34,
+                "tooltip": "Save the document to the path in the sidebar"
+              },
+              {
+                "id": "toolbar-palette",
+                "type": "button",
+                "text": "Commands",
+                "icon": "search",
+                "style": "toolbar",
+                "action": "palette.open",
+                "width": 116,
+                "height": 34,
+                "tooltip": "Open the command palette — search and run a command"
+              },
+              {
+                "type": "spacer",
+                "flex": 1
+              },
+              {
+                "id": "notepad-file-status",
+                "type": "label",
+                "text": "notes.txt - Ready",
+                "width": 220,
+                "height": 34,
+                "scale": 1,
+                "fontSize": 12,
+                "textColor": "$textMuted",
+                "align": "right",
+                "allowTextClip": true,
+                "tooltip": "Current document and status"
+              }
+            ]
+          },
+          {
+            "id": "workspace",
+            "type": "row",
+            "flex": 1,
+            "spacing": 14,
+            "children": [
+              {
+                "id": "document-sidebar",
+                "type": "column",
+                "width": 214,
+                "padding": 14,
+                "spacing": 8,
+                "radius": 14,
+                "background": "$panelBackground",
+                "border": "$border",
                 "children": [
                   {
-                    "id": "notepad-file-status",
+                    "id": "sidebar-kicker",
                     "type": "label",
-                    "text": "notes.txt - Ready",
-                    "flex": 1,
-                    "height": 22,
+                    "text": "DOCUMENT",
+                    "height": 14,
                     "scale": 1,
-                    "fontSize": 12,
-                    "textColor": "$textMuted",
-                    "allowTextClip": true,
-                    "tooltip": "Current document and status"
+                    "fontSize": 11,
+                    "textColor": "$accent",
+                    "tooltip": "Current document overview"
                   },
                   {
-                    "id": "notepad-position",
+                    "id": "notepad-title",
                     "type": "label",
-                    "text": "Ln 1, Col 1",
-                    "width": 140,
-                    "height": 22,
+                    "text": "notes.txt",
+                    "height": 32,
+                    "scale": 2,
+                    "textColor": "$text",
+                    "allowTextClip": true,
+                    "tooltip": "Current document name"
+                  },
+                  {
+                    "id": "path-label",
+                    "type": "label",
+                    "text": "FILE PATH",
+                    "height": 14,
                     "scale": 1,
-                    "fontSize": 12,
+                    "fontSize": 11,
                     "textColor": "$textMuted",
-                    "align": "right",
-                    "tooltip": "Cursor line and column"
+                    "tooltip": "Editable path relative to the app build folder"
+                  },
+                  {
+                    "id": "notepad-path",
+                    "type": "textField",
+                    "height": 34,
+                    "text": "notes.txt",
+                    "placeholder": "notes.txt",
+                    "events": ["change"],
+                    "tooltip": "Path relative to the app build folder"
+                  },
+                  {
+                    "type": "separator",
+                    "orientation": "horizontal"
+                  },
+                  {
+                    "id": "stats-kicker",
+                    "type": "label",
+                    "text": "STATISTICS",
+                    "height": 14,
+                    "scale": 1,
+                    "fontSize": 11,
+                    "textColor": "$textMuted",
+                    "tooltip": "Live document counts and cursor position"
                   },
                   {
                     "id": "notepad-counts",
                     "type": "label",
                     "text": "0 chars | 0 words",
-                    "width": 220,
-                    "height": 22,
+                    "height": 20,
                     "scale": 1,
-                    "fontSize": 12,
+                    "fontSize": 13,
                     "textColor": "$accent",
-                    "align": "right",
                     "allowTextClip": true,
                     "tooltip": "Character and word counts"
+                  },
+                  {
+                    "id": "notepad-position",
+                    "type": "label",
+                    "text": "Ln 1, Col 1",
+                    "height": 20,
+                    "scale": 1,
+                    "fontSize": 12,
+                    "textColor": "$textMuted",
+                    "tooltip": "Cursor line and column"
+                  },
+                  {
+                    "type": "spacer",
+                    "flex": 1
+                  },
+                  {
+                    "type": "separator",
+                    "orientation": "horizontal"
+                  },
+                  {
+                    "id": "tip-kicker",
+                    "type": "label",
+                    "text": "QUICK COMMAND",
+                    "height": 14,
+                    "scale": 1,
+                    "fontSize": 11,
+                    "textColor": "$accent",
+                    "tooltip": "Command palette hint"
+                  },
+                  {
+                    "id": "tip-text",
+                    "type": "label",
+                    "text": "Commands → Enter runs",
+                    "height": 20,
+                    "scale": 1,
+                    "fontSize": 12,
+                    "textColor": "$textMuted",
+                    "allowTextClip": true,
+                    "tooltip": "Open Commands, type to filter, and press Enter to run the top match"
+                  }
+                ]
+              },
+              {
+                "id": "notepad-panel",
+                "type": "column",
+                "flex": 1,
+                "padding": 14,
+                "spacing": 10,
+                "radius": 16,
+                "background": "$panelBackground",
+                "border": "$border",
+                "children": [
+                  {
+                    "id": "editor-header",
+                    "type": "row",
+                    "height": 24,
+                    "spacing": 8,
+                    "children": [
+                      {
+                        "id": "editor-kicker",
+                        "type": "label",
+                        "text": "LIVE EDITOR",
+                        "height": 20,
+                        "scale": 1,
+                        "fontSize": 11,
+                        "textColor": "$accent",
+                        "tooltip": "Live-editable document surface"
+                      },
+                      {
+                        "type": "spacer",
+                        "flex": 1
+                      },
+                      {
+                        "id": "editor-brand",
+                        "type": "label",
+                        "text": "AURORA HOST",
+                        "height": 20,
+                        "scale": 1,
+                        "fontSize": 11,
+                        "textColor": "$textMuted",
+                        "align": "right",
+                        "tooltip": "Rendered by Aurora Host"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "palette-panel",
+                    "type": "column",
+                    "height": 316,
+                    "padding": 12,
+                    "spacing": 8,
+                    "radius": 12,
+                    "background": "$panelElevated",
+                    "border": "$border",
+                    "tooltip": "Command palette — type to filter and press Enter to run the top match",
+                    "children": [
+                      {
+                        "id": "palette-header",
+                        "type": "row",
+                        "height": 34,
+                        "spacing": 8,
+                        "children": [
+                          {
+                            "id": "palette-kicker",
+                            "type": "label",
+                            "text": "COMMAND PALETTE",
+                            "flex": 1,
+                            "height": 30,
+                            "scale": 1,
+                            "fontSize": 12,
+                            "textColor": "$accent",
+                            "tooltip": "Search and run Live Notepad commands"
+                          },
+                          {
+                            "id": "palette-close",
+                            "type": "button",
+                            "text": "Close",
+                            "style": "toolbar",
+                            "action": "palette.close",
+                            "width": 78,
+                            "height": 30,
+                            "tooltip": "Close the command palette and return to the editor"
+                          }
+                        ]
+                      },
+                      {
+                        "id": "palette-search",
+                        "type": "textField",
+                        "height": 34,
+                        "text": "",
+                        "placeholder": "Type a command, then press Enter",
+                        "submitAction": "palette.submit",
+                        "events": ["change"],
+                        "tooltip": "Fuzzy-search commands; Enter runs the top match"
+                      },
+                      {
+                        "id": "palette-status",
+                        "type": "label",
+                        "text": "4 commands",
+                        "height": 20,
+                        "scale": 1,
+                        "fontSize": 12,
+                        "textColor": "$textMuted",
+                        "allowTextClip": true,
+                        "tooltip": "Match count and recent-command hint"
+                      },
+                      {
+                        "id": "palette-result-0",
+                        "type": "button",
+                        "text": "Command 1",
+                        "action": "palette.result.0",
+                        "height": 32,
+                        "tooltip": "Run this command"
+                      },
+                      {
+                        "id": "palette-result-1",
+                        "type": "button",
+                        "text": "Command 2",
+                        "action": "palette.result.1",
+                        "height": 32,
+                        "tooltip": "Run this command"
+                      },
+                      {
+                        "id": "palette-result-2",
+                        "type": "button",
+                        "text": "Command 3",
+                        "action": "palette.result.2",
+                        "height": 32,
+                        "tooltip": "Run this command"
+                      },
+                      {
+                        "id": "palette-result-3",
+                        "type": "button",
+                        "text": "Command 4",
+                        "action": "palette.result.3",
+                        "height": 32,
+                        "tooltip": "Run this command"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "notepad-text",
+                    "type": "textArea",
+                    "flex": 1,
+                    "text": "Live Notepad\n\nA calm place to write. Your changes are saved with File → Save or the Save command and survive live edits.",
+                    "placeholder": "Start writing...",
+                    "events": ["change", "cursor"],
+                    "lineNumbers": true,
+                    "highlightCurrentLine": true,
+                    "tooltip": "Write here — changes update status and persist in state.json"
                   }
                 ]
               }
