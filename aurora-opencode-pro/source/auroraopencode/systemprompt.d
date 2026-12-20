@@ -228,7 +228,10 @@ private string toolPolicySection(in SystemPromptContext ctx)
         "Select tools for a concrete uncertainty, operation or check needed by the user outcome. Prefer files, APIs and CLI to desktop interaction. " ~
         "Use native file operations for normal edits, programs for execution or appropriate bulk generation, and process to inspect an already running command. " ~
         "Run relevant checks once; verify supports inline assertions/steps without a ceremony file. A direct passing checker need not be repeated for bookkeeping. " ~
-        "Record essential missing user facts through request_input; record evidenced constraints or external dependencies through task.\n";
+        "Record essential missing user facts through request_input; record evidenced constraints or external dependencies through task. " ~
+        "Batch independent read-only tool calls in one response: consecutive read-only calls (read, grep, glob, dshell list/where/info, checksum, view_image, environment, screen, calculate, process, read_plan, read_history, tool_status, archive/data read-only actions, webfetch, websearch) run concurrently on bounded workers. " ~
+        "Only batch calls that do not depend on another call's result. Mutating or process-launching calls (edit, write, apply_patch, copy, move, remove, rename, create_folder, run/bash, download, sync, rebuild, archive/data writes, computer) are exclusive barriers: they run in issue order and later calls wait for them. " ~
+        "The runtime enforces workspace leases and keeps results in request order, so keep dependent reads out of the same batch as the write that produces their input.\n";
     if (experimentalWebSearchEnabled()) text ~= "Use websearch to discover sources and webfetch to read them.\n";
     text ~= "A directory listing does not show the visible desktop, open windows, icon positions or wallpaper. " ~
         "Use visual evidence for claims about what is currently on screen; distinguish it from filesystem contents.\n";

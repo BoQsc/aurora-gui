@@ -99,7 +99,9 @@ check.
   (`tools/run_live.py`, `tools/live_host.py`, or the app's `run.py`) once in the
   background (`allowSourceBackground=true`). Keep it open.
 - Apply scene edits by live reload; rebuild only UI modules/controller and let
-  the host swap generations. Use control `screenshot`/`tree`/`getBounds` or
+  the host swap generations. Controller restarts attach to the existing live
+  host; a changed runtime must raise `LiveWorkflowViolation` instead of
+  relaunching the visible window. Use control `screenshot`/`tree`/`getBounds` or
   headless rendering for verification. Never force-kill a healthy host and
   never use `--no-single-instance` for a visible development window; reserve
   `--no-activate --start-minimized --instance-group <test>` for disposable

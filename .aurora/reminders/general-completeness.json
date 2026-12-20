@@ -1,0 +1,12 @@
+{
+  "id": "general-completeness",
+  "title": "General completeness",
+  "description": "Cross-cutting reminder to distinguish deliberate scope from missing behavior and verify whole outcomes",
+  "order": 110,
+  "enabled": true,
+  "match": {
+    "keywords": ["general", "complete", "completeness", "workflow", "edge case", "partial", "missing", "placeholder", "scope", "stand-in"],
+    "recentUserMessages": 24
+  },
+  "text": "Completeness floor for any program or capability: judge the delivered outcome as a whole, not an isolated control, example, happy path, or stand-in. Distinguish deliberate, explicitly stated scope choices from missing behavior; never imply completeness that was not implemented or verified. Cover the relevant end-to-end workflow—including setup, success, cancellation/recovery, empty/invalid/error paths, persistence/state, accessibility where relevant, integration boundaries, and realistic edge cases—and confirm with executable checks plus actual interaction, state, or pixel evidence. A single happy path or partial implementation is not completion."
+}

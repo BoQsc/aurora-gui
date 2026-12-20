@@ -1,0 +1,12 @@
+{
+  "id": "live-development-integrity",
+  "title": "Live development integrity",
+  "description": "Cross-cutting rule: keep a running live-development program/window alive and treat relaunch as a defect",
+  "order": 120,
+  "enabled": true,
+  "match": {
+    "keywords": ["live", "relaunch", "restart", "hotswap", "host", "controller", "window", "live reload", "dev", "hosting"],
+    "recentUserMessages": 16
+  },
+  "text": "Live development integrity: never close, kill, or relaunch a running live-development program/window to apply edits, recover a controller, or make a change visible. Preserve the host PID/window/state by attaching, live-reloading scenes/apps, supervising controllers, or swapping hot modules. If a change would force a relaunch or a tool raises LiveWorkflowViolation, treat that as a blocking live-update workflow defect: fix the live-update layer and report the violation instead of restarting the program. Only an explicit user request to restart authorizes a relaunch."
+}

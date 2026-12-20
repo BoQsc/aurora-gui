@@ -19,6 +19,12 @@ check, do not use `--no-single-instance` for visible development, and do not
 rebuild the standalone EXE until final delivery. Keep each instruction file
 under the 16 KiB prompt cap.
 
+If a live-development tool raises `LiveWorkflowViolation` (or any equivalent
+relaunch guard), treat it as a blocking workflow defect: fix the live-update
+path (attach, live reload, controller supervision, hot-swappable UI modules)
+instead of closing or relaunching the running program. Only an explicit user
+request to restart the program authorizes a relaunch.
+
 Guidance for AI coding agents working in this repository (Aurora OpenCode).
 
 This project is written in **D** and built with **DUB**. Packages:

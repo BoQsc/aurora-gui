@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import socket
 import subprocess
 import tempfile
 import threading
@@ -137,22 +138,167 @@ class Host:
             elif line != "READY":
                 self.errors.append(line)
 
-    def close(self) -> None:
-        if self.process.poll() is None:
+    def close(self, close_host: bool = True) -> None:
+        if close_host and self.process.poll() is None:
             try:
                 self.request("close")
             except Exception:
                 pass
-        try:
-            self.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self.process.terminate()
-            self.process.wait(timeout=5)
+        if close_host:
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.terminate()
+                self.process.wait(timeout=5)
         if self.process.stdin is not None:
             try:
                 self.process.stdin.close()
             except OSError:
                 pass
+
+
+class _AttachedProcess:
+    def __init__(self, pid: int) -> None:
+        self.pid = int(pid or 0)
+        self.alive = True
+
+    def poll(self):
+        return None if self.alive else 1
+
+
+class AttachedHost:
+    """Controller-side connection to an already-running host window.
+
+    Attaching never creates, closes, or restarts the host process. Controller
+    exits and restarts therefore leave the visible live window and its state
+    untouched.
+    """
+
+    def __init__(self, port: int, executable: Path | str | None = None,
+                 host_pid: int = 0, timeout: float = 5.0) -> None:
+        self.port = int(port)
+        self.exe = Path(executable) if executable else None
+        self.host_pid = int(host_pid or 0)
+        self._socket = socket.create_connection(("127.0.0.1", self.port),
+                                                timeout=timeout)
+        self._socket.settimeout(None)
+        self._writer = self._socket.makefile("w", encoding="utf-8", newline="\n")
+        self._reader = self._socket.makefile("r", encoding="utf-8")
+        self.lines: queue.Queue[str] = queue.Queue()
+        self.events: list[dict] = []
+        self.errors: list[str] = []
+        self.next_id = int.from_bytes(os.urandom(4), "big") << 20
+        self.process = _AttachedProcess(self.host_pid)
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        try:
+            for line in self._reader:
+                self.lines.put(line.rstrip("\r\n"))
+        except Exception:
+            pass
+        finally:
+            self.process.alive = False
+
+    def read(self, timeout: float = 5.0) -> dict:
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"attached host produced no protocol line; "
+                                   f"errors={self.errors!r}")
+            try:
+                line = self.lines.get(timeout=remaining)
+            except queue.Empty as error:
+                raise TimeoutError(
+                    f"attached host produced no protocol line; "
+                    f"errors={self.errors!r}") from error
+            if line == "READY":
+                continue
+            if line.startswith("EVENT "):
+                self.events.append(json.loads(line[6:]))
+                continue
+            if line.startswith("RESPONSE "):
+                return json.loads(line[9:])
+            if line:
+                self.errors.append(line)
+
+    def request(self, command: str, **fields) -> dict:
+        self.next_id += 1
+        request_id = self.next_id
+        payload = {"id": request_id, "command": command, **fields}
+        self._writer.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        self._writer.flush()
+        response = self.read()
+        while response.get("id") != request_id:
+            response = self.read()
+        if not response.get("ok"):
+            raise RuntimeError(f"{command} failed: {response.get('error')}")
+        return response
+
+    def wait_event(self, predicate, timeout: float = 5.0) -> dict:
+        deadline = time.monotonic() + timeout
+        while True:
+            for event in self.events:
+                if predicate(event):
+                    return event
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"event not observed; events={self.events!r}")
+            try:
+                line = self.lines.get(timeout=remaining)
+            except queue.Empty as error:
+                raise TimeoutError(
+                    f"event not observed; events={self.events!r}; "
+                    f"errors={self.errors!r}") from error
+            if line.startswith("EVENT "):
+                self.events.append(json.loads(line[6:]))
+            elif line.startswith("RESPONSE ") or line == "READY":
+                continue
+            elif line:
+                self.errors.append(line)
+
+    def pop_event(self, predicate, timeout: float = 5.0) -> dict:
+        deadline = time.monotonic() + timeout
+        while True:
+            for index, event in enumerate(self.events):
+                if predicate(event):
+                    return self.events.pop(index)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"event not observed; events={self.events!r}")
+            try:
+                line = self.lines.get(timeout=remaining)
+            except queue.Empty as error:
+                raise TimeoutError(
+                    f"event not observed; events={self.events!r}; "
+                    f"errors={self.errors!r}") from error
+            if line.startswith("EVENT "):
+                self.events.append(json.loads(line[6:]))
+            elif line.startswith("RESPONSE ") or line == "READY":
+                continue
+            elif line:
+                self.errors.append(line)
+
+    def close(self, close_host: bool = False) -> None:
+        if close_host and self.process.poll() is None:
+            try:
+                self.request("close")
+            except Exception:
+                pass
+        self.process.alive = False
+        # Do not close the makefile wrappers here: the reader thread may be
+        # blocked inside readline holding the stream lock, and closing it from
+        # this thread can deadlock on Windows. Shutting down and closing the
+        # socket releases the reader directly without waiting on its lock.
+        try:
+            self._socket.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self._socket.close()
+        except OSError:
+            pass
 
 
 def read_ppm(path: Path) -> tuple[int, int, bytes]:

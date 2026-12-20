@@ -324,6 +324,16 @@
                         "textColor": "$textMuted",
                         "align": "right",
                         "tooltip": "Rendered by Aurora Host"
+                      },
+                      {
+                        "id": "owned-dialog-service",
+                        "type": "component",
+                        "component": "host.module",
+                        "props": {
+                          "path": "build/owned-dialog.dll"
+                        },
+                        "width": 1,
+                        "height": 1
                       }
                     ]
                   },
@@ -419,6 +429,175 @@
                         "action": "palette.result.3",
                         "height": 32,
                         "tooltip": "Run this command"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "file-dialog-panel",
+                    "type": "column",
+                    "height": 364,
+                    "padding": 12,
+                    "spacing": 8,
+                    "radius": 12,
+                    "background": "$panelElevated",
+                    "border": "$border",
+                    "tooltip": "Browse folders and files for Open or Save",
+                    "children": [
+                      {
+                        "id": "file-dialog-header",
+                        "type": "row",
+                        "height": 34,
+                        "spacing": 8,
+                        "children": [
+                          {
+                            "id": "file-dialog-title",
+                            "type": "label",
+                            "text": "OPEN FILE",
+                            "width": 130,
+                            "height": 30,
+                            "scale": 1,
+                            "fontSize": 12,
+                            "textColor": "$accent",
+                            "tooltip": "Current file dialog mode"
+                          },
+                          {
+                            "id": "file-dialog-cwd",
+                            "type": "label",
+                            "text": ".",
+                            "flex": 1,
+                            "height": 30,
+                            "scale": 1,
+                            "fontSize": 11,
+                            "textColor": "$textMuted",
+                            "align": "right",
+                            "allowTextClip": true,
+                            "tooltip": "Current folder"
+                          }
+                        ]
+                      },
+                      {
+                        "id": "file-dialog-path-row",
+                        "type": "row",
+                        "height": 38,
+                        "spacing": 8,
+                        "children": [
+                          {
+                            "id": "file-dialog-path",
+                            "type": "textField",
+                            "flex": 1,
+                            "height": 34,
+                            "text": "notes.txt",
+                            "placeholder": "File name or path",
+                            "submitAction": "file.dialog.confirm",
+                            "events": ["change"],
+                            "tooltip": "Type a file/folder path, then press Enter"
+                          },
+                          {
+                            "id": "file-dialog-up",
+                            "type": "button",
+                            "text": "Up",
+                            "style": "toolbar",
+                            "action": "file.dialog.up",
+                            "width": 58,
+                            "height": 30,
+                            "tooltip": "Go to the parent folder"
+                          }
+                        ]
+                      },
+                      {
+                        "id": "file-dialog-status",
+                        "type": "label",
+                        "text": "Select a folder or file.",
+                        "height": 20,
+                        "scale": 1,
+                        "fontSize": 12,
+                        "textColor": "$textMuted",
+                        "allowTextClip": true,
+                        "tooltip": "Dialog guidance, overwrite confirmation, or error"
+                      },
+                      {
+                        "id": "file-dialog-entry-0",
+                        "type": "button",
+                        "text": "Entry 1",
+                        "action": "file.dialog.entry.0",
+                        "height": 32,
+                        "tooltip": "Open this folder or file"
+                      },
+                      {
+                        "id": "file-dialog-entry-1",
+                        "type": "button",
+                        "text": "Entry 2",
+                        "action": "file.dialog.entry.1",
+                        "height": 32,
+                        "tooltip": "Open this folder or file"
+                      },
+                      {
+                        "id": "file-dialog-entry-2",
+                        "type": "button",
+                        "text": "Entry 3",
+                        "action": "file.dialog.entry.2",
+                        "height": 32,
+                        "tooltip": "Open this folder or file"
+                      },
+                      {
+                        "id": "file-dialog-entry-3",
+                        "type": "button",
+                        "text": "Entry 4",
+                        "action": "file.dialog.entry.3",
+                        "height": 32,
+                        "tooltip": "Open this folder or file"
+                      },
+                      {
+                        "id": "file-dialog-footer",
+                        "type": "row",
+                        "height": 38,
+                        "spacing": 8,
+                        "children": [
+                          {
+                            "id": "file-dialog-prev",
+                            "type": "button",
+                            "text": "Prev",
+                            "style": "toolbar",
+                            "action": "file.dialog.prev",
+                            "width": 58,
+                            "height": 30,
+                            "tooltip": "Previous page of entries"
+                          },
+                          {
+                            "id": "file-dialog-next",
+                            "type": "button",
+                            "text": "Next",
+                            "style": "toolbar",
+                            "action": "file.dialog.next",
+                            "width": 58,
+                            "height": 30,
+                            "tooltip": "Next page of entries"
+                          },
+                          {
+                            "type": "spacer",
+                            "flex": 1
+                          },
+                          {
+                            "id": "file-dialog-cancel",
+                            "type": "button",
+                            "text": "Cancel",
+                            "style": "toolbar",
+                            "action": "file.dialog.cancel",
+                            "width": 78,
+                            "height": 30,
+                            "tooltip": "Cancel and close the file dialog"
+                          },
+                          {
+                            "id": "file-dialog-confirm",
+                            "type": "button",
+                            "text": "Open",
+                            "style": "toolbar",
+                            "action": "file.dialog.confirm",
+                            "width": 100,
+                            "height": 30,
+                            "tooltip": "Open the chosen file or enter the folder"
+                          }
+                        ]
                       }
                     ]
                   },

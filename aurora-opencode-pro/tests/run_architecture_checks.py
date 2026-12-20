@@ -115,7 +115,7 @@ for fixture in ['filesystem_host', *args.fixtures]:
         continue
     executable = directory / (fixture + '.exe')
     compile_command = [
-        'dmd', '-i', '-verrors=20',
+        'dmd', '-i', '-verrors=20', '-lowmem',
         *(['-O', '-inline'] if args.release and fixture != 'filesystem_host' else []),
         '-I' + str(package / 'source'), '-I' + str(package / 'shared'),
         '-I' + str(package / 'tests'),

@@ -20,12 +20,16 @@ import sys
 import time
 import types
 
-from host_session import Host
+from host_session import AttachedHost, Host
 
 AURORA = Path(__file__).resolve().parents[2]
 
 
-def build_host() -> Path:
+class LiveWorkflowViolation(RuntimeError):
+    """Raised when a live development host would be relaunched instead of kept alive."""
+
+
+def runtime_executable() -> Path:
     digest = hashlib.sha256()
     digest.update(b"Aurora host optimized runtime revision 1")
     for package in ("aurora-d", "aurora-standard", "aurora-host-core", "aurora-host"):
@@ -38,8 +42,13 @@ def build_host() -> Path:
                 digest.update(path.relative_to(AURORA).as_posix().encode())
                 digest.update(path.read_bytes())
     output = AURORA / "aurora-host/build" / ("runtime-" + digest.hexdigest()[:16])
-    exe = output / ("aurora-host.exe" if os.name == "nt" else "aurora-host")
+    return output / ("aurora-host.exe" if os.name == "nt" else "aurora-host")
+
+
+def build_host() -> Path:
+    exe = runtime_executable()
     if not exe.is_file():
+        output = exe.parent
         output.mkdir(parents=True, exist_ok=True)
         with (output / "build.log").open("w", encoding="utf-8") as log:
             result = subprocess.run([os.environ.get("DUB", "dub"), "build", "--config=host", "--build=release",
@@ -48,6 +57,62 @@ def build_host() -> Path:
         if result.returncode or not exe.is_file():
             raise RuntimeError(f"Host build failed; see {output / 'build.log'}")
     return exe
+
+
+def runtime_update_violation(metadata: dict, desired_executable: Path) -> str:
+    stored = str(metadata.get("executable") or "")
+    if not stored:
+        return ""
+    try:
+        same = Path(stored).resolve() == Path(desired_executable).resolve()
+    except Exception:
+        same = str(stored) == str(desired_executable)
+    if same:
+        return ""
+    host_pid = metadata.get("hostPid", "unknown")
+    return (
+        "Live development violation: running host PID "
+        f"{host_pid} uses {stored}, while current source resolves to "
+        f"{desired_executable}. Relaunching the visible host to apply a "
+        "changed runtime is not allowed during live development; keep the "
+        "host PID/window alive, apply app/scene changes via live reload and "
+        "swappable UI modules/controllers, and fix the live-update path "
+        "instead of restarting the program."
+    )
+
+
+def attach_existing(output: Path):
+    metadata_path = output / "live.json"
+    if not metadata_path.exists():
+        return None, None
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        port = int(metadata.get("port") or 0)
+        host_pid = int(metadata.get("hostPid") or 0)
+        executable = metadata.get("executable") or ""
+    except Exception:
+        return None, None
+    if port <= 0:
+        return None, None
+    host = None
+    try:
+        host = AttachedHost(
+            port,
+            executable=Path(executable) if executable else None,
+            host_pid=host_pid,
+            timeout=1.0,
+        )
+        status = host.request("status")
+        if status.get("renderer") != "Vulkan":
+            raise RuntimeError("attached host renderer is not Vulkan")
+        return host, metadata
+    except Exception:
+        if host is not None:
+            try:
+                host.close(close_host=False)
+            except Exception:
+                pass
+        return None, None
 
 
 def save(path: Path, value: dict) -> None:
@@ -77,6 +142,10 @@ def main(project: Path) -> int:
     parser.add_argument("--state-dir", type=Path)
     parser.add_argument("--control-port", type=int, default=0)
     parser.add_argument("--minimized", action="store_true", help="isolated diagnostic launch")
+    parser.add_argument("--attach", action="store_true",
+                        help="attach to a running live host; never launch a replacement")
+    parser.add_argument("--close-host-on-exit", action="store_true",
+                        help="explicit cleanup for disposable runs; normal live development keeps the host")
     args = parser.parse_args()
     output = project / "build"
     output.mkdir(exist_ok=True)
@@ -93,16 +162,48 @@ def main(project: Path) -> int:
     max_reload_attempts = 3
     reload_retry_delay = 0.15
     generation, reload_error = 1, ""
-    port = args.control_port
-    if not port:
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
-    host = Host(project / "scene.json", exe=args.host or build_host(), watch=True,
-                minimized=args.minimized, extra_args=("--listen", str(port)),
-                disposable=args.minimized)
-    metadata = dict(controllerPid=os.getpid(), hostPid=host.process.pid, port=port,
-                    executable=str(host.exe), generation=generation, reloadError=reload_error)
+    existing, existing_metadata = attach_existing(output)
+    owned = False
+    if existing is not None:
+        desired = Path(args.host).resolve() if args.host else runtime_executable().resolve()
+        violation = runtime_update_violation(existing_metadata or {}, desired)
+        if violation:
+            existing.close(close_host=False)
+            try:
+                save(output / "live-violation.json", dict(
+                    hostPid=(existing_metadata or {}).get("hostPid"),
+                    runningExecutable=(existing_metadata or {}).get("executable", ""),
+                    desiredExecutable=str(desired),
+                    message=violation,
+                ))
+            except Exception:
+                pass
+            raise LiveWorkflowViolation(violation)
+        host = existing
+        port = host.port
+        executable = str((existing_metadata or {}).get("executable") or desired)
+        host_pid = int((existing_metadata or {}).get("hostPid") or host.process.pid)
+        attached = True
+    else:
+        if args.attach:
+            raise LiveWorkflowViolation(
+                "Live development violation: --attach requested but no running "
+                "live host was found; refusing to launch a replacement window."
+            )
+        port = args.control_port
+        if not port:
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+        host = Host(project / "scene.json", exe=args.host or build_host(), watch=True,
+                    minimized=args.minimized, extra_args=("--listen", str(port)),
+                    disposable=args.minimized)
+        executable = str(host.exe)
+        host_pid = int(host.process.pid)
+        owned = True
+        attached = False
+    metadata = dict(controllerPid=os.getpid(), hostPid=host_pid, port=port,
+                    executable=executable, generation=generation, reloadError=reload_error)
     try:
         status = host.request("status")
         if status["renderer"] != "Vulkan":
@@ -110,7 +211,8 @@ def main(project: Path) -> int:
         app.restore(host, state)
         saved = json.dumps(state, sort_keys=True)
         save(output / "live.json", metadata)
-        print(f"Running {project.name}; host PID {host.process.pid}", flush=True)
+        print(f"{'Attached to' if attached else 'Running'} {project.name}; "
+              f"host PID {host_pid}", flush=True)
         while host.process.poll() is None:
             try:
                 event = host.pop_event(lambda event: True, timeout=.2)
@@ -164,5 +266,8 @@ def main(project: Path) -> int:
         pass
     finally:
         save(state_path, state)
-        host.close()
+        try:
+            host.close(close_host=owned and args.close_host_on_exit)
+        except TypeError:
+            host.close()
     return 0

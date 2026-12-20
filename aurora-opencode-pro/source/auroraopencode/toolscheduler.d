@@ -113,6 +113,9 @@ public bool parallelTool(const ref OpenCodeToolCall call)
     return nativeOperationReadOnly(call.name, call.arguments) || call.name == "calculate" || call.name == "read" || call.name == "glob" || call.name == "grep" ||
         call.name == "dshell" || call.name == "view_image" || call.name == "process" ||
         call.name == "checksum" ||
+        // Read-only conversation/scheduler inspection never touches the
+        // workspace. It must not split an otherwise independent read lane.
+        call.name == "read_plan" || call.name == "read_history" || call.name == "tool_status" ||
         // Pure network I/O never touches the workspace, so it must not hold the
         // workspace writer lease: a fetch or search used to block every other
         // tool in the same checkout, in this conversation and in any other.

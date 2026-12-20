@@ -126,10 +126,15 @@ new copy is running.
 **Agent rule.** Reuse one `live_host.py` runtime for the whole task. Check for
 an existing host/control port before launching; never start a fresh visible host
 for each check or kill/relaunch it in a loop. Inspect through the control
-channel (`screenshot`, `snapshot`) or `aurora-host-headless --render`; use
-`--replace PID` only for one announced, controlled relaunch after host changes.
-Reserve `--no-single-instance --no-activate --start-minimized` for disposable
-tests, not for the development window.
+channel (`screenshot`, `snapshot`) or `aurora-host-headless --render`. Live
+controller restarts attach to the existing host (`live_scene_app` preserves the
+host PID and window); changing app/runtime source must not relaunch the visible
+window. If runtime source differs from the running host, the live runner raises
+`LiveWorkflowViolation` instead of replacing the window—fix the live-update or
+hot-module/controller path rather than relaunching. `--replace PID` is only for
+an explicitly requested migration/maintenance action, not normal live
+development. Reserve `--no-single-instance --no-activate --start-minimized` for
+disposable tests, not for the development window.
 
 A live window is protected from external force termination, refuses a
 `HWND_TOPMOST`/`WS_EX_TOPMOST` pin, and ignores OS-level mouse and keyboard

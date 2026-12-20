@@ -72,6 +72,7 @@ class FileDialogOverlay : PopupOverlay
 
     override bool dismissPopupForPointer(Point globalPoint, MouseButton button)
     {
+        dismiss();
         return true;
     }
 }
@@ -86,10 +87,18 @@ class FileDialogPanel : VBox
     private ListView _shortcuts;
     private ListView _files;
     private Label _status;
+    private IconButton _closeButton;
+    private Button _upButton;
+    private Button _homeButton;
+    private Button _refreshButton;
+    private Button _cancelButton;
+    private Button _acceptButton;
     private FileDialogEntry[] _entries;
     private string[] _shortcutPaths;
     private string _currentDirectory;
     private string _selectedPath;
+    private string _pendingOverwritePath;
+    private string _focusTarget;
     private bool _allowPanelDrag;
     private bool _draggingDialog;
     private Point _lastDragPosition;
@@ -114,17 +123,17 @@ class FileDialogPanel : VBox
         _titleLabel = _header.add(new Label(dialogTitle()));
         _titleLabel.setScale(2);
         _titleLabel.layoutHints().flex = 1.0;
-        auto closeButton = _header.add(new IconButton(IconKind.close));
-        closeButton.onClick = delegate() { cancel(); };
+        _closeButton = _header.add(new IconButton(IconKind.close));
+        _closeButton.onClick = delegate() { cancel(); };
 
         auto navigation = add(new HBox(6));
         navigation.layoutHints().preferredHeight = 40;
-        auto upButton = navigation.add(new Button("Up", IconKind.up));
-        upButton.onClick = delegate() { goUp(); };
-        auto homeButton = navigation.add(new Button("Home", IconKind.home));
-        homeButton.onClick = delegate() { goHome(); };
-        auto refreshButton = navigation.add(new Button("Refresh", IconKind.refresh));
-        refreshButton.onClick = delegate() { refresh(); };
+        _upButton = navigation.add(new Button("Up", IconKind.up));
+        _upButton.onClick = delegate() { goUp(); };
+        _homeButton = navigation.add(new Button("Home", IconKind.home));
+        _homeButton.onClick = delegate() { goHome(); };
+        _refreshButton = navigation.add(new Button("Refresh", IconKind.refresh));
+        _refreshButton.onClick = delegate() { refresh(); };
         _pathField = navigation.add(new TextField());
         _pathField.layoutHints().flex = 1.0;
         _pathField.onSubmitted = delegate() { submitPath(); };
@@ -164,11 +173,11 @@ class FileDialogPanel : VBox
         _nameField = footer.add(new TextField(defaultFileName()));
         _nameField.layoutHints().flex = 1.0;
         _nameField.onSubmitted = delegate() { accept(); };
-        auto cancelButton = footer.add(new Button("Cancel"));
-        cancelButton.onClick = delegate() { cancel(); };
-        auto acceptButton = footer.add(new Button(acceptLabel(), acceptIcon()));
-        acceptButton.setAccent(true);
-        acceptButton.onClick = delegate() { accept(); };
+        _cancelButton = footer.add(new Button("Cancel"));
+        _cancelButton.onClick = delegate() { cancel(); };
+        _acceptButton = footer.add(new Button(acceptLabel(), acceptIcon()));
+        _acceptButton.setAccent(true);
+        _acceptButton.onClick = delegate() { accept(); };
 
         if (_options.selectFolders)
         {
@@ -199,15 +208,152 @@ class FileDialogPanel : VBox
         if (_options.selectFolders)
         {
             _files.requestFocus();
+            _focusTarget = "files";
             return;
         }
         if (_options.mode == FileDialogMode.save)
         {
             _nameField.requestFocus();
             _nameField.selectAll();
+            _focusTarget = "name";
         }
         else
+        {
             _files.requestFocus();
+            _focusTarget = "files";
+        }
+    }
+
+    string focusTargetName() const @safe pure nothrow @nogc
+    {
+        return _focusTarget;
+    }
+
+    string focusedControlName() const
+    {
+        if (_nameField.focused()) return "name";
+        if (_pathField.focused()) return "path";
+        if (_files.focused()) return "files";
+        if (_shortcuts.focused()) return "shortcuts";
+        if (_acceptButton.focused()) return "accept";
+        if (_cancelButton.focused()) return "cancel";
+        if (_closeButton.focused()) return "close";
+        if (_upButton.focused()) return "up";
+        if (_homeButton.focused()) return "home";
+        if (_refreshButton.focused()) return "refresh";
+        return "";
+    }
+
+    private static string conciseName(string path)
+    {
+        const name = baseName(path);
+        return name.length > 0 ? name : path;
+    }
+
+    string currentDirectory() const @safe pure nothrow @nogc
+    {
+        return _currentDirectory;
+    }
+
+    string titleText() const
+    {
+        return toUTF8(_titleLabel.text());
+    }
+
+    string pathText() const
+    {
+        return _pathField.textUtf8();
+    }
+
+    string nameText() const
+    {
+        return _nameField.textUtf8();
+    }
+
+    string statusText() const
+    {
+        return toUTF8(_status.text());
+    }
+
+    string selectedPathText() const @safe pure nothrow @nogc
+    {
+        return _selectedPath;
+    }
+
+    bool overwritePending() const @safe pure nothrow @nogc
+    {
+        return _pendingOverwritePath.length > 0;
+    }
+
+    string acceptButtonText() const
+    {
+        return toUTF8(_acceptButton.text());
+    }
+
+    int entryCount() const @safe pure nothrow @nogc
+    {
+        return cast(int) _entries.length;
+    }
+
+    string[] entryNames() const
+    {
+        string[] names;
+        names.reserve(_entries.length);
+        foreach (entry; _entries)
+            names ~= entry.name;
+        return names;
+    }
+
+    void setPathText(string text)
+    {
+        _pathField.setText(text, false);
+        clearOverwriteConfirmation();
+    }
+
+    void setNameText(string text)
+    {
+        _nameField.setText(text, false);
+        clearOverwriteConfirmation();
+    }
+
+    void submitDialogPath() { submitPath(); }
+    void acceptDialog() { accept(); }
+    void cancelDialog() { cancel(); }
+    void activateDialogEntry(int index) { activateEntry(index); }
+
+    void focusPathField()
+    {
+        _pathField.requestFocus();
+        _pathField.selectAll();
+    }
+
+    void focusNameField()
+    {
+        _nameField.requestFocus();
+        _nameField.selectAll();
+    }
+
+    Rect dialogControlRect(string name)
+    {
+        Widget widget;
+        switch (name)
+        {
+            case "path": widget = _pathField; break;
+            case "name": widget = _nameField; break;
+            case "files": widget = _files; break;
+            case "shortcuts": widget = _shortcuts; break;
+            case "accept": widget = _acceptButton; break;
+            case "cancel": widget = _cancelButton; break;
+            case "close": widget = _closeButton; break;
+            case "up": widget = _upButton; break;
+            case "home": widget = _homeButton; break;
+            case "refresh": widget = _refreshButton; break;
+            default: return Rect.init;
+        }
+        if (widget is null) return Rect.init;
+        const origin = widget.globalOrigin();
+        const b = widget.bounds();
+        return Rect(origin.x, origin.y, b.width, b.height);
     }
 
     protected override void onPaint(ref Canvas canvas)
@@ -381,12 +527,13 @@ class FileDialogPanel : VBox
 
     private void navigate(string candidate)
     {
+        clearOverwriteConfirmation();
         const path = resolvePath(candidate);
         try
         {
             if (!directoryExists(path))
             {
-                _status.setText("Not a directory: " ~ path);
+                _status.setText("Not a directory: " ~ conciseName(path));
                 return;
             }
 
@@ -420,7 +567,7 @@ class FileDialogPanel : VBox
         }
         catch (Exception error)
         {
-            _status.setText("Cannot open directory: " ~ error.msg);
+            _status.setText("Cannot open directory: " ~ conciseName(path));
         }
     }
 
@@ -440,6 +587,7 @@ class FileDialogPanel : VBox
 
     private void updateSelection(int index)
     {
+        clearOverwriteConfirmation();
         if (index < 0 || index >= cast(int) _entries.length)
         {
             _selectedPath = "";
@@ -472,6 +620,7 @@ class FileDialogPanel : VBox
 
     private void submitPath()
     {
+        clearOverwriteConfirmation();
         const path = resolvePath(_pathField.textUtf8());
         if (directoryExists(path))
         {
@@ -492,7 +641,7 @@ class FileDialogPanel : VBox
             if (name.length > 0) _nameField.setText(name, false);
             return;
         }
-        _status.setText("Path not found: " ~ path);
+        _status.setText("Path not found: " ~ conciseName(path));
     }
 
     private void accept()
@@ -527,7 +676,7 @@ class FileDialogPanel : VBox
         }
         if (_options.mode == FileDialogMode.open && !fileExists(path))
         {
-            _status.setText("File does not exist: " ~ path);
+            _status.setText("File does not exist: " ~ conciseName(path));
             return;
         }
         if (_options.mode == FileDialogMode.save)
@@ -535,11 +684,31 @@ class FileDialogPanel : VBox
             const parent = dirName(path);
             if (parent.length == 0 || !directoryExists(parent))
             {
-                _status.setText("Folder does not exist: " ~ parent);
+                _status.setText("Folder does not exist: " ~ conciseName(parent));
                 return;
             }
+            if (fileExists(path))
+            {
+                if (_pendingOverwritePath != path)
+                {
+                    _pendingOverwritePath = path;
+                    _acceptButton.setText("Overwrite");
+                    _status.setText("File exists: " ~ conciseName(path) ~
+                        " — press Overwrite to replace");
+                    return;
+                }
+            }
         }
+        clearOverwriteConfirmation();
         if (onAccepted !is null) onAccepted(path);
+    }
+
+    private void clearOverwriteConfirmation()
+    {
+        if (_pendingOverwritePath.length == 0) return;
+        _pendingOverwritePath = "";
+        if (_acceptButton !is null)
+            _acceptButton.setText(acceptLabel());
     }
 
     private void cancel()

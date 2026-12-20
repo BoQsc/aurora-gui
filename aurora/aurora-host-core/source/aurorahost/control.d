@@ -9,9 +9,10 @@ import aurorahost.scene : applyScene, describeScene, loadScene,
     NodeInfo, NodeRegistry, parseCanvasCommands, parseTabItems;
 import aurorahost.scene_icon : decodeIcon, sceneIconPath;
 import aurorahost.surface : SurfaceInfo;
-import aurora : ContextMenu, FileDialogMode, FileDialogOptions, GuiWindow, Key,
-    MouseButton, Point, Rect, Size, TextEditor, Theme, UiTestDriver, Widget,
-    runFileDialogWindow;
+import aurora : ContextMenu, FileDialogMode, FileDialogOptions,
+    FileDialogOverlay, FileDialogPanel, GuiWindow, Key, MouseButton, Point, Rect,
+    Size, TextEditor, Theme, UiTestDriver, Widget, runFileDialogWindow,
+    showFileDialog;
 import aurora.image : RgbaImage, decodeIcoImage;
 import core.sync.mutex : Mutex;
 import core.thread : Thread;
@@ -54,6 +55,7 @@ class ControlServer
     private HostTooltip _tooltip;
     private string _tooltipNode;
     private MonoTime _tooltipShownAt;
+    private FileDialogOverlay _fileDialogOverlay;
 
     this(GuiWindow window, NodeRegistry registry, string scenePath)
     {
@@ -627,6 +629,30 @@ class ControlServer
                     break;
                 case "fileDialog":
                     fileDialog(requestId, document);
+                    break;
+                case "showFileDialog":
+                    showFileDialogOverlay(requestId, document);
+                    break;
+                case "dismissFileDialog":
+                    dismissFileDialogOverlay(requestId);
+                    break;
+                case "fileDialogState":
+                    fileDialogState(requestId);
+                    break;
+                case "fileDialogSetText":
+                    fileDialogSetText(requestId, document);
+                    break;
+                case "fileDialogSubmit":
+                    fileDialogSubmit(requestId);
+                    break;
+                case "fileDialogAccept":
+                    fileDialogAccept(requestId);
+                    break;
+                case "fileDialogCancel":
+                    fileDialogCancel(requestId);
+                    break;
+                case "fileDialogActivate":
+                    fileDialogActivate(requestId, document);
                     break;
                 case "click":
                     click(requestId, document);
@@ -1719,6 +1745,163 @@ class ControlServer
         if (accepted)
             extra["path"] = JSONValue(path);
         respond(id, true, null, extra);
+    }
+
+    private FileDialogPanel activeFileDialogPanel()
+    {
+        if (_fileDialogOverlay is null) return null;
+        return cast(FileDialogPanel) _fileDialogOverlay.content();
+    }
+
+    private void emitFileDialogResult(bool accepted, string path)
+    {
+        JSONValue[string] event;
+        event["event"] = JSONValue("fileDialogResult");
+        event["accepted"] = JSONValue(accepted);
+        if (accepted) event["path"] = JSONValue(path);
+        emit("EVENT", event);
+    }
+
+    private void showFileDialogOverlay(long id, JSONValue document)
+    {
+        const mode = optionalString(document, "mode", "open");
+        enforce(mode == "open" || mode == "save",
+            "mode must be 'open' or 'save'");
+        if (_fileDialogOverlay !is null)
+        {
+            auto previous = _fileDialogOverlay;
+            _fileDialogOverlay = null;
+            previous.dismiss();
+        }
+        FileDialogOptions options;
+        options.mode = mode == "save" ? FileDialogMode.save : FileDialogMode.open;
+        options.title = optionalString(document, "title",
+            mode == "save" ? "Save File" : "Open File");
+        options.initialPath = optionalString(document, "initialPath", "");
+        options.defaultFileName = optionalString(document, "defaultFileName", "");
+        options.acceptLabel = optionalString(document, "acceptLabel",
+            mode == "save" ? "Save" : "Open");
+        const width = optionalInt(document, "width", 760);
+        const height = optionalInt(document, "height", 540);
+        enforce(width >= 520 && width <= 2000 && height >= 380 && height <= 1600,
+            "file dialog size must be 520..2000 x 380..1600");
+        options.preferredSize = Size(cast(int) width, cast(int) height);
+        FileDialogOverlay overlay;
+        overlay = showFileDialog(_window.root, options,
+            delegate(string path)
+            {
+                if (_fileDialogOverlay is overlay) _fileDialogOverlay = null;
+                emitFileDialogResult(true, path);
+            },
+            delegate()
+            {
+                if (_fileDialogOverlay is overlay) _fileDialogOverlay = null;
+                emitFileDialogResult(false, "");
+            });
+        if (overlay is null)
+            throw new Exception("file dialog overlay unavailable");
+        _fileDialogOverlay = overlay;
+        JSONValue[string] extra;
+        extra["open"] = JSONValue(true);
+        respond(id, true, null, extra);
+    }
+
+    private void dismissFileDialogOverlay(long id)
+    {
+        if (_fileDialogOverlay !is null)
+            _fileDialogOverlay.dismiss();
+        JSONValue[string] extra;
+        extra["open"] = JSONValue(false);
+        respond(id, true, null, extra);
+    }
+
+    private void fileDialogState(long id)
+    {
+        const overlay = _fileDialogOverlay;
+        JSONValue[string] extra;
+        extra["open"] = JSONValue(overlay !is null);
+        if (overlay is null)
+        {
+            respond(id, true, null, extra);
+            return;
+        }
+        auto panel = activeFileDialogPanel();
+        if (panel is null)
+            throw new Exception("file dialog panel unavailable");
+        const panelRect = overlay.panelRect();
+        const origin = overlay.globalOrigin();
+        extra["panel"] = rectValue(Rect(origin.x + panelRect.x,
+            origin.y + panelRect.y, panelRect.width, panelRect.height));
+        extra["title"] = JSONValue(panel.titleText());
+        extra["directory"] = JSONValue(panel.currentDirectory());
+        extra["path"] = JSONValue(panel.pathText());
+        extra["name"] = JSONValue(panel.nameText());
+        extra["status"] = JSONValue(panel.statusText());
+        extra["selectedPath"] = JSONValue(panel.selectedPathText());
+        extra["acceptButton"] = JSONValue(panel.acceptButtonText());
+        extra["focused"] = JSONValue(panel.focusedControlName());
+        extra["focusTarget"] = JSONValue(panel.focusTargetName());
+        extra["overwritePending"] = JSONValue(panel.overwritePending());
+        extra["entryCount"] = JSONValue(cast(long) panel.entryCount());
+        JSONValue[] entryNames;
+        foreach (name; panel.entryNames())
+            entryNames ~= JSONValue(name);
+        extra["entries"] = JSONValue(entryNames);
+        JSONValue[string] rects;
+        foreach (name; ["path", "name", "files", "shortcuts", "accept",
+                "cancel", "close", "up", "home", "refresh"])
+            rects[name] = rectValue(panel.dialogControlRect(name));
+        extra["rects"] = JSONValue(rects);
+        respond(id, true, null, extra);
+    }
+
+    private void fileDialogSetText(long id, JSONValue document)
+    {
+        auto panel = activeFileDialogPanel();
+        if (panel is null)
+            throw new Exception("no file dialog is open");
+        const field = optionalString(document, "field", "path");
+        const text = optionalString(document, "text", "");
+        if (field == "path")
+            panel.setPathText(text);
+        else if (field == "name")
+            panel.setNameText(text);
+        else
+            throw new Exception("field must be 'path' or 'name'");
+        respond(id, true);
+    }
+
+    private void fileDialogSubmit(long id)
+    {
+        auto panel = activeFileDialogPanel();
+        if (panel is null) throw new Exception("no file dialog is open");
+        panel.submitDialogPath();
+        respond(id, true);
+    }
+
+    private void fileDialogAccept(long id)
+    {
+        auto panel = activeFileDialogPanel();
+        if (panel is null) throw new Exception("no file dialog is open");
+        panel.acceptDialog();
+        respond(id, true);
+    }
+
+    private void fileDialogCancel(long id)
+    {
+        auto panel = activeFileDialogPanel();
+        if (panel is null) throw new Exception("no file dialog is open");
+        panel.cancelDialog();
+        respond(id, true);
+    }
+
+    private void fileDialogActivate(long id, JSONValue document)
+    {
+        auto panel = activeFileDialogPanel();
+        if (panel is null) throw new Exception("no file dialog is open");
+        const index = optionalInt(document, "index", -1);
+        panel.activateDialogEntry(cast(int) index);
+        respond(id, true);
     }
 
     private void click(long id, JSONValue document)

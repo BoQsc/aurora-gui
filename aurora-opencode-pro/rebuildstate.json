@@ -1,16 +1,16 @@
 {
   "status": "ok",
   "phase": "relaunching",
-  "reason": "Deploy the tracked request-reminders button/dialog/editor and publish from committed 43d1df0 source.",
+  "reason": "Deploy committed 4b960eb autonomy policy: corrective visibility/progress feedback resumes active work, prompt forbids offloading routine steps, tests pass.",
   "command": "dub build --build=release",
   "exe": "C:\\Users\\windows10\\Documents\\github_repositories\\aurora-gui\\aurora-opencode-pro\\aurora-opencode-pro.exe",
   "dir": "C:\\Users\\windows10\\Documents\\github_repositories\\aurora-gui\\aurora-opencode-pro",
-  "startedAt": "2026-12-19 18:29:22.0222988 UTC",
-  "finishedAt": "2026-12-19 18:30:32.9557197 UTC",
-  "durationMs": 70933,
+  "startedAt": "2026-12-19 21:05:11.6303817 UTC",
+  "finishedAt": "2026-12-19 21:06:18.1897992 UTC",
+  "durationMs": 66559,
   "exitCode": 0,
   "errors": [],
   "publishStatus": "published",
-  "publishDetail": "Published and publicly verified aurora-opencode-pro.exe to Forge project fg_698edca9f4704bcc (5ec8e7889f15).",
+  "publishDetail": "Published and publicly verified aurora-opencode-pro.exe to Forge project fg_698edca9f4704bcc (71a16320043d).",
   "publishLog": "C:\\Users\\windows10\\Documents\\github_repositories\\aurora-gui\\aurora-opencode-pro\\publish.log"
 }

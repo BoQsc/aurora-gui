@@ -59,10 +59,32 @@ def wait_for(predicate, label, timeout=8.0):
     raise RuntimeError(message)
 
 
+def live_state():
+    try:
+        return json.loads((BASE / "state.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
 def is_open():
-    panel = bounds("palette-panel")
-    editor = bounds("notepad-text")
-    return int(editor["y"]) >= int(panel["y"]) + int(panel["height"]) + 4
+    return bool(live_state().get("palette_open"))
+
+
+def is_dialog_open():
+    return bool(live_state().get("file_dialog_open"))
+
+
+def dialog_state():
+    return request("fileDialogState")
+
+
+def click_dialog_control(name):
+    rect = dialog_state()["rects"][name]
+    request(
+        "uiClick",
+        x=int(rect["x"]) + int(rect["width"]) // 2,
+        y=int(rect["y"]) + int(rect["height"]) // 2,
+    )
 
 
 def wait_open():
@@ -71,6 +93,25 @@ def wait_open():
 
 def wait_closed():
     wait_for(lambda: not is_open(), "palette closed")
+
+
+def wait_dialog_closed():
+    wait_for(
+        lambda: not is_dialog_open() and not dialog_state().get("open"),
+        "file dialog closed",
+    )
+
+
+def ensure_window():
+    request("restoreWindow")
+
+    def designed_size():
+        window = request("status").get("window", {})
+        return int(window.get("width", 0)) == 1180 and int(window.get("height", 0)) == 780
+
+    if not designed_size():
+        request("resize", width=1180, height=780)
+        wait_for(designed_size, "designed Notepad window size")
 
 
 def open_palette():
@@ -85,10 +126,15 @@ def open_palette():
     )
 
 
-def snap(name):
+def snap(name, width=None, height=None):
     ppm = BASE / f"{name}.ppm"
     png = BASE / f"{name}.png"
-    request("screenshot", path=str(ppm))
+    fields = {"path": str(ppm)}
+    if width is not None:
+        fields["width"] = int(width)
+    if height is not None:
+        fields["height"] = int(height)
+    request("screenshot", **fields)
     Image.open(ppm).convert("RGB").save(png)
     ppm.unlink(missing_ok=True)
     return png
@@ -97,12 +143,18 @@ def snap(name):
 def main():
     live = json.loads((BASE / "live.json").read_text(encoding="utf-8"))
     wait_for(lambda: "palette-panel" in texts(), "palette scene nodes")
+    ensure_window()
     assert live.get("reloadError", "") == "", f"live reload error: {live}"
     assert request("layoutAudit", width=1180, height=780)["issues"] == []
     if is_open():
         x, y = center("palette-close")
         request("uiClick", x=x, y=y)
     wait_closed()
+    if is_dialog_open():
+        request("dismissFileDialog")
+    if dialog_state().get("open"):
+        request("dismissFileDialog")
+    wait_dialog_closed()
     snap("focus-unfocused")
     request("setText", node="notepad-path", text="notes.txt", notify=True)
     wait_for(
@@ -132,17 +184,38 @@ def main():
     request("setText", node="palette-search", text="sv", notify=True)
     wait_for(lambda: "Enter runs Save File" in texts().get("palette-status", ""),
              "fuzzy sv -> Save File")
-    assert int(bounds("palette-panel")["height"]) == 178
+    wait_for(lambda: int(bounds("palette-panel")["height"]) == 178,
+             "one-result palette height")
     assert request("layoutAudit", width=1180, height=780)["issues"] == []
 
-    # Keyboard flow: type "save", press Enter, palette closes and saves.
+    # Keyboard flow: type "save", press Enter, palette opens the Save dialog.
     request("setText", node="palette-search", text="save", notify=True)
     wait_for(lambda: "Enter runs Save File" in texts().get("palette-status", ""),
              "save top match")
     request("key", node="palette-search", key="enter", kind="down")
-    wait_for(lambda: "Saved notes.txt" in texts().get("notepad-file-status", ""),
-             "Enter ran Save File")
+    wait_for(
+        lambda: is_dialog_open()
+        and dialog_state().get("open")
+        and dialog_state().get("title") == "Save File",
+        "Save dialog opened from palette",
+    )
     wait_closed()
+    click_dialog_control("accept")
+    wait_for(
+        lambda: "Saved notes.txt" in texts().get("notepad-file-status", "")
+        and not is_dialog_open()
+        or dialog_state().get("overwritePending"),
+        "Save dialog accepted or requested overwrite",
+    )
+    if dialog_state().get("overwritePending"):
+        assert dialog_state().get("acceptButton") == "Overwrite"
+        click_dialog_control("accept")
+    wait_for(
+        lambda: "Saved notes.txt" in texts().get("notepad-file-status", "")
+        and not is_dialog_open(),
+        "Save dialog confirmed",
+    )
+    wait_dialog_closed()
     state = json.loads((BASE / "state.json").read_text(encoding="utf-8"))
     assert state.get("recent_commands", [""])[0] == "file.save", state
 
@@ -153,7 +226,8 @@ def main():
     request("setText", node="palette-search", text="zzzz", notify=True)
     wait_for(lambda: "No matching commands" in texts().get("palette-status", ""),
              "no-results state")
-    assert int(bounds("palette-panel")["height"]) == 132
+    wait_for(lambda: int(bounds("palette-panel")["height"]) == 132,
+             "compact no-results palette height")
     assert request("layoutAudit", width=900, height=600)["issues"] == []
     snap("palette-empty")
 
@@ -167,9 +241,21 @@ def main():
     )
     x, y = center("palette-result-0")
     request("uiClick", x=x, y=y)
-    wait_for(lambda: "Opened notes.txt" in texts().get("notepad-file-status", ""),
-             "clicking result ran Open File")
+    wait_for(
+        lambda: is_dialog_open()
+        and dialog_state().get("open")
+        and dialog_state().get("title") == "Open File",
+        "Open dialog opened from palette",
+    )
     wait_closed()
+    request("fileDialogSetText", field="name", text="notes.txt")
+    click_dialog_control("accept")
+    wait_for(
+        lambda: "Opened notes.txt" in texts().get("notepad-file-status", "")
+        and not is_dialog_open(),
+        "Open dialog confirmed",
+    )
+    wait_dialog_closed()
     state = json.loads((BASE / "state.json").read_text(encoding="utf-8"))
     assert state.get("recent_commands", [])[:2] == ["file.open", "file.save"], state
 
