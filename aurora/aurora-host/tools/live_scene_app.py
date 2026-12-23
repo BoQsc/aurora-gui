@@ -20,13 +20,9 @@ import sys
 import time
 import types
 
-from host_session import AttachedHost, Host
+from host_session import AttachedHost, Host, LiveWorkflowViolation
 
 AURORA = Path(__file__).resolve().parents[2]
-
-
-class LiveWorkflowViolation(RuntimeError):
-    """Raised when a live development host would be relaunched instead of kept alive."""
 
 
 def runtime_executable() -> Path:
@@ -115,6 +111,19 @@ def attach_existing(output: Path):
         return None, None
 
 
+def refuse_if_live_host_running(output: Path,
+                                purpose: str = "verification") -> None:
+    existing, metadata = attach_existing(output)
+    if existing is None:
+        return
+    existing.close(close_host=False)
+    host_pid = (metadata or {}).get("hostPid", "unknown")
+    raise LiveWorkflowViolation(
+        f"live development host (PID {host_pid}) is already running; "
+        f"refusing to launch or close a {purpose} host while live "
+        "development is active")
+
+
 def save(path: Path, value: dict) -> None:
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(value, indent=2), encoding="utf-8")
@@ -147,6 +156,10 @@ def main(project: Path) -> int:
     parser.add_argument("--close-host-on-exit", action="store_true",
                         help="explicit cleanup for disposable runs; normal live development keeps the host")
     args = parser.parse_args()
+    if args.close_host_on_exit and not args.minimized:
+        raise LiveWorkflowViolation(
+            "live development violation: --close-host-on-exit is reserved for "
+            "disposable minimized runs; refusing to close the live host")
     output = project / "build"
     output.mkdir(exist_ok=True)
     state_dir = args.state_dir or output

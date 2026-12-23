@@ -117,6 +117,7 @@ int main()
 
     // Compact mode keeps the settled flow: prose text followed by its compact
     // activity disclosure containing the round's Thinking.
+    root.setExperimentalChatRedesignForTesting(true);
     root.newChatForTesting();
     root.addConversationForTesting(["user"], ["Do the work"]);
     root.appendToolRequestTurnForTesting("First thought", "call-1", "read",

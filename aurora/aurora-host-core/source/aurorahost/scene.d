@@ -1597,7 +1597,8 @@ class NodeRegistry
             event.modifiers = modifiers;
             if (kind == "down")
                 return editor.onKeyDown(event);
-            return editor.onKeyUp(event);
+            editor.onKeyUp(event);
+            return true;
         }
         if (auto editor = cast(TextEditor) *widget)
         {
@@ -1607,7 +1608,8 @@ class NodeRegistry
             event.modifiers = modifiers;
             if (kind == "down")
                 return editor.onKeyDown(event);
-            return editor.onKeyUp(event);
+            editor.onKeyUp(event);
+            return true;
         }
         if (auto target = *widget)
         {

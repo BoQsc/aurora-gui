@@ -308,10 +308,10 @@ int main()
         to!string(stableOffset) ~ " to " ~ to!string(view.scrollY()));
     writeln("An active answer streams without moving a scrolled-up reader");
 
-    // Classic transcript opt-out: a height change above the reader (a tool row
+    // Classic transcript default: a height change above the reader (a tool row
     // expanding) must not slide the row they are reading. The virtualized
     // presenter only corrects its own measured window; this covers the classic
-    // path the setting keeps available.
+    // transcript path.
     root.setExperimentalChatRedesignForTesting(false);
     root.newChatForTesting();
     auto toolOutput = appender!string();

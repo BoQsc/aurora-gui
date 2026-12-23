@@ -16,7 +16,13 @@ TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 from host_session import AttachedHost, Host
-from live_scene_app import LiveWorkflowViolation, build_host, runtime_executable, runtime_update_violation
+from live_scene_app import (
+    LiveWorkflowViolation,
+    build_host,
+    refuse_if_live_host_running,
+    runtime_executable,
+    runtime_update_violation,
+)
 
 
 def free_port() -> int:
@@ -116,9 +122,31 @@ def main() -> int:
         # Attaching directly never creates, closes, or replaces the host window.
         attached = AttachedHost(port, executable=exe, host_pid=host_pid, timeout=2.0)
         assert attached.request("status")["renderer"] == "Vulkan"
+        try:
+            attached.close(close_host=True)
+            raise AssertionError("AttachedHost.close(close_host=True) did not refuse")
+        except LiveWorkflowViolation:
+            pass
         attached.close(close_host=False)
         assert host.process.poll() is None
         assert host.request("status")["renderer"] == "Vulkan"
+
+        try:
+            refuse_if_live_host_running(build, "contract fixture")
+            raise AssertionError("live host guard did not refuse a verification fixture")
+        except LiveWorkflowViolation as error:
+            assert str(host_pid) in str(error), error
+        assert host.process.poll() is None
+        assert host.request("status")["renderer"] == "Vulkan"
+        host.disposable = False
+        try:
+            host.close(close_host=True)
+            raise AssertionError("non-disposable Host.close was allowed")
+        except LiveWorkflowViolation:
+            pass
+        assert host.process.poll() is None
+        assert host.request("status")["renderer"] == "Vulkan"
+        host.disposable = True
 
         def launch_controller() -> subprocess.Popen:
             child = subprocess.Popen(
@@ -171,8 +199,8 @@ def main() -> int:
 
         print(
             "PASS live workflow: attach keeps host PID stable; controller kill/restart "
-            f"reattached without relaunch (host pid={host_pid}); stale runtime raised "
-            "LiveWorkflowViolation with host untouched"
+            f"reattached without relaunch (host pid={host_pid}); close buttons/helpers "
+            "refuse live hosts; stale runtime raised LiveWorkflowViolation with host untouched"
         )
         return 0
     finally:

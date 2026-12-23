@@ -744,6 +744,7 @@ private OpenCodeToolDef updatePlanToolDefinition()
     if (!false)
         return OpenCodeToolDef("update_plan",
             "Record or update one advisory plan after investigating: a short flat checklist of user-visible outcomes. " ~
+            "For a large objective, record the general approach and whole scope before local steps, and plan the class of fix rather than one-off patches. " ~
             "Reuse stable ids; rows keep the order you list them in. Omitted rows persist unless plan_mode is full. " ~
             "Revise it when unexpected work appears. Completion is validated against the tools you ran, " ~
             "not receipt IDs; run an accepted check before marking a verify outcome completed, " ~

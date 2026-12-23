@@ -344,7 +344,8 @@ public string goalPromptBlock(const ref ChatSession session)
 public string goalContinuationInstruction(const ref ChatSession session)
 {
     auto instruction = goalContinuationHeader(session) ~
-        "The user outcome remains open. Continue from the recorded scope, evidence and dependencies; assess delivery when it is achieved.";
+        "The user outcome remains open. Continue from the recorded scope, evidence and dependencies; assess delivery when it is achieved. " ~
+        "If a symptom or local defect appears, widen it to the general cause and generalize the fix and its checks.";
     if (goalIsOpenEnded(session.goal)) instruction ~= openEndedGoalInstruction;
     return instruction;
 }
@@ -371,7 +372,7 @@ public string goalResumeInstruction(const ref ChatSession session)
     return text;
 }
 
-public enum openEndedGoalInstruction = " This is an open-ended goal: explore multiple real scenarios and alternatives, record at least two distinct exploration probes with concrete tool evidence, and before calling goal_complete include exploration[] and satisfaction{goal, met, assessment, evidence}. Do not exclude known limitations or scope boundaries as outside scope; resolve them or record an evidenced user-approved dependency.";
+public enum openEndedGoalInstruction = " This is an open-ended goal: explore multiple real scenarios and alternatives, record at least two distinct exploration probes with concrete tool evidence, and before calling goal_complete include exploration[] and satisfaction{goal, met, assessment, evidence}. Probes must cite distinct observation, action or check receipts; repeating one receipt or citing only edits is not independent exploration. A goal phrased as an ongoing process (\"keep improving ... until ...\") stays active while its stated stopping condition has not been reached: one incremental change, or the fact that no blocker was encountered, is not completion. Do not exclude known limitations or scope boundaries as outside scope; resolve them or record an evidenced user-approved dependency.";
 
 /// How many prose-only turns the goal may spend without a useful tool action.
 /// Codex suppresses the next automatic continuation when a continuation turn
@@ -721,7 +722,9 @@ private bool declaresScopeExclusion(string text)
         `\bnot\s+(?:in|within|part\s+of)\s+(?:the\s+|this\s+|our\s+)?(?:goal\s+|task\s+)?scope\b|` ~
         `\b(?:not\s+part\s+of|excluded\s+from)\s+(?:the\s+|this\s+)?(?:goal|scope|task)\b|` ~
         `\b(?:documented|remaining)\s+boundar(?:y|ies)\b|` ~
-        `\b(?:known|remaining|documented)\s+limitations?\b`;
+        `\b(?:known|remaining|documented)\s+limitations?\b|` ~
+        `\b(?:in|within|for|on|across)\s+(?:the\s+|this\s+|our\s+)?(?:already\s+)?(?:verified|tested|exercised|checked|covered|reviewed|probed|observed|inspected|targeted|sampled|attempted)\s+(?:[\w-]+\s+){0,2}(?:scope|path|flow|scenario|scenarios|case|cases|area|areas|workspace|workflow|surface|range|portion|subset|slice|window|route|app|program|project|implementation|change|changes)\b|` ~
+        `\b(?:for|within|in)\s+(?:the\s+|this\s+)?(?:verified|exercised|tested)\s+(?:scope|path|flow|case|scenario)\b`;
     foreach (found; matchAll(plain, regex(pattern)))
     {
         const position = found.pre.length;
@@ -731,6 +734,25 @@ private bool declaresScopeExclusion(string text)
         return true;
     }
     return false;
+}
+
+/// A continuous "start/keep <verb>ing ... until <condition>" goal names an
+/// ongoing process whose stopping condition advances it to the next phase. A
+/// completion assessment that admits the condition was never encountered or
+/// needed reports the process is still running, so the goal remains active.
+private bool declaresUnmetProcessCondition(string goal, string text)
+{
+    const g = goal.toLower.replace("*", "").replace("_", " ").splitLines.join(" ");
+    const loop = matchFirst(g, regex(
+        `\b(?:start|begin|keep|continue|always|never\s+stop)\s+\w+ing\b[^.;\n]{0,160}\buntil\b|` ~
+        `\b(?:keep|continue)\s+(?:to\s+)?(?:working|going|running)\b[^.;\n]{0,120}\buntil\b`)).length > 0;
+    if (!loop) return false;
+    const plain = text.toLower.replace("*", "").replace("_", " ").splitLines.join(" ");
+    enum pattern =
+        `\b(?:no|nothing)\b[^.;\n]{0,70}\b(?:roadblock|blocker|blocking\s+issue|violation|failure|defect|trigger|obstacle)\b[^.;\n]{0,50}\b(?:was|were|is|are|has\s+been|have\s+been|got|been)?\s*(?:encountered|hit|found|observed|needed|required|occurred|reached|reported)\b|` ~
+        `\b(?:did\s+not|didn't|never|not)\s+(?:hit|hits|encounter|encountered|find|found|observe|observed|reach|reached|run\s+into)\b[^.;\n]{0,50}\b(?:roadblock|blocker|violation|failure|defect|trigger|obstacle)\b|` ~
+        `\bwithout\s+(?:hitting|encountering|finding|reaching|a|any)\b[^.;\n]{0,50}\b(?:roadblock|blocker|violation|failure|defect|trigger|obstacle)\b`;
+    return matchFirst(plain, regex(pattern)).length > 0;
 }
 
 private string openEndedGoalError(const ref ChatSession session,
@@ -747,6 +769,7 @@ private string openEndedGoalError(const ref ChatSession session,
             "what was observed, and successful tool-call IDs.";
     bool[string] probeKeys;
     bool[string] explorationEvidence;
+    bool[string] exploratoryEvidence;
     foreach (entry; exploration.array)
     {
         if (entry.type != JSONType.object)
@@ -768,7 +791,11 @@ private string openEndedGoalError(const ref ChatSession session,
             auto recordedProof = id in recorded;
             if (recordedProof is null)
                 return "Exploration probe evidence '" ~ id ~ "' is not a successful recorded result on the active task.";
-            if (exploratoryProof(*recordedProof)) useful = true;
+            if (exploratoryProof(*recordedProof))
+            {
+                useful = true;
+                exploratoryEvidence[id] = true;
+            }
             explorationEvidence[id] = true;
         }
         if (!useful)
@@ -777,8 +804,8 @@ private string openEndedGoalError(const ref ChatSession session,
     }
     if (probeKeys.length < minProbes)
         return "Open-ended goals require at least 2 distinct exploration probes, each recording a different question and probe.";
-    if (explorationEvidence.length < minProbes)
-        return "Exploration probes must cite at least 2 distinct successful evidence IDs rather than repeating one receipt.";
+    if (exploratoryEvidence.length < minProbes)
+        return "Exploration probes must cite at least 2 distinct successful evidence IDs from observation, action or check results rather than repeating one receipt; edits do not establish independent exploration.";
 
     auto satisfaction = "satisfaction" in value.object;
     if (satisfaction is null || satisfaction.type != JSONType.object)
@@ -825,6 +852,10 @@ private string openEndedGoalError(const ref ChatSession session,
     if (declaresScopeExclusion(assessmentContext))
         return "Open-ended goals cannot close by excluding a known limitation or part of the goal as outside scope. " ~
             "Resolve that boundary, or record an explicit user-approved scope decision or evidenced dependency first.";
+    if (declaresUnmetProcessCondition(session.goal, assessmentContext))
+        return "This process goal stays active while its stated stopping condition has not been reached. " ~
+            "An incremental change or an admission that no roadblock/violation was encountered is not completion; " ~
+            "continue improving the program toward the goal's condition, or record an evidenced user-approved dependency.";
     return "";
 }
 

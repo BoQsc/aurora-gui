@@ -58,13 +58,19 @@ int main()
     root.streamContentForTesting("The chat now groups work beneath each request. Full activity remains available.");
     root.finishStreamForTesting();
     foreach (_; 0 .. 3) { root.tickTree(0.02); assert(driver.paint()); }
+    assert(find(root, "oc-activity-batch") is null,
+        "Classic non-compact transcript must be on by default");
+    assert(root.messageCountForTesting() == 8 && root.toolMessageCountForTesting() == 3);
+    window.saveScreenshot("build/chat-classic-default.ppm");
+    // Compact activity groups remain available as an explicit opt-in.
+    root.setExperimentalChatRedesignForTesting(true);
+    foreach (_; 0 .. 3) { root.tickTree(0.02); assert(driver.paint()); }
     assert(find(root, "oc-activity-batch") !is null,
-        "Compact chronological transcript must be on by default");
+        "Compact activity opt-in did not create its activity rows");
     assert(find(root, "oc-turn-work") is null, "Outer turn container remains");
     assert(find(root, "oc-timeline-commentary") is null, "A duplicate commentary projection remains");
     assert(root.messageCountForTesting() == 8 && root.toolMessageCountForTesting() == 3);
-    window.saveScreenshot("build/chat-compact-default.ppm");
-    // The classic transcript remains available as an explicit opt-out.
+    window.saveScreenshot("build/chat-compact-optin.ppm");
     root.setExperimentalChatRedesignForTesting(false);
     foreach (_; 0 .. 3) { root.tickTree(0.02); assert(driver.paint()); }
     assert(find(root, "oc-activity-batch") is null &&

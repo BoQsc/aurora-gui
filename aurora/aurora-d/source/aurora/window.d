@@ -210,6 +210,7 @@ final class GuiWindow : WidgetHost, NativeWindowSink
     private Widget _dragTarget;
     private Widget _nativeScrollSource;
     private bool _nativeFocused = true;
+    private bool _syntheticPointerActive;
     private Widget _lastClickTarget;
     private MouseButton _lastClickButton;
     private long _lastClickTime;
@@ -1323,6 +1324,30 @@ final class GuiWindow : WidgetHost, NativeWindowSink
 
     override void onNativeEvent(ref Event event)
     {
+        if (event.synthetic)
+        {
+            if (event.type == EventType.mouseMove || event.type == EventType.mouseDown ||
+                event.type == EventType.mouseUp || event.type == EventType.mouseWheel)
+                _syntheticPointerActive = true;
+            else if (event.type == EventType.mouseLeave)
+            {
+                _syntheticPointerActive = false;
+                handleMouseLeave();
+                return;
+            }
+        }
+        else if (_syntheticPointerActive)
+        {
+            // Deterministic control input (e.g. uiMove/hover checks) owns the
+            // logical pointer until a synthetic leave or a real click/wheel.
+            // Late native moves/leaves from the shared desktop must not clear
+            // the synthetic hover or tooltip timer.
+            if (event.type == EventType.mouseMove || event.type == EventType.mouseLeave)
+                return;
+            if (event.type == EventType.mouseDown || event.type == EventType.mouseUp ||
+                event.type == EventType.mouseWheel)
+                _syntheticPointerActive = false;
+        }
         if (event.type == EventType.mouseMove || event.type == EventType.mouseDown ||
             event.type == EventType.mouseUp || event.type == EventType.mouseWheel)
         {

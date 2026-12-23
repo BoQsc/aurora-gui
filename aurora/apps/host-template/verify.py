@@ -16,7 +16,7 @@ import time
 PROJECT = Path(__file__).resolve().parent
 AURORA = PROJECT.parents[1]
 sys.path.insert(0, str(AURORA / "aurora-host/tools"))
-from live_scene_app import build_host
+from live_scene_app import LiveWorkflowViolation, build_host, refuse_if_live_host_running
 
 
 def request(port, command, **fields):
@@ -64,6 +64,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", type=Path)
     args = parser.parse_args()
+    refuse_if_live_host_running(PROJECT / "build", "verification fixture")
     exe = args.host or build_host()
     fixture = Path(tempfile.mkdtemp(prefix=".host-check-", dir=AURORA / "apps")).resolve()
     output = PROJECT / "build"
@@ -74,6 +75,15 @@ def main():
     try:
         for name in ("run.py", "app.py", "scene.json"):
             shutil.copy2(PROJECT / name, fixture / name)
+        scene_path = fixture / "scene.json"
+        fixture_scene = json.loads(scene_path.read_text(encoding="utf-8"))
+        window = fixture_scene.get("window")
+        if isinstance(window, dict):
+            window["title"] = str(window.get("title", "Aurora app")) + " (verification fixture)"
+            for node in fixture_scene.get("root", {}).get("children", []):
+                if isinstance(node, dict) and node.get("id") == "app-titlebar":
+                    node["text"] = window["title"]
+        scene_path.write_text(json.dumps(fixture_scene), encoding="utf-8")
         process = subprocess.Popen([sys.executable, "-B", str(fixture / "run.py"),
             "--host", str(exe), "--minimized"], stdout=log, stderr=subprocess.STDOUT,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
@@ -152,4 +162,8 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except LiveWorkflowViolation as error:
+        print(f"verify refused: {error}", file=sys.stderr)
+        raise SystemExit(2)

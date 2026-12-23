@@ -1,0 +1,12 @@
+{
+  "id": "aurora-host-gui-programs",
+  "title": "Aurora Host GUI programs",
+  "description": "Explicit reminder that Aurora Host can be used for making GUI programs",
+  "order": 105,
+  "enabled": true,
+  "match": {
+    "keywords": ["gui program", "gui app", "gui software", "gui tool", "desktop program", "desktop app", "windows program", "windows app", "aurora host gui", "aurora-host gui"],
+    "recentUserMessages": 24
+  },
+  "text": "Reminder: Aurora Host can be used for making GUI programs. Aurora Host (host runtime, host-core, live scenes, and host apps) is a valid toolkit for building GUI programs, desktop apps, and Windows GUIs — not only quick GUIs. When asked to make a GUI program or desktop app, check whether the Aurora Host project exists in the sibling aurora checkout (for example C:\\Users\\windows10\\Documents\\github_repositories\\aurora-gui\\aurora, or ../aurora next to this workspace) and prefer it (host scenes via aurora-host / aurora-host-core, or the host-template generator scripts/new_app.py) instead of starting a new standalone GUI stack. Read its README.md and HOST-TEMPLATE.md before implementing. If the project is not present, say so instead of guessing paths."
+}

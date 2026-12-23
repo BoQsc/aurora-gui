@@ -1,25 +1,28 @@
 # Chat presentation
 
-## Default: compact chronological transcript; classic is opt-in
+## Default: classic non-compact transcript; compact activity groups are opt-in
 
-The compact chronological transcript is the default presentation: original
-assistant prose stays in message order at the chat edge, and settled tools and
-reasoning fold into a compact activity disclosure between prose updates. The
-final answer remains the last prose row. Plain conversations get no empty
-activity disclosure.
+The classic non-compact transcript is the default presentation: original
+assistant thinking and prose, original collapsible tool groups, and the
+latest-action tail behavior. No compact activity disclosure wraps these rows.
+Unrelated correctness and history fixes remain in place.
 
-Settings includes **Compact activity groups in chat**, on by default, persisted
+Settings includes **Compact activity groups in chat**, off by default, persisted
 as `experimentalChatRedesign`. Switching immediately rebuilds the presentation
-without altering stored messages, branches or versions. The layout retains
-compact activity disclosures, nested Thinking indentation and the lighter
-background for first-level expanded activity. Disabling it restores the classic
-transcript with intrinsic row visibility and normal tool-group behavior, and
-removes presentation-only reasoning copies from search routing.
+without altering stored messages, branches or versions. Enabling it opts into
+the compact chronological transcript: original assistant prose stays in message
+order at the chat edge, and settled tools and reasoning fold into a compact
+activity disclosure between prose updates. The final answer remains the last
+prose row. Plain conversations get no empty activity disclosure. The compact
+layout retains nested Thinking indentation and the lighter background for
+first-level expanded activity; disabling it restores intrinsic row visibility
+and normal tool-group behavior, and removes presentation-only reasoning copies
+from search routing.
 
-Settings schema version 6 migrates installations from earlier builds — which
-persisted `experimentalChatRedesign: false` by default — to the compact default
-once. An explicit classic opt-out saved by version 6 is preserved on later
-loads.
+Settings schema version 7 returns installations to the classic transcript
+default once. Version 6 builds persisted `experimentalChatRedesign: true` for
+everyone by default, so that old default migrates back. An explicit compact
+opt-in saved by version 7 is preserved on later loads.
 
 ## Experimental: chronological conversation
 

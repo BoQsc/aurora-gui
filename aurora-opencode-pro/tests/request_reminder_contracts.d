@@ -191,6 +191,83 @@ int main()
     require(activeRequestReminders(unrelated, "C:/repo/other").length == 0,
         "Aurora Host profile leaked into an unrelated request");
 
+    // Quick Windows GUI requests should point at the sibling aurora project's
+    // Aurora Host, and an aurora-gui workspace activates the same reminder.
+    ChatSession guiSession;
+    ChatMessage guiMessage;
+    guiMessage.id = "request-quick-gui";
+    guiMessage.role = "user";
+    guiMessage.content = "Make a quick GUI for Windows to rename files in bulk.";
+    guiSession.messages ~= guiMessage;
+    guiSession.activeLeafId = guiMessage.id;
+    auto guiReminders = activeRequestReminders(guiSession, "C:/repo/other");
+    require(guiReminders.length == 1 &&
+        guiReminders[0].id == "aurora-host-quick-gui",
+        "quick GUI reminder did not activate for a quick Windows GUI request");
+    require(guiReminders[0].text.indexOf("Aurora Host") >= 0 &&
+        guiReminders[0].text.indexOf("aurora-gui") >= 0 &&
+        guiReminders[0].text.indexOf("quick GUIs for Windows") >= 0,
+        "quick GUI reminder does not name Aurora Host and the sibling aurora project");
+
+    ChatSession guiWorkspaceSession;
+    guiWorkspaceSession.contract.workspace = "C:/repo/aurora-gui/aurora";
+    auto guiWorkspaceReminders = activeRequestReminders(guiWorkspaceSession,
+        guiWorkspaceSession.contract.workspace);
+    require(guiWorkspaceReminders.length == 1 &&
+        guiWorkspaceReminders[0].id == "aurora-host-quick-gui",
+        "quick GUI reminder did not activate in an aurora-gui workspace");
+
+    // A request about making GUI programs should carry the explicit reminder
+    // that Aurora Host can be used for making GUI programs.
+    ChatSession guiProgramSession;
+    ChatMessage guiProgramMessage;
+    guiProgramMessage.id = "request-gui-program";
+    guiProgramMessage.role = "user";
+    guiProgramMessage.content = "I need to make GUI programs for Windows that rename files in bulk.";
+    guiProgramSession.messages ~= guiProgramMessage;
+    guiProgramSession.activeLeafId = guiProgramMessage.id;
+    auto guiProgramReminders = activeRequestReminders(guiProgramSession, "C:/repo/other");
+    require(guiProgramReminders.length == 1 &&
+        guiProgramReminders[0].id == "aurora-host-gui-programs",
+        "GUI program reminder did not activate for a GUI programs request");
+    require(guiProgramReminders[0].text.indexOf(
+        "Aurora Host can be used for making GUI programs") >= 0,
+        "GUI program reminder does not explicitly state that Aurora Host can be used for making GUI programs");
+    auto guiProgramViews = inspectRequestReminders(guiProgramSession, "C:/repo/other");
+    auto guiProgramView = findReminderView(guiProgramViews, "aurora-host-gui-programs");
+    require(guiProgramView.source == "built-in" && guiProgramView.active,
+        "GUI program reminder is not reported as an active built-in reminder");
+
+    // Asking how reminders are created, edited, or managed should surface the
+    // built-in guide with storage locations, JSON fields, and UI entry points.
+    ChatSession reminderGuideSession;
+    ChatMessage reminderGuideMessage;
+    reminderGuideMessage.id = "request-reminder-guide";
+    reminderGuideMessage.role = "user";
+    reminderGuideMessage.content = "How do I create, edit, and manage reminders?";
+    reminderGuideSession.messages ~= reminderGuideMessage;
+    reminderGuideSession.activeLeafId = reminderGuideMessage.id;
+    auto reminderGuideReminders = activeRequestReminders(reminderGuideSession,
+        "C:/repo/other");
+    require(reminderGuideReminders.length == 1 &&
+        reminderGuideReminders[0].id == "request-reminder-howto",
+        "reminder guide did not activate for a reminder management request");
+    auto reminderGuideText = reminderGuideReminders[0].text;
+    require(reminderGuideText.indexOf("assets/reminders") >= 0 &&
+        reminderGuideText.indexOf(".aurora") >= 0 &&
+        reminderGuideText.indexOf("hostreminder.d") >= 0 &&
+        reminderGuideText.indexOf("registerRequestReminderDefinition") >= 0 &&
+        reminderGuideText.indexOf("Reminders") >= 0 &&
+        reminderGuideText.indexOf("Request reminders") >= 0 &&
+        reminderGuideText.indexOf("APPDATA") >= 0,
+        "reminder guide does not explain where and how reminders are created, edited, and managed");
+    auto reminderGuideViews = inspectRequestReminders(reminderGuideSession,
+        "C:/repo/other");
+    auto reminderGuideView = findReminderView(reminderGuideViews,
+        "request-reminder-howto");
+    require(reminderGuideView.source == "built-in" && reminderGuideView.active,
+        "reminder guide is not reported as an active built-in reminder");
+
     // Editable project-local definitions load live, can be changed between
     // requests, isolate malformed files, and can override a built-in profile.
     const root = buildPath(tempDir(), "aurora-reminders-" ~ randomUUID().toString());

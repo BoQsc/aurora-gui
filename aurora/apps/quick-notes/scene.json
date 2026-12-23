@@ -1,0 +1,125 @@
+{
+  "schemaVersion": 2,
+  "window": {
+    "title": "Quick Notes",
+    "width": 1180,
+    "height": 780,
+    "minWidth": 800,
+    "minHeight": 600,
+    "theme": "dark",
+    "decorated": false
+  },
+  "themeOverrides": {
+    "border": "#8c9aad"
+  },
+  "root": {
+    "id": "root",
+    "type": "column",
+    "background": "$windowBackground",
+    "spacing": 0,
+    "padding": 0,
+    "children": [
+      {
+        "id": "app-titlebar",
+        "type": "titleBar",
+        "text": "Quick Notes",
+        "height": 34
+      },
+      {
+        "type": "row",
+        "flex": 1,
+        "padding": 24,
+        "spacing": 0,
+        "children": [
+          {
+            "type": "spacer",
+            "flex": 1
+          },
+          {
+            "id": "workbench",
+            "type": "column",
+            "width": 720,
+            "spacing": 12,
+            "padding": 24,
+            "radius": 12,
+            "background": "$panelBackground",
+            "children": [
+              {
+                "id": "heading",
+                "type": "label",
+                "text": "Your workspace",
+                "height": 40,
+                "fontSize": 28,
+                "textColor": "$text"
+              },
+              {
+                "id": "intro",
+                "type": "label",
+                "text": "A little room for your next idea.",
+                "height": 24,
+                "textColor": "$textMuted"
+              },
+              {
+                "type": "label",
+                "text": "Workspace name",
+                "height": 24,
+                "textColor": "$text"
+              },
+              {
+                "id": "workspace-name",
+                "type": "textField",
+                "height": 36,
+                "text": "Untitled workspace",
+                "events": [
+                  "change"
+                ]
+              },
+              {
+                "type": "label",
+                "text": "Notes",
+                "height": 24,
+                "textColor": "$text"
+              },
+              {
+                "id": "workspace-notes",
+                "type": "textArea",
+                "flex": 1,
+                "events": [
+                  "change",
+                  "cursor"
+                ]
+              },
+              {
+                "type": "row",
+                "height": 36,
+                "spacing": 16,
+                "children": [
+                  {
+                    "id": "item-count",
+                    "type": "label",
+                    "text": "0 items",
+                    "flex": 1,
+                    "height": 36,
+                    "textColor": "$textMuted"
+                  },
+                  {
+                    "id": "add-item",
+                    "type": "button",
+                    "text": "Add item",
+                    "action": "add-item",
+                    "width": 120,
+                    "height": 36
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "spacer",
+            "flex": 1
+          }
+        ]
+      }
+    ]
+  }
+}

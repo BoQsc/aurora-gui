@@ -13,6 +13,11 @@ Nothing else: no parent-directory search, no recursion, no globs. A monorepo's
 file therefore cannot silently govern a nested project, and a generated tree
 cannot flood the prompt. Empty or unreadable files are skipped silently.
 
+Nested `AGENTS.md` / `AURORA.md` files are still never applied as rules, but
+the separate [workspace orientation](workspace-orientation.md) section lists
+where they live (bounded depth and count) so an agent in a parent or monorepo
+folder can read the guidance for the subproject it is working in.
+
 Each file is capped at 16 KiB. Past the cap the text is cut at a character
 boundary and a visible marker says so, so a truncated file is never mistaken for
 the whole thing.

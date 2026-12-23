@@ -61,6 +61,7 @@ final class UiTestDriver
     {
         Event event;
         event.type = EventType.mouseLeave;
+        event.synthetic = true;
         event.timestampMs = nextTimestamp();
         _window.onNativeEvent(event);
     }
@@ -256,6 +257,7 @@ final class UiTestDriver
         event.preciseGlobalPosition = PointF(_pointer);
         event.hasPrecisePosition = true;
         event.button = button;
+        event.synthetic = true;
         event.timestampMs = nextTimestamp();
         return event;
     }

@@ -1,0 +1,13 @@
+{
+  "id": "aurora-host-quick-gui",
+  "title": "Aurora Host quick GUIs",
+  "description": "Reminder that the sibling aurora project may provide Aurora Host for quick Windows GUIs",
+  "order": 110,
+  "enabled": true,
+  "match": {
+    "workspaceContains": ["aurora-gui"],
+    "keywords": ["quick gui", "quick guis", "quickgui", "quick-gui", "windows gui", "windows guis", "gui for windows", "guis for windows", "desktop gui", "desktop guis", "simple gui", "small gui", "mini gui", "make a gui", "build a gui"],
+    "recentUserMessages": 24
+  },
+  "text": "Reminder: there may be an Aurora Host checkout in the sibling aurora project (for example C:\\Users\\windows10\\Documents\\github_repositories\\aurora-gui\\aurora, or ../aurora next to this workspace) for doing quick GUIs for Windows.\nWhen asked for a quick Windows GUI or desktop app, check whether that Aurora Host project exists and prefer it (host scenes via aurora-host / aurora-host-core, or the host-template generator scripts/new_app.py) instead of starting a new standalone GUI stack. Read its README.md and HOST-TEMPLATE.md before implementing. If the project is not present, say so instead of guessing paths."
+}

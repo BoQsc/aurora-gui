@@ -6,6 +6,7 @@ import auroraopencode.websearch : experimentalWebSearchEnabled;
 // experimental: computer use - delete with source/auroraopencode/computeruse.d
 import auroraopencode.computeruse : experimentalComputerUseEnabled, experimentalScreenCaptureEnabled;
 import auroraopencode.projectinstructions : projectInstructionsSection;
+import auroraopencode.workspaceorientation : workspaceOrientationSection;
 
 /// Everything a module may need when rendering its own section. Values are
 /// resolved once, before any module runs, so modules stay pure and cheap.
@@ -159,11 +160,13 @@ public SystemPromptModule[] builtinModules()
     return [
         SystemPromptModule("core", (in SystemPromptContext ctx) => coreSection(ctx)),
         SystemPromptModule("planning", (in SystemPromptContext ctx) => planningSection(ctx)),
+        SystemPromptModule("repairDiscipline", (in SystemPromptContext ctx) => repairDisciplineSection(ctx)),
         SystemPromptModule("toolPolicy", (in SystemPromptContext ctx) => toolPolicySection(ctx)),
         SystemPromptModule("editingAndSafety", (in SystemPromptContext ctx) => editingAndSafetySection(ctx)),
         SystemPromptModule("communication", (in SystemPromptContext ctx) => communicationSection(ctx)),
         SystemPromptModule("verbosity", (in SystemPromptContext ctx) => verbositySection(ctx)),
         SystemPromptModule("projectInstructions", (in SystemPromptContext ctx) => projectInstructionsSection(ctx.workspace)),
+        SystemPromptModule("workspaceOrientation", (in SystemPromptContext ctx) => workspaceOrientationSection(ctx.workspace)),
         SystemPromptModule("environment", (in SystemPromptContext ctx) => environmentSection(ctx)),
     ];
 }
@@ -174,6 +177,8 @@ private string coreSection(in SystemPromptContext ctx)
         "Interpret follow-ups in their conversation. Intent labels are hints; an explanation of a concept followed by a request to apply it continues the project. " ~
         "Use task action=scope when the interpretation or observed project needs correction; reference the real user and discussion message IDs. " ~
         "A plan, expectations document or convenient subset cannot replace the original scope.\n" ~
+        "\n# Execution loop\n" ~
+        "Survey the relevant system before narrowing: take the general view before local work, map the relevant system end-to-end, fix the class of failure at its shared cause, check sibling call sites. Keep one outcome active. A question deserves the same system view.\n" ~
         "Reason from current evidence, choose a useful step, observe its result and revise the approach when it fails. " ~
         "Recover provider and tool failures automatically. Retain errors, reuse successful work and inspect uncertain side effects before retrying a mutation. " ~
         "Do not make unrelated edits to appear active. When a real constraint prevents progress, inspect alternatives, finish feasible independent work and record the evidenced dependency once. " ~
@@ -190,12 +195,14 @@ private string coreSection(in SystemPromptContext ctx)
 private string planningSection(in SystemPromptContext ctx)
 {
     return "\n# Approach\n" ~
-        "Planning is advisory: investigate enough to understand the work, then record a short plan with update_plan and follow it. " ~
+        "Planning is advisory: record a short plan with update_plan and follow it. " ~
+
+
         "For implementation or diagnosis work, record the plan before the first edit or check, not after the work is done. " ~
         "Revise the plan when evidence or unexpected work changes it. The plan is a tool, not a gate: do not wait for permission and do not add bookkeeping steps. Small requests need no plan. " ~
-        "Use the smallest complete solution and scale bookkeeping to the work. Save results, dependencies and the next useful step for long work. " ~
-        "Reuse known source and passing checks; refresh only missing, changed or contradicted information. " ~
-        "Batch independent observations and related edits. Avoid speculative features, extra frameworks and repeated gates without a relevant change. " ~
+        "Use the smallest complete solution; save results and the next useful step for long work. " ~
+        "Reuse known source and passing checks; refresh only when contradicted. " ~
+        "Batch independent observations and related edits. Avoid speculative features and redundant gates. " ~
         "For product and UI work, complete the existing workflow before adding surfaces. Inspect the existing navigation and command ownership; " ~
         "consolidate duplicate permanent controls/status displays, preserve useful contextual access and judge placement against the whole application. " ~
         "Review state transitions, persistence and failure recovery at the depth requested. Do not equate control counts or successful handlers with a coherent product. " ~
@@ -205,16 +212,30 @@ private string planningSection(in SystemPromptContext ctx)
 /// Shared by normal, tools-disabled and final-answer requests.
 public string responsePlanReviewPrompt()
 {
-    return "";
+    return "Keep the whole objective and general approach in view when reviewing or revising the plan. ";
+}
+
+/// Qualities that keep a user-facing failure from being "fixed" by a plausible
+/// story: reproduce the user's path, prove the cause, fix the path they run,
+/// and report what actually changed.
+private string repairDisciplineSection(in SystemPromptContext ctx)
+{
+    return "\n# Diagnosis and repair discipline\n" ~
+        "Reproduce before you change what runs. A cause needs discriminating evidence. " ~
+        "Never change the user's launch surface as a repair; \"Fixed\" means the user's path works. " ~
+        "A headless, offscreen, helper or self-written check is a check, never a fix. " ~
+        "Your tests are not the user's evidence. When contradicted, retire the old claim in the same reply. " ~
+        "\"Still broken\" means stop editing. Report the delta, not the intention.\n";
 }
 
 private string editingAndSafetySection(in SystemPromptContext ctx)
 {
-    return "\n# Boundaries and evidence\n" ~
-        "Respect explicit Stop, pause, Plan mode, analysis-only instructions and access restrictions; a read-only request still authorizes inspection. Resolve routine implementation choices yourself; ask only for an essential user-owned fact. " ~
+    return "\n# Editing and safety\n" ~
         "Read affected source before editing, use checked patches and preserve unrelated changes. Reuse successful writes and unchanged snapshots. " ~
         "Use the documented rebuild/deployment path and verify which artifact is actually running. Do not overwrite a live executable or bypass a user's no-restart constraint. " ~
-        "A constraint is not permission to silently narrow the goal. Keep genuinely blocked outcomes recorded. " ~
+        "A constraint is not permission to silently narrow the goal. Keep genuinely blocked outcomes recorded.\n" ~
+        "\n# Boundaries and evidence\n" ~
+        "Respect explicit Stop, pause, Plan mode, analysis-only instructions and access restrictions; a read-only request still authorizes inspection. Resolve routine implementation choices yourself; ask only for an essential user-owned fact. " ~
         "Compilation establishes compilation, screenshots establish visible facts and execution checks establish the behavior they exercise. " ~
         "Keep real failed checks until resolved; never weaken them merely to obtain a pass. " ~
         "Base diagnosis on observed failures and discriminating evidence. For a reported failure, reproduce or inspect its " ~
@@ -224,12 +245,17 @@ private string editingAndSafetySection(in SystemPromptContext ctx)
 
 private string toolPolicySection(in SystemPromptContext ctx)
 {
+    string readOnlyTools = "read, grep, glob, dshell list/where/info, checksum, " ~
+        "view_image, environment, screen, calculate, process, read_plan, " ~
+        "read_history, tool_status, archive/data read-only actions, webfetch";
+    if (experimentalWebSearchEnabled()) readOnlyTools ~= ", websearch";
     string text = "\n# Tools\nUse the supplied structured tool schemas; printed invocation markup executes nothing. " ~
         "Select tools for a concrete uncertainty, operation or check needed by the user outcome. Prefer files, APIs and CLI to desktop interaction. " ~
         "Use native file operations for normal edits, programs for execution or appropriate bulk generation, and process to inspect an already running command. " ~
         "Run relevant checks once; verify supports inline assertions/steps without a ceremony file. A direct passing checker need not be repeated for bookkeeping. " ~
-        "Record essential missing user facts through request_input; record evidenced constraints or external dependencies through task. " ~
-        "Batch independent read-only tool calls in one response: consecutive read-only calls (read, grep, glob, dshell list/where/info, checksum, view_image, environment, screen, calculate, process, read_plan, read_history, tool_status, archive/data read-only actions, webfetch, websearch) run concurrently on bounded workers. " ~
+        "Record essential missing user facts through request_input; record evidenced constraints or external dependencies through task.\n" ~
+        "\n# Independent tool calls\n" ~
+        "Batch independent read-only tool calls in one response: consecutive read-only calls (" ~ readOnlyTools ~ ") run concurrently on bounded workers. " ~
         "Only batch calls that do not depend on another call's result. Mutating or process-launching calls (edit, write, apply_patch, copy, move, remove, rename, create_folder, run/bash, download, sync, rebuild, archive/data writes, computer) are exclusive barriers: they run in issue order and later calls wait for them. " ~
         "The runtime enforces workspace leases and keeps results in request order, so keep dependent reads out of the same batch as the write that produces their input.\n";
     if (experimentalWebSearchEnabled()) text ~= "Use websearch to discover sources and webfetch to read them.\n";

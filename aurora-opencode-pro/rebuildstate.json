@@ -1,16 +1,16 @@
 {
   "status": "ok",
   "phase": "relaunching",
-  "reason": "Deploy committed 4b960eb autonomy policy: corrective visibility/progress feedback resumes active work, prompt forbids offloading routine steps, tests pass.",
+  "reason": "Restore the classic noncompact chat transcript as the default (settings schema v7 migration) and update related tests/docs.",
   "command": "dub build --build=release",
   "exe": "C:\\Users\\windows10\\Documents\\github_repositories\\aurora-gui\\aurora-opencode-pro\\aurora-opencode-pro.exe",
   "dir": "C:\\Users\\windows10\\Documents\\github_repositories\\aurora-gui\\aurora-opencode-pro",
-  "startedAt": "2026-12-19 21:05:11.6303817 UTC",
-  "finishedAt": "2026-12-19 21:06:18.1897992 UTC",
-  "durationMs": 66559,
+  "startedAt": "2026-12-23 17:06:44.1670648 UTC",
+  "finishedAt": "2026-12-23 17:08:25.0370854 UTC",
+  "durationMs": 100869,
   "exitCode": 0,
   "errors": [],
-  "publishStatus": "published",
-  "publishDetail": "Published and publicly verified aurora-opencode-pro.exe to Forge project fg_698edca9f4704bcc (71a16320043d).",
+  "publishStatus": "failed",
+  "publishDetail": "Publishing with installed runtime required: MSVCR120.dll",
   "publishLog": "C:\\Users\\windows10\\Documents\\github_repositories\\aurora-gui\\aurora-opencode-pro\\publish.log"
 }

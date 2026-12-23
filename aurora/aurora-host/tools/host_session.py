@@ -15,11 +15,16 @@ ROOT = Path(__file__).resolve().parents[1]
 EXE = Path(os.environ.get("AURORA_HOST_EXE", ROOT / "aurora-host.exe"))
 
 
+class LiveWorkflowViolation(RuntimeError):
+    """Raised when a live development host would be closed or relaunched."""
+
+
 class Host:
     def __init__(self, scene: Path, exe: Path = EXE, watch: bool = False,
                  minimized: bool = True, extra_args: tuple[str, ...] = (),
                  disposable: bool = True) -> None:
         self.exe = exe
+        self.disposable = bool(disposable)
         arguments = [str(exe), "--run", str(scene), "--control"]
         if disposable:
             arguments.append("--allow-termination")
@@ -139,6 +144,10 @@ class Host:
                 self.errors.append(line)
 
     def close(self, close_host: bool = True) -> None:
+        if close_host and not self.disposable:
+            raise LiveWorkflowViolation(
+                "refusing to close a non-disposable live-development host; "
+                "only disposable test hosts may be closed by helpers")
         if close_host and self.process.poll() is None:
             try:
                 self.request("close")
@@ -281,11 +290,10 @@ class AttachedHost:
                 self.errors.append(line)
 
     def close(self, close_host: bool = False) -> None:
-        if close_host and self.process.poll() is None:
-            try:
-                self.request("close")
-            except Exception:
-                pass
+        if close_host:
+            raise LiveWorkflowViolation(
+                "attaching to a live host never closes or relaunches it; "
+                "leave the host running and detach only")
         self.process.alive = False
         # Do not close the makefile wrappers here: the reader thread may be
         # blocked inside readline holding the stream lock, and closing it from

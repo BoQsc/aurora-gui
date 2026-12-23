@@ -170,6 +170,8 @@ struct Event
     int clickCount = 1;
     /** Set when the OS generated this press as a native double-click. */
     bool nativeDoubleClick;
+    /** True for deterministic input synthesized by UiTestDriver rather than the OS. */
+    bool synthetic;
     long timestampMs;
     double deltaSeconds = 0.0;
 

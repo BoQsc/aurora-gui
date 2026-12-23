@@ -914,6 +914,108 @@ int main()
             openArgs(exploration, scopeExcluded)).indexOf("outside scope") >= 0,
             "open-ended goal closed with a self-declared scope exclusion");
 
+        // Reported premature completion: a continuous improvement goal
+        // ("start improving ... until ...") was closed after one small edit,
+        // citing one repeated exploratory receipt plus an edit, narrowing the
+        // assessment to "the exercised path"/"the verified scope", and
+        // admitting the stated stopping condition was never encountered.
+        ChatSession processGoal;
+        processGoal.id = "ongoing-improvement-goal";
+        processGoal.goal = "So let's start improving the program until we hit roadblock or violate restart of the live development program then try to resolve the path of live development so it never happens again to violate.";
+        processGoal.goalStatus = "active";
+        processGoal.taskStatus = "active";
+        processGoal.contract.id = "ongoing-task";
+        processGoal.contract.intent = "implementation";
+        processGoal.contract.currentIntent = "implementation";
+        processGoal.contract.goal = processGoal.goal;
+        processGoal.contract.requestedOutcome = processGoal.goal;
+        processGoal.objective = processGoal.goal;
+        appendLinked(processGoal, msg("user", processGoal.goal));
+        ChatMessage processEdit = msg("tool", "Changed the live scene and controller");
+        processEdit.toolName = "edit";
+        processEdit.toolArgs = `{"filePath":"scene.d"}`;
+        processEdit.toolCallId = "process-edit";
+        processEdit.workspaceChanged = true;
+        appendLinked(processGoal, processEdit);
+        ChatMessage processRead = msg("tool", "Observed the reload scenario");
+        processRead.toolName = "read";
+        processRead.toolArgs = `{"filePath":"probe.txt"}`;
+        processRead.toolCallId = "process-read";
+        appendLinked(processGoal, processRead);
+        ChatMessage processRun = msg("tool", "Exercised the live development path");
+        processRun.toolName = "run";
+        processRun.toolArgs = `{"program":"python","args":["-c","print(1)"]}`;
+        processRun.toolCallId = "process-run";
+        appendLinked(processGoal, processRun);
+
+        require(goalIsOpenEnded(processGoal.goal),
+            "the reported continuous improvement goal was not open-ended");
+        require(goalPromptBlock(processGoal).indexOf("ongoing process") >= 0,
+            "the open-ended goal prompt omitted the ongoing-process stopping condition");
+
+        string processArgs(string explorationJson, string satisfactionJson)
+        {
+            auto args = parseJSON(`{"summary":"Improved the live development path toward the goal.","evidence":["process-edit"]}`);
+            args["exploration"] = parseJSON(explorationJson);
+            args["satisfaction"] = parseJSON(satisfactionJson);
+            return args.toString();
+        }
+
+        const twoProbes = `[` ~
+            `{"question":"Does live development preserve the host?","probe":"Attached read-only and reloaded scene and controller live","observation":"Host PID stayed the same and state was preserved","evidence":["process-read"]},` ~
+            `{"question":"Does verify refuse a live host?","probe":"Ran the verifier while the live host was running","observation":"verify refused and the host stayed responsive","evidence":["process-run"]}` ~
+            `]`;
+        const repeatedReceipt = `[` ~
+            `{"question":"Does live reload keep state?","probe":"Edited live and reloaded","observation":"PID and state preserved","evidence":["process-edit","process-run"]},` ~
+            `{"question":"Does verify refuse the live host?","probe":"Ran verify while live","observation":"verify refused","evidence":["process-run"]},` ~
+            `{"question":"Does removal hit zero?","probe":"Removed items until zero","observation":"Button disabled at zero","evidence":["process-run"]}` ~
+            `]`;
+        const repeatedSatisfaction = `{"goal":"` ~ processGoal.goal ~ `","met":true,` ~
+            `"assessment":"Improved the app live and verified the path.","evidence":["process-read","process-run"]}`;
+        require(assessedGoalCompletion(processGoal, processArgs(repeatedReceipt, repeatedSatisfaction))
+            .indexOf("distinct successful evidence") >= 0,
+            "one repeated exploratory receipt plus an edit satisfied open-ended exploration");
+
+        const narrowed = `{"goal":"` ~ processGoal.goal ~ `","met":true,` ~
+            `"assessment":"Delivered a live improvement while the host stayed alive; the outcome is achievable within the exercised live-development path and the verified scope.",` ~
+            `"evidence":["process-read","process-run"]}`;
+        require(assessedGoalCompletion(processGoal, processArgs(twoProbes, narrowed))
+            .indexOf("outside scope") >= 0,
+            "a process goal closed by narrowing its scope to the exercised path and verified scope");
+
+        const reportedNarrowed = `{"goal":"` ~ processGoal.goal ~ `","met":true,` ~
+            `"assessment":"Delivered a live improvement while the host stayed alive, so no restart violation was encountered or needed in the exercised live-development path. No unresolved roadblock remains in the verified scope.",` ~
+            `"evidence":["process-read","process-run"]}`;
+        require(assessedGoalCompletion(processGoal, processArgs(twoProbes, reportedNarrowed))
+            .indexOf("stopping condition") >= 0,
+            "the reported narrowed process assessment was accepted");
+
+        const notReached = `{"goal":"` ~ processGoal.goal ~ `","met":true,` ~
+            `"assessment":"Delivered an incremental live improvement and confirmed the verifier refuses during live development; no restart violation was encountered or needed.",` ~
+            `"evidence":["process-read","process-run"]}`;
+        require(assessedGoalCompletion(processGoal, processArgs(twoProbes, notReached))
+            .indexOf("stopping condition") >= 0,
+            "a continuous improvement goal closed while its stopping condition was never reached");
+
+        const reached = `{"goal":"` ~ processGoal.goal ~ `","met":true,` ~
+            `"assessment":"Hit the live reload roadblock that restarted the host, then fixed the live-development path so reload keeps the same host PID and the guard prevents violations; verified the repair with a current check.",` ~
+            `"evidence":["process-read","process-run"]}`;
+        const reachedError = assessedGoalCompletion(processGoal, processArgs(twoProbes, reached));
+        require(reachedError.length == 0,
+            "a process goal whose stopping condition was reached and resolved was rejected: " ~ reachedError);
+
+        // Settlement must refuse the reported call and leave the goal active.
+        OpenCodeEvent prematureProcess;
+        prematureProcess.toolName = "goal_complete";
+        prematureProcess.toolCallId = "call-premature-process";
+        ToolResultPolicy processPolicy;
+        const refusedProcess = settleToolResult(processGoal, prematureProcess,
+            processArgs(repeatedReceipt, repeatedSatisfaction), processPolicy);
+        require(refusedProcess.message.failed &&
+            refusedProcess.message.content.indexOf("distinct successful evidence") >= 0 &&
+            processGoal.goalStatus == "active" && processGoal.taskStatus == "active",
+            "premature process-goal completion was accepted or closed the goal: " ~ refusedProcess.message.content);
+
         foreach (definitions; [nativeOnlyToolDefinitions(), builtinToolDefinitions()])
             foreach (tool; definitions)
                 if (tool.name == "goal_complete")

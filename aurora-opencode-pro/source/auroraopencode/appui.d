@@ -80,6 +80,7 @@ import auroraopencode.systemprompt : promptVerbosityDirective,
     promptVerbosityLabel, promptVerbosityNames, rebuildModule, responsePlanReviewPrompt,
     setSystemPromptModules, systemPromptGeneration;
 import auroraopencode.projectinstructions : projectInstructionsSignature;
+import auroraopencode.workspaceorientation : workspaceOrientationSignature;
 // experimental: computer use - delete with source/auroraopencode/computeruse.d
 import auroraopencode.computeruse :
     experimentalComputerUseEnabled, experimentalScreenCaptureEnabled, setScreenCaptureSetting, experimentalImageHistoryLimit,
@@ -28818,6 +28819,10 @@ private void pollButtonSuggestionRequest()
         // instead of leaving the session on a stale one.
         key.put('|');
         key.put(projectInstructionsSignature(workspace));
+        // Nested guidance files and the workspace layout are also prompt
+        // inputs, so changing one must refresh the cached prompt too.
+        key.put('|');
+        key.put(workspaceOrientationSignature(workspace));
         if (_systemPromptCache.length > 0 && key.data == _systemPromptCacheKey)
             return _systemPromptCache;
         auto rendered = buildSystemPrompt(nativeOnly, workspace, platform,
