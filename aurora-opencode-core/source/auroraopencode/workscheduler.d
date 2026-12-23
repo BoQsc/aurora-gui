@@ -7,6 +7,7 @@ import core.time : MonoTime, msecs;
 import std.path : buildNormalizedPath;
 import std.string : toLower;
 import auroraopencode.checkout : checkoutIdentity;
+import auroraopencode.uipriority : demoteBackgroundThread;
 
 public abstract class WorkItem
 {
@@ -161,6 +162,7 @@ public final class WorkScheduler
     // queued cancellation or a queue deadline from returning a terminal result.
     private void watchQueue()
     {
+        demoteBackgroundThread();
         while (true)
         {
             WorkItem[] abandoned;
@@ -209,6 +211,7 @@ public final class WorkScheduler
 
     private void run()
     {
+        demoteBackgroundThread();
         while (true)
         {
             _mutex.lock();

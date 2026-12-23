@@ -22,6 +22,8 @@ DUB = os.environ.get("DUB", "dub")
 COMPILER = os.environ.get("DC", "dmd")
 PYTHON = sys.executable
 EXE = APP / "build" / "aurora-opencode-lite-v2-standalone.exe"
+HOST_IMAGE = APP / "build" / "aurora-opencode-lite-v2-host.exe"
+CONTROL_PORT = os.environ.get("AURORA_LITE_CONTROL_PORT", "8792")
 
 
 def run(command: list[object], timeout: int = 1800) -> None:
@@ -51,8 +53,26 @@ def build_settings_module() -> None:
          "--out", str(APP / "build" / "settings.dll")])
 
 
-def standalone_running() -> bool:
-    return running_image_at(EXE)
+LIVE_IMAGES = (
+    EXE,
+    HOST_IMAGE,
+    APP / "build" / "aurora-opencode-lite-v2.exe",
+)
+
+
+def host_running() -> bool:
+    return any(running_image_at(path) for path in LIVE_IMAGES)
+
+
+def live_preflight() -> bool:
+    try:
+        run([PYTHON, "-B", "tools/live_v2_check.py", "--port", CONTROL_PORT])
+        return True
+    except subprocess.CalledProcessError:
+        print("Start the live host with `python -B tools/run_live.py "
+              "--watch` and keep it open, or use `--full` when no Lite host "
+              "is running.", file=sys.stderr, flush=True)
+        return False
 
 
 def controller_running() -> bool:
@@ -243,27 +263,27 @@ def main() -> int:
     full = "--full" in sys.argv
     if sum((live, dev, full)) > 1:
         raise RuntimeError("choose one of --live, --dev, or --full")
-    if standalone_running():
-        if full:
-            raise RuntimeError(
-                "standalone is running; full verification would rebuild the "
-                "locked EXE. Use `python verify.py` for the live check, or "
-                "stop the host at an explicit restart point.")
-        if not live and not dev:
-            print("standalone running; selecting the live check "
-                  "(controller DLL + scene only).", flush=True)
-            live = True
+    if not (live or dev or full):
+        live = True
+    if host_running() and full:
+        raise RuntimeError(
+            "a live Lite host is running; full verification would rebuild "
+            "the locked EXE and disturb it. Use `python verify.py` for the "
+            "live check, or stop the host at an explicit restart point.")
 
     if live:
-        # Live workflow: update the controller DLL and validate the scene, but
-        # never rebuild the locked standalone EXE or disturb the running host.
+        # Live workflow: validate the running host first, then update the
+        # controller DLL and modules, but never rebuild the locked standalone
+        # EXE or disturb the running host.
+        if not live_preflight():
+            return 1
         run([DUB, "build", "--config=plugin", f"--compiler={COMPILER}"])
         build_conversation_module()
         build_sessions_module()
         build_commands_module()
         build_settings_module()
         run([PYTHON, "-B", "tools/check_no_desktop_automation.py"])
-        run([PYTHON, "-B", "tools/live_v2_check.py"])
+        run([PYTHON, "-B", "tools/live_v2_check.py", "--port", CONTROL_PORT])
         print("Lite live check passed: controller DLL rebuilt and scene "
               "validated; running host untouched.")
         return 0
@@ -271,7 +291,8 @@ def main() -> int:
     if dev:
         # Development must happen against the live host. Refuse to start a
         # minimized test matrix if the live host is absent or already broken.
-        run([PYTHON, "-B", "tools/live_v2_check.py"])
+        if not live_preflight():
+            return 1
     run([DUB, "build", "--config=http-smoke", f"--compiler={COMPILER}"])
     run([DUB, "build", "--config=session-smoke", f"--compiler={COMPILER}"])
     run([PYTHON, "-B", "tests/run_http_smoke.py"])
@@ -280,12 +301,21 @@ def main() -> int:
     build_sessions_module()
     build_commands_module()
     build_settings_module()
-    run([DUB, "build", "--config=host-lite", f"--compiler={COMPILER}"])
+    if running_image_at(HOST_IMAGE):
+        print("live host is using the host image; skipping the host-lite link "
+              "(the running executable is locked).", flush=True)
+    else:
+        run([DUB, "build", "--config=host-lite", f"--compiler={COMPILER}"])
+    run([DUB, "build", "--config=plugin", f"--compiler={COMPILER}"])
     if not controller_running():
         run([DUB, "build", "--config=controller", f"--compiler={COMPILER}"])
     else:
         print("controller is running; using the current executable for tests.",
               flush=True)
+    run([PYTHON, "-B", "tests/run_live_dev_targets_test.py"])
+    run([PYTHON, "-B", "tests/run_run_live_watch_test.py"])
+    run([PYTHON, "-B", "tests/run_verify_guard_test.py"])
+    run([PYTHON, "-B", "tests/run_verify_live_check_test.py"])
     run([PYTHON, "-B", "tests/run_v2_features_test.py"])
     run([PYTHON, "-B", "tests/run_enter_submit_test.py"])
     if not dev:
@@ -314,7 +344,7 @@ def main() -> int:
     if dev:
         # The live PID/window must still be there after every isolated,
         # minimized test. This is the practical "never close the program" check.
-        run([PYTHON, "-B", "tools/live_v2_check.py"])
+        run([PYTHON, "-B", "tools/live_v2_check.py", "--port", CONTROL_PORT])
         print("Lite dev check passed: live host stayed up across minimized tests.")
         return 0
     run([PYTHON, "-B", "tests/run_single_instance_test.py"])
@@ -369,4 +399,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except RuntimeError as error:
+        print(f"verify failed: {error}", file=sys.stderr)
+        raise SystemExit(1)

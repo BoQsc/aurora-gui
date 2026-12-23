@@ -3,6 +3,7 @@ module auroraopencode.opencode_client;
 import auroraopencode.provideradapter : buildChatBody, chatMessageToJson, normalizeSystemMessages,
     WireProjectionCache, requiredToolChoiceRejected, providerImageDataUrl = chatImageDataUrl;
 import auroraopencode.workerbudget : WorkerBudget, providerWorkerBudget;
+import auroraopencode.uipriority : demoteBackgroundThread;
 import auroraopencode.httptransport : AsyncHttpRequest;
 import auroraopencode.latency : RequestLatency, LatencyStage;
 import std.process : environment;
@@ -625,6 +626,7 @@ final class OpenCodeClient
         }
 
         auto worker = new Thread({
+            demoteBackgroundThread();
             scope (exit) _workerBudget.release();
             runChatRequest(messageCopy, toolCopy, model, thinking, requestId,
                 reasoningEffort, thinkingBudgetTokens, llamaCppServer,
@@ -685,6 +687,7 @@ final class OpenCodeClient
         try
         {
             auto worker = new Thread({
+                demoteBackgroundThread();
                 scope (exit) _workerBudget.release();
                 runModelsRequest(requestBaseUrl, requestApiKey, requestSession);
             });

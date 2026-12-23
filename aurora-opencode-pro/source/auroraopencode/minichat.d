@@ -27,6 +27,7 @@ import auroraopencode.core : opencodeAccent, opencodeBorder, opencodeMuted,
     opencodePanel, opencodeText, opencodeTheme;
 import core.sync.mutex : Mutex;
 import core.thread : Thread;
+import auroraopencode.uipriority : demoteBackgroundThread;
 import std.string : strip;
 import std.utf : toUTF8;
 
@@ -237,6 +238,7 @@ final class MiniChatHost
 
     private void threadMain()
     {
+        demoteBackgroundThread();
         auto overlay = new MiniChatOverlay(this);
         overlay.onSubmit = delegate(string text)
         {

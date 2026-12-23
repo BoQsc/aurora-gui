@@ -1000,6 +1000,9 @@ else version (Windows)
         private bool _closed;
         private bool _needsPaint = true;
         private bool _wakePosted;
+        // A worker wake is serviced only after the message pump has delivered
+        // pending input, so background work never runs ahead of input or paint.
+        private bool _servicePending;
         private bool _painting;
         // Per-frame interval in QPC ticks (the session's frame budget). Derived
         // once from QPC frequency; used to pace the render loop to a steady frame
@@ -1273,6 +1276,16 @@ else version (Windows)
                 }
                 if (_closed) break;
 
+                // Pending input was dispatched first. Service background
+                // notifications now so their invalidations are included in
+                // this frame's tick and paint instead of delaying input.
+                if (_servicePending)
+                {
+                    _servicePending = false;
+                    sink.onNativeService();
+                    if (_closed) break;
+                }
+
                 // Tick first so animation state invalidated by the tick can be
                 // included in this same frame instead of the next iteration. Use
                 // QueryPerformanceCounter so smooth scrolling gets an accurate
@@ -1347,7 +1360,7 @@ else version (Windows)
                                 QS_INPUT, MWMO_INPUTAVAILABLE);
                             if (!_closed && waitResult == WAIT_OBJECT_0 &&
                                 serviceEvent !is null)
-                                sink.onNativeService();
+                                _servicePending = true;
                         }
                         // A short drain keeps input/resize responsive between
                         // frames without letting the queue re-arm a spin.
@@ -2153,7 +2166,7 @@ else version (Windows)
                     if (_inSizeMove) paintNow();
                     return 0;
                 case wmAuroraService:
-                    if (!_closed) sink.onNativeService();
+                    if (!_closed) _servicePending = true;
                     return 0;
                 case WM_ERASEBKGND:
                     paintStartupBackground(cast(HDC) wParam);

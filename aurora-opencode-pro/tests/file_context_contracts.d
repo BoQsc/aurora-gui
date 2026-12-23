@@ -213,6 +213,35 @@ void main()
         "A reply link's Open folder targeted '" ~
         root.lastExplorerRevealPathForTesting() ~ "' instead of the file");
     root.dismissPopupForTesting();
+    // A path containing spaces must keep its whole text/target in both the
+    // rendered link and the message menu, and an earlier non-existent
+    // filename-like prose token must not hijack the menu's path.
+    const spacedFile = buildPath(first, "source", "app.d");
+    root.newChatForTesting();
+    root.addConversationForTesting(["user", "assistant"],
+        ["where is it?", "See reddit.com; it lives in `" ~ spacedFile ~ "` right now."]);
+    root.projectTranscriptForTesting();
+    assert(driver.paint());
+    const spacedReply = root.messageCountForTesting() - 1;
+    assert(root.messagePathLinkRectForTesting(spacedReply, spacedFile).width > 0,
+        "a code-span path containing spaces was not turned into a link");
+    root.openMessageContextMenuForTesting(spacedReply);
+    assert(driver.paint());
+    assert(root.invokeOpenContextMenuItemForTesting("Copy absolute path"),
+        "Copy absolute path missing for a spaced path");
+    assert(root.clipboardBufferForTesting() == spacedFile,
+        "Copy absolute path copied '" ~ root.clipboardBufferForTesting() ~
+        "' instead of '" ~ spacedFile ~ "'");
+    root.dismissPopupForTesting();
+    root.captureExplorerRevealForTesting();
+    root.openMessageContextMenuForTesting(spacedReply);
+    assert(driver.paint());
+    assert(root.invokeOpenContextMenuItemForTesting("Open folder"),
+        "Open folder missing for a spaced path");
+    assert(root.lastExplorerRevealPathForTesting() == spacedFile,
+        "A spaced path's Open folder targeted '" ~
+        root.lastExplorerRevealPathForTesting() ~ "' instead of '" ~ spacedFile ~ "'");
+    root.dismissPopupForTesting();
     assert(root.toggleSettingsSectionForTesting("oc-settings-options"));
     auto toggle = cast(CheckBox) find(root, "oc-smart-file-context");
     assert(toggle !is null);

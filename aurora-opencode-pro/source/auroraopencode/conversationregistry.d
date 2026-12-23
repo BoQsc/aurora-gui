@@ -13,6 +13,7 @@ import auroraopencode.workerbudget : WorkerBudget;
 import core.sync.mutex : Mutex;
 import core.sync.condition : Condition;
 import core.thread : Thread;
+import auroraopencode.uipriority : demoteBackgroundThread;
 import core.time : msecs;
 import std.datetime : Clock;
 import std.json : JSONValue, JSONType, parseJSON;
@@ -327,6 +328,7 @@ public final class ConversationRegistry
 
     private void run()
     {
+        demoteBackgroundThread();
         scope (exit) { synchronized (mutex) closed = true; notifyView(); }
         while (true)
         {

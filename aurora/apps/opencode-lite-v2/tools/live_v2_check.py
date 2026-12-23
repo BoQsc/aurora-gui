@@ -2,9 +2,11 @@
 """Validate the already-running v2 host without launching any window or process."""
 from __future__ import annotations
 
+import argparse
 import ctypes
 import json
 import socket
+import sys
 from ctypes import wintypes
 
 PORT = 8792
@@ -46,9 +48,18 @@ def request(sock, buffer, request_id, command):
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=PORT,
+                        help="host control port (default 8792)")
+    args = parser.parse_args()
+    port = args.port if args.port > 0 else PORT
     visible = windows()
     found = [hwnd for hwnd, title in visible if title == TITLE]
-    if len(found) != 1:
+    if len(found) == 0:
+        raise RuntimeError(
+            "no live Aurora OpenCode Lite host window is running; start one "
+            "with `python -B tools/run_live.py --watch` and keep it open")
+    if port == PORT and len(found) != 1:
         raise RuntimeError(f"expected exactly one v2 window, found {len(found)}")
     console_windows = [title for _, title in visible
                        if "aurora-opencode-lite-v2-controller" in
@@ -56,7 +67,13 @@ def main() -> int:
     if console_windows:
         raise RuntimeError(
             f"visible controller console window(s): {console_windows}")
-    sock = socket.create_connection(("127.0.0.1", PORT), timeout=5)
+    try:
+        sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+    except OSError as error:
+        raise RuntimeError(
+            f"live window found but control port {port} is not reachable "
+            f"({error}); start the canonical live session with "
+            "`python -B tools/run_live.py --watch`") from error
     try:
         tree, buffer = request(sock, b"", 1, "tree")
     finally:
@@ -81,4 +98,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except RuntimeError as error:
+        print(f"live v2 check failed: {error}", file=sys.stderr)
+        raise SystemExit(1)

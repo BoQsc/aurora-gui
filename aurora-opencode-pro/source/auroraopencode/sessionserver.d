@@ -34,6 +34,7 @@ import auroraopencode.appui : AgentSessionInfo, OpenCodeRoot;
 import auroraopencode.core : opencodeTheme, setOpencodeStateDirectoryForTesting;
 import core.sync.mutex : Mutex;
 import core.thread : Thread;
+import auroraopencode.uipriority : demoteBackgroundThread;
 import core.time : MonoTime, msecs, seconds;
 import std.conv : to;
 import std.file : exists, getcwd, mkdirRecurse;
@@ -318,6 +319,7 @@ public final class SessionServer
 
     private void readLoop()
     {
+        demoteBackgroundThread();
         try
         {
             foreach (line; stdin.byLine())

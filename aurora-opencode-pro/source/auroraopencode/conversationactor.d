@@ -53,6 +53,7 @@ import auroraopencode.imagehistory : pruneHistoryImages, completedReplyImageIds;
 import core.sync.mutex : Mutex;
 import core.sync.condition : Condition;
 import core.thread : Thread;
+import auroraopencode.uipriority : demoteBackgroundThread;
 import core.time : MonoTime, msecs;
 import std.datetime : Clock;
 import std.conv : to;
@@ -1604,6 +1605,7 @@ public final class ConversationActor
 
     private void run()
     {
+        demoteBackgroundThread();
         scope (exit)
         {
             jobs.close();

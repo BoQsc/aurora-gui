@@ -43,6 +43,7 @@ import auroraopencode.core : opencodeAccent, opencodeBorder, opencodeMuted,
     opencodePanel, opencodeStateDirectory, opencodeText, opencodeTheme;
 import core.sync.mutex : Mutex;
 import core.thread : Thread;
+import auroraopencode.uipriority : demoteBackgroundThread;
 import std.array : array;
 import std.algorithm : canFind, sort, uniq;
 import std.conv : to;
@@ -1196,6 +1197,7 @@ final class PetHost
 
     private void threadMain()
     {
+        demoteBackgroundThread();
         try
         {
             auto overlay = new PetOverlay(this);

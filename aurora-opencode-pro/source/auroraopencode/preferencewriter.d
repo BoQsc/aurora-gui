@@ -2,6 +2,7 @@ module auroraopencode.preferencewriter;
 
 import auroraopencode.core : Settings, ProjectState;
 import auroraopencode.logging : logError;
+import auroraopencode.uipriority : demoteBackgroundThread;
 import core.sync.mutex : Mutex;
 import core.sync.condition : Condition;
 import core.thread : Thread;
@@ -84,6 +85,7 @@ final class PreferenceWriter(T)
 
     private void run()
     {
+        demoteBackgroundThread();
         while (true)
         {
             T value;

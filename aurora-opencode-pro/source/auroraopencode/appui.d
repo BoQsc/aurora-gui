@@ -213,6 +213,7 @@ import auroraopencode.thinkinglayout : thinkingPrefixChunks,
     thinkingResumeOffset;
 // Optional per-project project manager (see docs/project-driver.md).
 import auroraopencode.projectdriver : buildProjectReviewPrompt;
+import auroraopencode.uipriority : demoteBackgroundThread, promoteUiThread;
 import core.thread : Thread;
 import core.time : Duration, MonoTime, msecs, minutes, seconds;
 import std.algorithm : canFind, endsWith, min, max, sort;
@@ -16135,6 +16136,7 @@ private string _suggestExcludeId;
 
     this(GuiWindow window)
     {
+        promoteUiThread();
         super(0);
         _window = window;
         _window.applicationService = &serviceExecution;
@@ -17583,6 +17585,7 @@ private string _suggestExcludeId;
         updateStatus("Checking maintainer source before rebuilding…");
         const required = _settings.developerRequireLatestSource;
         auto worker = new Thread({
+            demoteBackgroundThread();
             auto result = checkRebuildSource(source, required);
             synchronized (this)
             {
@@ -17835,6 +17838,7 @@ private string _suggestExcludeId;
         const developer = _updateDeveloperMode;
         auto check = updateCheckForTesting;
         auto worker = new Thread({
+            demoteBackgroundThread();
             UpdateCheck result;
             try
             {
@@ -18028,6 +18032,7 @@ private string _suggestExcludeId;
             synchronized (this) { _developerPublishProgress = value; }
         };
         auto worker = new Thread({
+            demoteBackgroundThread();
             string path, error, note;
             try
             {
@@ -18164,6 +18169,7 @@ private string _suggestExcludeId;
         if (source.length == 0) return;
         _developerSyncRunning = true;
         auto worker = new Thread({
+            demoteBackgroundThread();
             auto workflow = new DeveloperWorkflow(git);
             import auroraopencode.developerworkflow : DeveloperSyncResult;
             DeveloperSyncResult result;
@@ -18236,6 +18242,7 @@ private string _suggestExcludeId;
             synchronized (this) { _developerPublishProgress = value; }
         };
         auto worker = new Thread({
+            demoteBackgroundThread();
             string error, url;
             try
             {
@@ -33689,6 +33696,7 @@ private void pollButtonSuggestionRequest()
             Clock.currTime.toUnixTime() - *accountCachedAt <
             (cachedName.length > 0 ? 86_400 : 3_600);
         auto worker = new Thread({
+            demoteBackgroundThread();
             auto result = fetchUsageLimits(provider, apiKey);
             if (provider == "opencode")
             {
@@ -39733,6 +39741,12 @@ private void pollButtonSuggestionRequest()
     public void isolateClipboardForTesting(bool isolate)
     {
         _clipboardIsolated = isolate;
+    }
+
+    /// Test-only: the value copied into the isolated in-process clipboard.
+    public string clipboardBufferForTesting()
+    {
+        return _clipboardBuffer;
     }
 
     /// Test-only: the global origin of the first selectable run in the bubble.

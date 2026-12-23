@@ -8,6 +8,7 @@ import auroraopencode.crashguard : installCrashHandler, runGuarded,
     runResolveCrashMode;
 import auroraopencode.logging : logInfo, logLaunch;
 import auroraopencode.sessionserver : runSessionServer;
+import auroraopencode.uipriority : promoteUiThread;
 import auroraopencode.updater : runUpdateHelperMode;
 import core.thread : Thread;
 import core.time : msecs, MonoTime, seconds;
@@ -531,6 +532,7 @@ int main(string[] args)
 /// The real entry point; wrapped by `main` so any uncaught Throwable is logged.
 private int runApp(string[] args)
 {
+    promoteUiThread();
     import auroraopencode.hostreminder : registerAuroraHostReminderProfile;
     registerAuroraHostReminderProfile();
     // A console-subsystem exe already owns its console; probe once to learn

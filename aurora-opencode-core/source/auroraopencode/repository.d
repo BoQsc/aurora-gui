@@ -1,6 +1,7 @@
 module auroraopencode.repository;
 
 import auroraopencode.runtime : AgentRuntime, AgentRuntimeEvent, DurableAgentRuntime;
+import auroraopencode.uipriority : demoteBackgroundThread;
 import core.sync.condition : Condition;
 import core.sync.mutex : Mutex;
 import core.thread : Thread;
@@ -75,6 +76,7 @@ public final class ConversationRepository
 
     private void run()
     {
+        demoteBackgroundThread();
         while (true)
         {
             _mutex.lock();

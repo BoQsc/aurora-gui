@@ -650,17 +650,63 @@ bool looksLikeLocalPath(dstring tok) @safe pure nothrow @nogc
     return false;
 }
 
+/// Whether a space at `at` can continue a path token. A multi-word folder or
+/// filename is path text only when the following chunk carries a separator or
+/// filename extension (e.g. `Aurora OpenCode\sandbox`, `my file.d`). This keeps
+/// the words after a path ("... right now") outside the token.
+private bool pathSpaceContinues(dstring text, size_t at)
+    @safe pure nothrow @nogc
+{
+    size_t k = at;
+    while (k < text.length && (text[k] == ' ' || text[k] == '\t')) ++k;
+    if (k == at || k >= text.length) return false;
+    if (isAsciiAlpha(text[k]) && k + 2 < text.length && text[k + 1] == ':' &&
+        (text[k + 2] == '\\' || text[k + 2] == '/'))
+        return false;
+    if (text[k] == '\\' && k + 1 < text.length && text[k + 1] == '\\')
+        return false;
+    const start = k;
+    bool hasSeparator;
+    bool hasExtension;
+    while (k < text.length && isPathChar(text[k]))
+    {
+        if (text[k] == '/' || text[k] == '\\') hasSeparator = true;
+        else if (text[k] == '.' && k + 1 < text.length &&
+            (isAsciiAlpha(text[k + 1]) ||
+             (text[k + 1] >= '0' && text[k + 1] <= '9')))
+            hasExtension = true;
+        ++k;
+    }
+    if (k == start) return false;
+    return hasSeparator || hasExtension;
+}
+
 /// Match a local-path token starting at `i`, yielding the one-past-the-end
 /// offset in `stop`. Trailing sentence punctuation and a `:line(:col)` tool
 /// suffix are trimmed so the link names the file itself.
-private bool localPathToken(dstring text, size_t i, out size_t stop)
+bool localPathToken(dstring text, size_t i, out size_t stop)
     @safe pure nothrow @nogc
 {
     stop = i;
     if (!isPathChar(text[i])) return false;
     if (i > 0 && isPathChar(text[i - 1])) return false;
     size_t j = i;
-    while (j < text.length && isPathChar(text[j])) ++j;
+    while (j < text.length)
+    {
+        if (isPathChar(text[j]))
+        {
+            ++j;
+            continue;
+        }
+        if ((text[j] == ' ' || text[j] == '\t') &&
+            looksLikeLocalPath(text[i .. j]) &&
+            pathSpaceContinues(text, j))
+        {
+            while (j < text.length && (text[j] == ' ' || text[j] == '\t')) ++j;
+            continue;
+        }
+        break;
+    }
     while (j > i && isTrailingPathPunct(text[j - 1])) --j;
     // Drop a trailing `:line` or `:line:col` diagnostic suffix.
     size_t e = j;
@@ -702,6 +748,25 @@ dstring[] localPathTokens(dstring text)
         ++i;
     }
     return result;
+}
+
+unittest
+{
+    const spaced = `C:\Users\Example User\AppData\Roaming\Aurora OpenCode\sandbox\sandbox 6\reddit-nsfw-unblock\README.md`d;
+    auto prose = parseMarkdown("See "d ~ spaced ~ " now."d);
+    bool sawProse;
+    foreach (run; prose[0].runs)
+        if (run.style == InlineStyle.link && run.target == spaced)
+            sawProse = true;
+    assert(sawProse, "a Windows path with spaces lost its full target");
+    auto code = parseMarkdown("`"d ~ spaced ~ "`"d);
+    assert(code[0].runs.length == 1 &&
+        code[0].runs[0].style == InlineStyle.code &&
+        code[0].runs[0].target == spaced,
+        "a code-span path with spaces lost its target");
+    auto tokens = localPathTokens("Working project: "d ~ spaced ~ "\n"d);
+    assert(tokens.length == 1 && tokens[0] == spaced,
+        "localPathTokens truncated a path with spaces");
 }
 
 /// Split prose runs so bare local paths become link runs whose target is the

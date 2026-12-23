@@ -8,6 +8,7 @@ import auroraopencode.atomicfile : writeFileAtomically, preserveBackupOnNextWrit
 import core.sync.mutex : Mutex;
 import core.sync.condition : Condition;
 import core.thread : Thread;
+import auroraopencode.uipriority : demoteBackgroundThread;
 import core.time : msecs;
 import std.file : exists, readText, mkdirRecurse, getSize;
 import std.path : buildPath;
@@ -285,6 +286,7 @@ public final class ComposerStore
     }
     private void run()
     {
+        demoteBackgroundThread();
         scope (exit) { synchronized (mutex) { closed = true; wake.notifyAll(); } notify(); }
         try load(); catch (Exception e) { synchronized (mutex) { loadFailed = true; error = e.msg; } }
         synchronized (mutex) { ready = true; wake.notifyAll(); } notify();

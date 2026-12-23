@@ -101,6 +101,9 @@ final class GuiWindow : WidgetHost, NativeWindowSink
     private bool _buildingBase;
     private bool _sceneStructureDirty = true;
     private bool _frameDirty = true;
+    // A worker wake serviced between frames already ran the serialized
+    // application service; skip the duplicate pre-tick pass in the same frame.
+    private bool _applicationServiceUsedSinceTick;
     private bool _nativeResizeActive;
     private bool _resizeProxyActive;
     private bool _resizeProxyOneShotActive;
@@ -158,7 +161,9 @@ final class GuiWindow : WidgetHost, NativeWindowSink
 
     override void onNativeService()
     {
-        if (applicationService !is null) applicationService(0.0);
+        if (applicationService is null) return;
+        _applicationServiceUsedSinceTick = true;
+        applicationService(0.0);
     }
 
     this(WindowOptions options, Theme theme = Theme.light())
@@ -874,7 +879,9 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         // Application ticks can perform arbitrary work (decoding, polling,
         // layout invalidation). Do not let that work run inside Win32's modal
         // border-drag loop; the exact scene catches up after sizing ends.
-        if (applicationService !is null) applicationService(deltaSeconds);
+        if (applicationService !is null && !_applicationServiceUsedSinceTick)
+            applicationService(deltaSeconds);
+        _applicationServiceUsedSinceTick = false;
         if (!_nativeResizeActive && _root !is null)
             _root.tickTree(deltaSeconds);
         if (!_nativeResizeActive && _resizeFinalizePending &&

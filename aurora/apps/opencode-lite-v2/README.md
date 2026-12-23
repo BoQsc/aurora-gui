@@ -98,11 +98,27 @@ python -B tools/live_dev.py
 ```
 
 It watches `source/`, rebuilds the UI modules and the controller plugin
-after a debounce, and writes `build/live-status.json`. The `live-status` scene
-label updates to `live · building`, `live · gen N`, or `live · error`. A failed
-build leaves the previous DLL and generation in place. `--once` builds without
-watching; `--target conversation|sessions|commands|settings|controller|all` narrows the work. The controller
-swaps live only when the host was started with `--plugin`.
+after a debounce, and writes `build/live-status.json`. By default the target is
+`auto`: the watcher follows local `import` statements and rebuilds only the
+targets affected by the files that changed (for example, a
+`conversation_module.d` edit rebuilds only `conversation.dll`, while a shared
+`opencodelite/store.d` edit rebuilds `conversation`, `sessions`, and the
+controller). It also watches `aurora-host-core/source`, `aurora-d/source`, and
+`aurora-standard/source`; changes that the host executable compiles are
+reported as `host rebuild required` in the console and in `live-status.json`'s
+`host_rebuild` list rather than silently ignored.
+The `live-status` scene label updates to `live · building`, `live · gen N`, or
+`live · error`. A failed build leaves the previous DLL and generation in place.
+`--once` builds without watching (with `--changed <path>` for auto selection, or
+`--target conversation|sessions|commands|settings|controller|all` to pick
+targets explicitly). The controller swaps live only when the host was started
+with `--plugin`. When the watcher starts in `auto` mode it first rebuilds any
+target whose DLL is missing or older than one of its sources, so a watcher
+started after edits catches up immediately. Edits to the watched scene file
+are reloaded through the host control `reload` command: success shows
+`live · scene`, an invalid scene shows `live · scene error` in the label and
+`live-status.json` while the previous tree stays visible, and the next valid
+scene recovers.
 
 For the canonical live-controller session, launch through:
 
@@ -114,6 +130,19 @@ It starts the host with the controller plugin and the four UI sidecars, so both
 controller and UI source changes can swap without restarting. Sidecar
 distribution is the chosen packaging model; `tools/build_standalone.py` emits
 the host EXE plus the module DLLs.
+
+Add `--watch` to run the source watcher in the same command:
+
+```text
+python -B tools/run_live.py --watch
+```
+
+If a live host is already running on the control port, `--watch` attaches the
+watcher to that host instead of opening another window:
+
+```text
+python -B tools/run_live.py --watch --control-port 8792
+```
 
 Lite uses an OpenAI-compatible `/chat/completions` endpoint and a bounded
 workspace tool loop (`list_files`, `read_file`, `search_files`, `write_file`).
@@ -143,7 +172,8 @@ template for future apps.
 
 ## Live-first development
 
-Keep the standalone host running. While it is open:
+Keep the live host running (standalone, the default build, or the
+`run_live.py` host). While it is open:
 
 ```bat
 python verify.py
@@ -151,7 +181,21 @@ python verify.py
 
 This automatically selects the live check: it rebuilds the controller DLL and
 validates the scene, but never rebuilds the locked standalone EXE or restarts
-the host. The default is intentionally live-first.
+the host. The default is intentionally live-first: with no host running,
+`python verify.py` stops at the preflight and tells you to start one with
+`python -B tools/run_live.py --watch` instead of rebuilding artifacts.
+Set `AURORA_LITE_CONTROL_PORT` to validate an isolated host on another
+control port. The dev gate skips relinking
+`build/aurora-opencode-lite-v2-host.exe` while a live host is using it; plugin
+and UI-module DLLs are safe to rebuild because the host loads temporary copies.
+To run the live or dev gate without touching the visible host, use the
+disposable isolated runner (it launches one minimized host on a free port and
+closes it through control `close`):
+
+```bat
+python -B tools/verify_isolated.py -- --live
+python -B tools/verify_isolated.py -- --dev
+```
 
 The full gate is opt-in and requires the host to be stopped at an explicit
 restart point:

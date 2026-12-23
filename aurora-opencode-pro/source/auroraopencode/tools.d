@@ -65,6 +65,7 @@ import core.sync.mutex : Mutex;
 import core.sync.condition : Condition;
 import auroraopencode.nativetooldefs : archiveToolDefinition, dataToolDefinition, environmentToolDefinition, nativeOperationReadOnly;
 import core.thread : Thread;
+import auroraopencode.uipriority : demoteBackgroundThread;
 import auroraopencode.workerbudget : WorkerBudget;
 import auroraopencode.developerpolicy : DeveloperToolPolicy, sourceEditBlocked, sourceRebuildBlocked, syncCapturedSource;
 import auroraopencode.checkout : checkoutIdentity, CheckoutLease;
@@ -3412,6 +3413,7 @@ private ToolExecution startBackgroundProcess(string[] argv, string workdir,
 
 private void monitorBackgroundProcess(SupervisedProcess process, int timeoutMs)
 {
+    demoteBackgroundThread();
     const timeout = msecs(timeoutMs);
     auto stopwatch = StopWatch(AutoStart.yes);
     while (true)

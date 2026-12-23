@@ -63,6 +63,7 @@ import core.stdc.string : memset;
 import std.base64 : Base64;
 import std.utf : toUTF16z;
 import core.thread : Thread;
+import auroraopencode.uipriority : demoteBackgroundThread;
 import core.time : msecs, MonoTime;
 import core.sync.mutex : Mutex;
 
@@ -1555,6 +1556,7 @@ version (Windows)
 
     private void runKillSwitchThread()
     {
+        demoteBackgroundThread();
         // Force this thread's message queue to exist; a low-level hook needs its
         // installing thread to pump messages.
         MSG message;
@@ -1747,6 +1749,7 @@ version (Windows)
 
     private void runOverlayThread()
     {
+        demoteBackgroundThread();
         // A window thread needs its own message queue.
         MSG message;
         PeekMessageW(&message, null, 0, 0, PM_NOREMOVE);

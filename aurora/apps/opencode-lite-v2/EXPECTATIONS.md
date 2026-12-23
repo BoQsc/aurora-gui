@@ -117,6 +117,10 @@ full Pro orchestration stack remain Pro features.
 | P86 | Window behavior is governed by named, measured expectations for renderer, bounds changes, first present, intermediate frames, resize, drag, state restore, DWM artifacts, and startup. | WINDOW-SYSTEM-EXPECTATIONS.md | frame trace, move/maximize/visual gates |
 | P87 | Caption controls commit immediately; live content reflow has bounded frame intervals and preserves Vulkan through source minimize/restore. | W16/W17, cached fitting-label shaping, internal source lifecycle | `run_w16_transition_test.py`; `run_presentation_lifecycle_test.py` |
 | P88 | Temporary WSI unavailability stays on Vulkan beyond 180 deferred paints and resumes fresh hardware frames; actual backend errors retain their fallback reason. | Vulkan zero-extent handling, pending-frame diagnostics, exception-based fallback | `run_presentation_backpressure_test.py` |
+| P89 | The live source watcher rebuilds only targets affected by the changed imports across app, host-core, and framework sources (default `--target auto`), rebuilds stale targets at startup, and reports host-relink changes as requiring a host rebuild instead of silently ignoring them. | `tools/live_dev.py` import graph, stale-artifact check, `host_rebuild` status | `tests/run_live_dev_targets_test.py`; `live_dev.py --once --changed ...` |
+| P90 | `run_live.py --watch` starts the host and its watcher in one command, and attaches the watcher in-process to an already-running host without opening another window. | `tools/run_live.py` | `tests/run_run_live_watch_test.py` |
+| P91 | Editing the watched scene file while the live watcher runs reloads it through host control, reports `live · scene`, reports invalid scenes as `live · scene error` while keeping the previous tree, and recovers on the next valid edit. | `tools/live_dev.py` scene watch, control `reload`, `run_live.py --scene` | `tests/run_run_live_watch_test.py` |
+| P92 | The live check accepts `--port` (and `verify.py` honors `AURORA_LITE_CONTROL_PORT`), and the dev gate skips relinking the host image while a live host runs it so validation never attempts to overwrite the locked executable. | `tools/live_v2_check.py`, `verify.py` | `tests/run_verify_guard_test.py`; `tests/run_verify_live_check_test.py`; isolated-host dev-gate run |
 
 ## Development-workflow expectations
 
@@ -132,7 +136,7 @@ Lite is itself a live host application.
 | D5 | Every development/test window must start `--start-minimized` and use `--no-activate`. Tests that inherently need foreground activation are release-only and excluded from the dev gate. |
 | D6 | Never synthesize desktop mouse/keyboard input. Use the host control channel, `--control-port`, or the CLI. |
 | D7 | A test must never target or terminate the live production PID. Tests own only the processes they launch. |
-| D8 | `python verify.py` is the live check: build the plugin, validate the running scene, do not open another window. |
+| D8 | `python verify.py` (the no-flag default) is the live check: preflight the running host, build the plugin, validate the running scene, never open another window; `--full` refuses while any Lite host image is running. |
 | D9 | `python verify.py --dev` runs the minimized, isolated behavior tests and checks the live host is still present before and after. It must not close the live host. |
 | D10 | `python verify.py --full` is the release gate. It may run release-only tests and build/start standalone fixtures minimized; still never touch the live host. |
 | D11 | Every change updates this expectations table and its check; a missing check is a gap. |

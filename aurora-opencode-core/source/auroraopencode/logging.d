@@ -1,5 +1,6 @@
 module auroraopencode.logging;
 
+import auroraopencode.uipriority : demoteBackgroundThread;
 import core.sync.condition : Condition;
 import core.sync.mutex : Mutex;
 import core.thread : Thread;
@@ -122,6 +123,7 @@ private void enqueue(string level, string message)
 
 private void writeLoop()
 {
+    demoteBackgroundThread();
     while (true)
     {
         _queueMutex.lock();

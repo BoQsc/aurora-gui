@@ -3,7 +3,7 @@ module auroraopencode.filecontext;
 // Remove this module and all filecontext:begin/end regions in appui.d and
 // core.d. The optional sidecars are independent of conversation history.
 import auroraopencode.core : ChatMessage, ChatSession, activeMessagePath;
-import auroraopencode.markdown : looksLikeLocalPath;
+import auroraopencode.markdown : looksLikeLocalPath, localPathToken;
 import auroraopencode.systemprompt : SystemPromptModule, textModule;
 import auroraopencode.logging : logError;
 import std.algorithm : canFind, sort;
@@ -72,6 +72,13 @@ public FileReferenceSpan[] fileReferenceSpans(dstring text)
                     continue;
                 }
             }
+        }
+        size_t localEnd;
+        if (localPathToken(text, i, localEnd))
+        {
+            result ~= FileReferenceSpan(i, localEnd, text[i .. localEnd]);
+            i = localEnd;
+            continue;
         }
         if (!pathChar(text[i])) { ++i; continue; }
         const begin = i;
@@ -264,9 +271,11 @@ public final class FileContextStore
         saved.content = message.content;
         saved.args = message.toolArgs;
         saved.scanned = true;
-        void accept(string mention, bool tool = false)
+        void accept(string mention, bool tool = false,
+            bool explicitReference = false)
         {
-            auto target = tool ? absoluteFileTarget(mention, saved.base) : resolveCandidate(mention, saved.base);
+            auto target = tool ? absoluteFileTarget(mention, saved.base) :
+                resolveCandidate(mention, saved.base, explicitReference);
             foreach (old; previous)
                 if (old.mention == mention) { target = old.target; break; }
             if (target.length == 0) return;
@@ -292,7 +301,7 @@ public final class FileContextStore
                 if (end < 0) break;
                 auto target = message.content[cast(size_t) start + 2 .. cast(size_t) end].strip;
                 if (target.startsWith("<") && target.length > 1 && target[$ - 1] == '>') target = target[1 .. $ - 1];
-                accept(target);
+                accept(target, false, true);
                 cursor = cast(size_t) end + 1;
             }
         }
@@ -327,30 +336,38 @@ public final class FileContextStore
         if (previous != saved.references) entry.dirty = true;
     }
 
-    private bool validProseReference(string mention, string target)
+    private bool validProseReference(string mention, string target,
+        bool explicitReference = false)
     {
-        if (looksLikeLocalPath(toUTF32(mention)) || filenameLike(toUTF32(mention))) return true;
-        try return exists(target);
+        const text = toUTF32(mention);
+        if (looksLikeLocalPath(text)) return true;
+        try
+        {
+            if (exists(target)) return true;
+        }
         catch (Exception) return false;
+        return explicitReference && filenameLike(text);
     }
 
-    private string resolveCandidate(string mention, string base)
+    private string resolveCandidate(string mention, string base,
+        bool explicitReference = false)
     {
         const target = absoluteFileTarget(mention, base);
         if (target.length == 0) return "";
-        return validProseReference(mention, target) ? target : "";
+        return validProseReference(mention, target, explicitReference)
+            ? target : "";
     }
 
     public string resolve(string id, const ref ChatMessage message, string mention, string workspace)
     {
-        if (id.length == 0) return resolveCandidate(mention, workspace);
+        if (id.length == 0) return resolveCandidate(mention, workspace, true);
         rememberBase(id, message, workspace);
         auto entry = context(id);
         if (auto saved = key(message) in entry.messages)
         {
             foreach (refValue; saved.references)
                 if (refValue.mention == mention) return refValue.target;
-            const target = resolveCandidate(mention, saved.base);
+            const target = resolveCandidate(mention, saved.base, true);
             if (target.length)
             {
                 saved.references ~= FileReference(mention, target, message.role == "tool");
