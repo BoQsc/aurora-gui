@@ -92,6 +92,20 @@ size_t[] taskMessagePath(const ref ChatSession session)
     return path;
 }
 
+private const(size_t)[] taskMessagePathFrom(const ref ChatSession session,
+    const(size_t)[] knownPath)
+{
+    if (knownPath is null) return taskMessagePath(session);
+    if (session.contract.startMessageId.length)
+        foreach (i, index; knownPath)
+            if (session.messages[index].id == session.contract.startMessageId)
+                return knownPath[i .. $];
+    foreach_reverse (i, index; knownPath)
+        if (session.messages[index].role == "user" && !session.messages[index].internal)
+            return knownPath[i .. $];
+    return knownPath;
+}
+
 /// Resume and question turns retain the task's work. A corrective action asks
 /// for new evidence, including assignments delivered inside a nested chat.
 size_t[] taskActionPath(const ref ChatSession session)
@@ -120,7 +134,8 @@ size_t[] taskActionPath(const ref ChatSession session)
 /// Older classifiers treated unknown read-only imperatives as implementation.
 /// Repair only an unamended reply/observation anchored to its original request;
 /// never reinterpret later approvals, actions, verification or recorded work.
-private bool restoreObservationIntent(ref ChatSession session)
+private bool restoreObservationIntent(ref ChatSession session,
+    const(size_t)[] knownPath = null)
 {
     if (session.contract.intent != "implementation" ||
         session.verificationStatus == "required" || session.verificationStatus == "failed" ||
@@ -129,7 +144,8 @@ private bool restoreObservationIntent(ref ChatSession session)
     if (original != RequestIntent.analysis && original != RequestIntent.clarification) return false;
     bool anchored;
     auto latest = RequestIntent.analysis;
-    foreach (index; activeMessagePath(session))
+    const path = knownPath is null ? activeMessagePath(session) : knownPath;
+    foreach (index; path)
     {
         const ref message = session.messages[index];
         if (message.id == session.contract.startMessageId && taskInstruction(session, message))
@@ -152,10 +168,12 @@ private bool restoreObservationIntent(ref ChatSession session)
 
 /// Actual edits still need verification when an uncertain request was parsed
 /// as a reply. Old edits from a prior user request do not own this answer.
-bool turnHasArtifactEdit(const ref ChatSession session)
+bool turnHasArtifactEdit(const ref ChatSession session,
+    const(size_t)[] knownPath = null)
 {
     import auroraopencode.workspaceeffects : observedWorkspaceMutation;
-    foreach_reverse (index; activeMessagePath(session))
+    const path = knownPath is null ? activeMessagePath(session) : knownPath;
+    foreach_reverse (index; path)
     {
         const ref message = session.messages[index];
         if (taskInstruction(session, message)) break;
@@ -168,15 +186,16 @@ bool turnHasArtifactEdit(const ref ChatSession session)
 
 /// Repair the historical false "edit needs tests" state on a pure observation.
 /// Keep all receipts, all actual edits and every explicit checker obligation.
-private bool reconcileObservationVerification(ref ChatSession session)
+private bool reconcileObservationVerification(ref ChatSession session,
+    const(size_t)[] knownPath = null)
 {
     if (session.contract.intent != "analysis" || session.contract.currentIntent != "analysis" ||
-        session.verificationStatus != "required" || turnHasArtifactEdit(session) ||
+        session.verificationStatus != "required" || turnHasArtifactEdit(session, knownPath) ||
         session.taskSteps.length || session.nestedPlans.length || session.contract.workItems.length ||
         session.goal.length) return false;
     import auroraopencode.workspaceeffects : uncertainWorkspaceEffect;
     bool uncertain;
-    foreach (index; taskMessagePath(session))
+    foreach (index; taskMessagePathFrom(session, knownPath))
     {
         const ref message = session.messages[index];
         if (message.verificationCheck.length) return false;
@@ -187,12 +206,13 @@ private bool reconcileObservationVerification(ref ChatSession session)
     return true;
 }
 
-bool initializeLegacyTask(ref ChatSession session)
+bool initializeLegacyTask(ref ChatSession session,
+    const(size_t)[] knownPath = null)
 {
     if (session.contract.id.length)
     {
         import auroraopencode.taskstate : reconcileTaskContext;
-        const migrated = reconcileTaskContext(session);
+        const migrated = reconcileTaskContext(session, knownPath);
         // A formerly unknown artifact-revision verb must not preserve a
         // read-only exemption on restored implementation work. The current
         // explanation/research phase and saved history remain untouched.
@@ -201,7 +221,8 @@ bool initializeLegacyTask(ref ChatSession session)
             requestIntent(session.contract.requestedOutcome) == RequestIntent.implementation &&
             artifactChangeRequested(session.contract.requestedOutcome))
         {
-            foreach (index; activeMessagePath(session))
+            const path = knownPath is null ? activeMessagePath(session) : knownPath;
+            foreach (index; path)
             {
                 const ref message = session.messages[index];
                 if (message.id != session.contract.startMessageId || !taskInstruction(session, message) ||
@@ -214,11 +235,11 @@ bool initializeLegacyTask(ref ChatSession session)
                 break;
             }
         }
-        const reconciled = reconcileObservationVerification(session);
-        return restoreObservationIntent(session) || reconciled || promoted || migrated;
+        const reconciled = reconcileObservationVerification(session, knownPath);
+        return restoreObservationIntent(session, knownPath) || reconciled || promoted || migrated;
     }
     if (!session.objective.length || !session.messages.length) return false;
-    const path = activeMessagePath(session);
+    const path = knownPath is null ? activeMessagePath(session) : knownPath;
     size_t boundary = path.length;
     bool snapshot;
     foreach (i, index; path)

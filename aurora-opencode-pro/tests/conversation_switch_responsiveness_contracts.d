@@ -90,6 +90,27 @@ private void verifyPreviewParser(string state)
         "bounded preview did not return the requested active tail");
     assert(readThreadHistoryPreview(dir, "valid", "m2", 3).messages.length == 0,
         "preview returned a tail that does not end on the active leaf");
+    auto older = readThreadHistoryPreview(dir, "valid", "m5", 2);
+    assert(older.messages.length == 2 && older.messages[0].id == "m4" &&
+        older.hasOlder, "preview did not report the older active tail");
+
+    const branched = `{"messages":[` ~
+        `{"id":"b1","role":"user","content":"one"},` ~
+        `{"id":"b2","parentId":"b1","role":"assistant","content":"two"},` ~
+        `{"id":"b3","parentId":"b1","role":"assistant","content":"abandoned"},` ~
+        `{"id":"b4","parentId":"b2","role":"user","content":"three"},` ~
+        `{"id":"b5","parentId":"b4","role":"assistant","content":"four"}]}`;
+    write(buildPath(dir, "threads", "branched.json"), branched);
+    auto branchTail = readThreadHistoryPreview(dir, "branched", "b5", 3);
+    assert(branchTail.messages.length == 3 &&
+        branchTail.messages[0].id == "b2" &&
+        branchTail.messages[1].id == "b4" &&
+        branchTail.messages[2].id == "b5" && branchTail.hasOlder,
+        "preview did not resolve the active branch tail");
+    auto fullBranch = readThreadHistoryPreview(dir, "branched", "b5", 4);
+    assert(fullBranch.messages.length == 4 && !fullBranch.hasOlder &&
+        fullBranch.messages[0].id == "b1" && fullBranch.messages[2].id == "b4",
+        "preview did not stop at the oldest active branch message");
 
     const broken = `{"messages":[` ~
         `{"id":"x1","role":"user","content":"one"},` ~
@@ -332,6 +353,63 @@ int main()
         "cold chat switch stalled while loading history");
     assert(micros(coldStart) < 500_000,
         "cold chat switch did not settle promptly");
+
+    // Hidden full-history work: even though only one 120-message page is
+    // materialized, these paths walk the complete message graph or rebuild the
+    // visible page. Measure each separately so large chats stay instant.
+    long[] activePathSamples;
+    foreach (_; 0 .. 20)
+    {
+        const start = MonoTime.currTime;
+        const hidden = root.hiddenHistoryCountForTesting();
+        activePathSamples ~= micros(start);
+        assert(hidden > 0, "large history unexpectedly had no hidden messages");
+    }
+    activePathSamples.sort();
+    writeln("active_path_us median=",
+        activePathSamples[activePathSamples.length / 2],
+        " max=", activePathSamples[$ - 1]);
+
+    long[] rebuildSamples;
+    foreach (_; 0 .. 8)
+    {
+        const start = MonoTime.currTime;
+        root.rebuildForTesting();
+        root.projectTranscriptForTesting();
+        assert(driver.paint(), "large-history rebuild frame failed to paint");
+        rebuildSamples ~= micros(start);
+    }
+    rebuildSamples.sort();
+    writeln("large_rebuild_paint_us median=", rebuildSamples[rebuildSamples.length / 2],
+        " max=", rebuildSamples[$ - 1]);
+
+    long[] olderClickSamples, olderFrameSamples, olderTotalSamples;
+    foreach (iteration; 0 .. 3)
+    {
+        const beforeHidden = root.hiddenHistoryCountForTesting();
+        assert(beforeHidden > 0, "large history had no older page to load");
+        const clickStart = MonoTime.currTime;
+        root.loadOlderHistoryForTesting();
+        const clickUs = micros(clickStart);
+        assert(root.hiddenHistoryCountForTesting() < beforeHidden,
+            "Load older messages did not reveal an older page");
+        const frameStart = MonoTime.currTime;
+        settleFrame();
+        const frameUs = micros(frameStart);
+        olderClickSamples ~= clickUs;
+        olderFrameSamples ~= frameUs;
+        olderTotalSamples ~= clickUs + frameUs;
+        writeln("load_older ", iteration, " click_us=", clickUs,
+            " frame_us=", frameUs, " total_us=", clickUs + frameUs);
+    }
+    olderClickSamples.sort();
+    olderFrameSamples.sort();
+    olderTotalSamples.sort();
+    writeln("load_older median click_us=",
+        olderClickSamples[olderClickSamples.length / 2],
+        " frame_us=", olderFrameSamples[olderFrameSamples.length / 2],
+        " total_us=", olderTotalSamples[olderTotalSamples.length / 2],
+        " max_total_us=", olderTotalSamples[$ - 1]);
     window.close();
     return 0;
 }

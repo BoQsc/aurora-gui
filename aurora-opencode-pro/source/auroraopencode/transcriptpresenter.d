@@ -125,6 +125,10 @@ public final class TranscriptPresenter : VBox
     private int _insertAnchorTop;
     private bool _projecting;
     private Widget[] _projectedRows;
+    // A paged transcript can contain fewer top-level row groups than the
+    // threshold while still representing a full 120-message page. Let the
+    // projection request virtualization explicitly for those pages.
+    bool forceVirtual;
     private enum size_t virtualThreshold = transcriptVirtualThreshold;
     private enum int overscan = 700;
     // Height corrections above the viewport move the measuring window upward,
@@ -221,7 +225,8 @@ public final class TranscriptPresenter : VBox
 
     protected override Size onMeasure(Size available)
     {
-        if (children().length < virtualThreshold) return super.onMeasure(available);
+        if (!forceVirtual && children().length < virtualThreshold)
+            return super.onMeasure(available);
         auto view = viewport();
         const pad = padding();
         const width = maxInt(0, available.width - pad.left - pad.right);
@@ -324,7 +329,11 @@ public final class TranscriptPresenter : VBox
     protected override void onLayout()
     {
         scope(exit) _insertAnchor = null;
-        if (children().length < virtualThreshold) { super.onLayout(); return; }
+        if (!forceVirtual && children().length < virtualThreshold)
+        {
+            super.onLayout();
+            return;
+        }
         auto view = viewport();
         const top = viewportTop(view);
         const page = view !is null ? view.bounds().height : 700;

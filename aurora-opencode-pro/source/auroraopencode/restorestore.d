@@ -18,6 +18,7 @@ public struct RestoredHistory
 {
     ChatMessage[] messages;
     string error;
+    bool hasOlder;
 }
 
 public struct LegacySnapshot
@@ -69,6 +70,17 @@ public string historyFilePath(string directory, string id)
         safe ~= ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
             (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') ? ch : '_';
     return buildPath(directory, "threads", (safe.length ? safe.idup : "unnamed") ~ ".json");
+}
+
+/// Files above this size are paged from disk instead of eagerly parsed in full
+/// when opened. This keeps very large chats responsive even when only a small
+/// tail page is on screen.
+public enum size_t lazyHistoryFileThreshold = 8 * 1024 * 1024;
+
+public size_t threadFileSize(string directory, string id)
+{
+    try return getSize(historyFilePath(directory, id));
+    catch (Exception) return 0;
 }
 
 private bool usableIndex(ref JSONValue value)
@@ -213,36 +225,95 @@ public RestoredHistory readThreadHistoryPreview(string directory, string id,
         enum size_t secondWindow = 4 * 1024 * 1024;
         enum size_t finalWindow = 16 * 1024 * 1024;
         string arrayJson;
-        bool found;
-        foreach (attempt; 0 .. 3)
+        bool wholeFile;
+        const wantedMessages = maxMessages == size_t.max ? maxMessages : maxMessages + 1;
+        bool readSlice(size_t limit)
         {
-            const size_t request = attempt == 0 ? initialWindow :
-                attempt == 1 ? secondWindow : finalWindow;
-            const wanted = fileSize < request ? cast(size_t) fileSize : request;
-            auto tail = readTailBytes(path, fileSize, wanted);
-            if (tailMessageArrayJson(tail, maxMessages, arrayJson))
+            foreach (attempt; 0 .. 3)
             {
-                found = true;
-                break;
+                const size_t request = attempt == 0 ? initialWindow :
+                    attempt == 1 ? secondWindow : finalWindow;
+                const wanted = fileSize < request ? cast(size_t) fileSize : request;
+                auto tail = readTailBytes(path, fileSize, wanted);
+                if (tailMessageArrayJson(tail, limit, arrayJson))
+                {
+                    wholeFile = wanted >= fileSize;
+                    return true;
+                }
+                if (wanted >= fileSize) break;
             }
-            if (wanted >= fileSize) break;
+            return false;
         }
-        if (!found) return result;
+        if (!readSlice(wantedMessages)) return result;
         auto value = parseJSON(arrayJson);
         if (value.type != JSONType.array || value.array.length == 0)
             return result;
+        const firstHasOlder = value.array.length > maxMessages;
+        if (firstHasOlder)
+        {
+            JSONValue kept;
+            kept.array = value.array[$ - maxMessages .. $];
+            value = kept;
+        }
         auto attachments = AttachmentStore(buildPath(directory, "attachments"));
         attachments.hydrate(value);
         ChatSession detached;
         detached.id = id;
         decodeMessages(value, detached);
         if (!detached.messages.length) return result;
-        if (activeLeafId.length &&
-            detached.messages[$ - 1].id != activeLeafId) return result;
-        foreach (i; 1 .. detached.messages.length)
-            if (detached.messages[i].parentId != detached.messages[i - 1].id)
-                return result;
-        result.messages = detached.messages;
+        bool linear = !activeLeafId.length ||
+            detached.messages[$ - 1].id == activeLeafId;
+        if (linear)
+            foreach (i; 1 .. detached.messages.length)
+                if (detached.messages[i].parentId != detached.messages[i - 1].id)
+                {
+                    linear = false;
+                    break;
+                }
+        if (linear)
+        {
+            result.messages = detached.messages;
+            result.hasOlder = firstHasOlder;
+            return result;
+        }
+        // Older pages can cross a branch or abandoned sibling in the saved
+        // array. Resolve the active parent chain from a slightly wider tail
+        // instead of giving up on paging.
+        const wantedBranch = maxMessages <= size_t.max - 64
+            ? maxMessages + 64 : maxMessages;
+        if (wantedBranch <= wantedMessages || !readSlice(wantedBranch)) return result;
+        auto branchValue = parseJSON(arrayJson);
+        if (branchValue.type != JSONType.array || branchValue.array.length == 0)
+            return result;
+        attachments = AttachmentStore(buildPath(directory, "attachments"));
+        attachments.hydrate(branchValue);
+        ChatSession branch;
+        branch.id = id;
+        decodeMessages(branchValue, branch);
+        if (!branch.messages.length) return result;
+        if (activeLeafId.length && branch.messages[$ - 1].id != activeLeafId)
+            return result;
+        size_t[string] indexById;
+        foreach (index, ref message; branch.messages)
+            if (message.id.length) indexById[message.id] = index;
+        string cursor = activeLeafId.length ? activeLeafId
+            : branch.messages[$ - 1].id;
+        size_t[] reversedPath;
+        while (cursor.length)
+        {
+            auto at = cursor in indexById;
+            if (at is null) break;
+            reversedPath ~= *at;
+            cursor = branch.messages[*at].parentId;
+        }
+        if (!reversedPath.length) return result;
+        if (wholeFile && cursor.length) return result;
+        result.hasOlder = reversedPath.length > maxMessages || cursor.length > 0;
+        const take = reversedPath.length < maxMessages
+            ? reversedPath.length : maxMessages;
+        result.messages.length = take;
+        foreach (i; 0 .. take)
+            result.messages[take - 1 - i] = branch.messages[reversedPath[i]];
     }
     catch (Exception) {}
     return result;
@@ -335,6 +406,8 @@ public RestoreBundle readRestoreBundle(string directory, AgentRuntime runtime)
                 if (id.type == JSONType.string) needed[id.str] = true;
         foreach (id, _; needed)
         {
+            if (threadFileSize(directory, id) >= lazyHistoryFileThreshold)
+                continue;
             auto history = readThreadHistory(directory, id);
             if (history.error.length && id in completeCopies) history = RestoredHistory.init;
             if (history.error.length && id in indexed && id in changed)

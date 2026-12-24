@@ -137,13 +137,14 @@ import auroraopencode.requestbuilder : projectRequestMessages;
 import auroraopencode.requestreminder : RequestReminderDefinition, RequestReminderView,
     inspectRequestReminders, requestReminderErrors, saveRequestReminderDefinition;
 import auroraopencode.restorestore : RestoreBundle, readRestoreBundle,
-    readThreadHistory, readThreadHistoryPreview, historyFilePath;
+    readThreadHistory, readThreadHistoryPreview, historyFilePath,
+    lazyHistoryFileThreshold, threadFileSize;
 import auroraopencode.outputguard : agentOutputIssue, outputFailurePrefix,
     outputRecoveryMarker, outputIssueDescription;
 import auroraopencode.agentloop : recoverAgent;
 // experimental: planmode - delete with source/auroraopencode/planmode.d
 import auroraopencode.planmode : experimentalPlanModeEnabled,
-    planModeProposalReady, setPlanModeSetting;
+    planModeProposalPending, planModeProposalReady, setPlanModeSetting;
 import auroraopencode.planreminder : planReminderDue, planReminderText,
     planTurnState;
 import auroraopencode.outputrecovery : answerReplayed, outputRecoveryCount,
@@ -15187,6 +15188,20 @@ public final class OpenCodeRoot : VBox
     private Settings _settings;
     private ChatSession[] _sessions;
     private int _current = -1;
+    // Short-lived cache for the active message path and sibling-version data.
+    // Large conversations otherwise rebuild a full id->index map several times
+    // per page operation, even though only one 120-message page is displayed.
+    private string _graphCacheSessionId;
+    private string _graphCacheLeafId;
+    private string _graphCacheFirstId;
+    private string _graphCacheLastId;
+    private size_t _graphCacheLength;
+    private size_t[] _graphCachePath;
+    private bool _graphCacheLinear;
+    private size_t[] _graphCacheVersionPositions;
+    private size_t[] _graphCacheVersionTotals;
+    private bool _graphCacheSiblingsReady;
+    private bool _graphCacheValid;
     // Test hook: record the image/path a click would open without launching a
     // desktop viewer during the headless suite.
     private bool _captureImagePreviewOpen;
@@ -16673,9 +16688,10 @@ private string _suggestExcludeId;
      */
     private bool recoverInvalidInputPause()
     {
-        if (_current < 0 || _current >= cast(int) _sessions.length || !ensureThreadLoaded(_current)) return false;
+        if (_current < 0 || _current >= cast(int) _sessions.length || !ensureThreadLoaded(_current, true)) return false;
         auto session = &_sessions[_current];
-        if (initializeLegacyTask(*session)) { publishThreadUpdated(*session); markDirty(); }
+        if (initializeLegacyTask(*session, cachedActivePath(*session)))
+        { publishThreadUpdated(*session); markDirty(); }
         if (turnIsBusy()) return false;
         const migratedRecovery=session.contract.recoveryPending;
         if ((!migratedRecovery && session.taskStatus != "waiting_input") || session.turnStatus != "completed" || taskAwaitingInput(*session) ||
@@ -17006,6 +17022,9 @@ private string _suggestExcludeId;
         // lazy per-thread store leaves on disk for a conversation that was not
         // the running one at shutdown.
         if (session.messages.length == 0) loadThreadHistoryNow(index);
+        // A recorded Plan-mode proposal waits for the user's approval; a
+        // restart must not push the active goal past that user boundary.
+        if (planModeProposalPending(session)) return false;
         return unfinishedTask(session);
     }
 
@@ -17039,6 +17058,9 @@ private string _suggestExcludeId;
         const ref session = _sessions[cast(size_t) index];
         if (session.messages.length == 0) return false;
         if (session.goalStatus == "paused" && !turnInFlight) return false;
+        // A Plan-mode proposal pause is an explicit user decision point, not a
+        // shutdown artifact: never auto-resume it after a rebuild or restart.
+        if (planModeProposalPending(session)) return false;
         if (session.taskStatus == "waiting_input" && taskAwaitingInput(session) &&
             !goalActive(session))
             return false;
@@ -17579,7 +17601,7 @@ private string _suggestExcludeId;
             return result;
         const session = &_sessions[_current];
         MiniChatLine[] newestFirst;
-        foreach_reverse (index; activeMessagePath(*session))
+        foreach_reverse (index; cachedActivePath(*session))
         {
             if (newestFirst.length >= count) break;
             const message = session.messages[index];
@@ -21464,7 +21486,7 @@ private string _suggestExcludeId;
 
     private bool recordInterruptedReads(ref ChatSession session)
     {
-        auto path = activeMessagePath(session);
+        auto path = cachedActivePath(session);
         size_t first;
         foreach (i, index; path)
             if (session.messages[index].role == "user" && !session.messages[index].internal)
@@ -21485,6 +21507,7 @@ private string _suggestExcludeId;
             "Interrupted: no completed Read result was saved before this turn ended. " ~
             "The file contents are unavailable. Retry this read before relying on them; " ~
             "the old call has not been executed again automatically.");
+        invalidateGraphCache();
         JSONValue details; details["toolCount"] = cast(long) missing.length;
         logAgentLifecycle(session.id, 0, "read.interrupted_results_recorded", details);
         return true;
@@ -21505,8 +21528,15 @@ private string _suggestExcludeId;
     private void loadOlderHistory()
     {
         if (_current < 0) return;
-        const count = activeMessagePath(_sessions[_current]).length;
-        if (count <= _visibleMessageLimit) return;
+        const count = cachedActivePath(_sessions[_current]).length;
+        if (count <= _visibleMessageLimit)
+        {
+            const id = _sessions[_current].id;
+            if ((id in _threadLazyPaged) !is null &&
+                (id in _threadLazyHasOlder) !is null)
+                requestOlderLazyPage(_current);
+            return;
+        }
         const virtualHistory = _messageColumn.children().length >= transcriptVirtualThreshold;
         if (virtualHistory)
             foreach (row; _messageColumn.children())
@@ -21515,12 +21545,16 @@ private string _suggestExcludeId;
                     _messageColumn.preserveTopInsertAnchor(row);
                     break;
                 }
-        const before = transcriptContentHeight();
+        int before;
+        if (!virtualHistory) before = transcriptContentHeight();
         _visibleMessageLimit += messageHistoryPageSize;
         rebuildMessageColumn();
-        const after = transcriptContentHeight();
-        if (!virtualHistory && after > before && _messagesScroll !is null)
-            _messagesScroll.anchorAfterTopInsert(after - before);
+        if (!virtualHistory)
+        {
+            const after = transcriptContentHeight();
+            if (after > before && _messagesScroll !is null)
+                _messagesScroll.anchorAfterTopInsert(after - before);
+        }
         if (_messagesScroll !is null)
         {
             _messagesScroll.invalidate();
@@ -21658,13 +21692,17 @@ private string _suggestExcludeId;
             return;
         }
         const session = &_sessions[_current];
-        const fullPath = activeMessagePath(*session);
+        const fullPath = cachedActivePath(*session);
         const hiddenCount = fullPath.length > _visibleMessageLimit
             ? fullPath.length - _visibleMessageLimit : 0;
         const path = hiddenCount > 0 ? fullPath[hiddenCount .. $] : fullPath;
-        if (hiddenCount > 0)
+        _messageColumn.forceVirtual = path.length >= transcriptVirtualThreshold;
+        const lazyOlder = (session.id in _threadLazyPaged) !is null &&
+            (session.id in _threadLazyHasOlder) !is null;
+        if (hiddenCount > 0 || lazyOlder)
         {
-            const nextPage = hiddenCount < messageHistoryPageSize
+            const nextPage = hiddenCount > 0 &&
+                hiddenCount < messageHistoryPageSize
                 ? hiddenCount : messageHistoryPageSize;
             auto older = new Button("Load " ~ to!string(nextPage) ~
                 " older messages");
@@ -21686,11 +21724,11 @@ private string _suggestExcludeId;
                 break;
             }
         }
-        // Branch version counts per message (siblings = same parent+role), so
-        // edited prompts / regenerated replies can show `< n/m >` in the
-        // footer. Computed once per rebuild rather than per bubble.
-        size_t[] versionPositions, versionTotals;
-        computeSiblingVersions(*session, versionPositions, versionTotals);
+        // Branch version counts for the visible page only (siblings = same
+        // parent+role), so edited prompts / regenerated replies can show
+        // `< n/m >` without hashing or allocating the full saved history.
+        SiblingVersions siblingVersions;
+        siblingVersions = cachedSiblingVersions(*session, path);
 
         // Codex-style per-round layout: each assistant round shows its own
         // chain of thought (a collapsible `▸ Thinking` block), then its prose
@@ -21854,7 +21892,7 @@ private string _suggestExcludeId;
                     candidate.toolCalls.length > 0 &&
                     candidate.content.length == 0 &&
                     thinkingText[slot].length == 0 && !candidate.failed &&
-                    !(index < versionTotals.length && versionTotals[index] > 1))
+                    !siblingVersions.multiple(index))
                     continue;
                 const dayKey = SysTime.fromUnixTime(candidate.createdAt)
                     .toLocalTime.toISOExtString()[0 .. 10];
@@ -21873,7 +21911,7 @@ private string _suggestExcludeId;
         // under the previous answer put "Waiting for the model…" ABOVE the prompt
         // that triggered it.
         auto preservedReply = buildPreservedReplyPreview(*session, path,
-            versionPositions, versionTotals);
+            siblingVersions);
         const bool isLive = viewingTurnOwner() &&
             ((_activityRow !is null && _activityRow.hasLabel()) ||
              _preparingToolCalls.length > 0 || _liveToolCalls.length > 0);
@@ -21962,7 +22000,7 @@ private string _suggestExcludeId;
                     (_streamBubble is null || _streamBubble.messageIndex() != cast(int) index))
                 {
                     _messageColumn.add(buildDeferredMessage(index, message,
-                        latestAssistantIndex, versionPositions, versionTotals, thinkingText[slot]));
+                        latestAssistantIndex, siblingVersions, thinkingText[slot]));
                     addPlanAfter(slot);
                     if (message.contextCompacted) _messageColumn.add(new ContextCompactionNoticeRow());
                     ++slot;
@@ -21975,10 +22013,10 @@ private string _suggestExcludeId;
                     // Re-add the live reply instead of a fresh bubble so a
                     // rebuild during streaming does not drop in-flight text.
                     replyBubble = _streamBubble;
-                    if (versionTotals[index] > 1)
+                    if (siblingVersions.total(index) > 1)
                     {
-                        replyBubble.setVersionInfo(cast(int) versionPositions[index] + 1,
-                            cast(int) versionTotals[index], versionAction(index, -1),
+                        replyBubble.setVersionInfo(cast(int) siblingVersions.position(index) + 1,
+                            cast(int) siblingVersions.total(index), versionAction(index, -1),
                             versionAction(index, +1));
                         // Even a replacement waiting for its first token must
                         // expose the arrow back to the preserved response.
@@ -21988,8 +22026,7 @@ private string _suggestExcludeId;
                 else
                 {
                     replyBubble = buildMessageBubble(index, message,
-                        latestAssistantIndex, versionPositions, versionTotals,
-                        thinkingText[slot]);
+                        latestAssistantIndex, siblingVersions, thinkingText[slot]);
                 }
                 _messageColumn.add(replyBubble);
                 // This round's own tool results, in the order the model
@@ -22021,10 +22058,10 @@ private string _suggestExcludeId;
                     nestPad.left = toolNestIndent;
                     BubbleVersion[] nestVersion;
                     nestVersion ~= bubblePresentation(index, message,
-                        latestAssistantIndex, versionPositions, versionTotals, "");
+                        latestAssistantIndex, siblingVersions, "");
                     foreach (i, child; childMessages)
                         nestVersion ~= bubblePresentation(childIndices[i], child,
-                            latestAssistantIndex, versionPositions, versionTotals, "");
+                            latestAssistantIndex, siblingVersions, "");
                     auto nest = slot == liveHostSlot ? null :
                         _settledNests.find(message.id, nestVersion);
                     if (nest is null)
@@ -22032,7 +22069,7 @@ private string _suggestExcludeId;
                         nest = new TurnNest(nestPad);
                         addRoundToolRows(nest, message, childMessages, childIndices,
                             slot == liveHostSlot, *session, latestAssistantIndex,
-                            versionPositions, versionTotals);
+                            siblingVersions);
                         if (slot != liveHostSlot)
                             _settledNests.remember(message.id, nestVersion, nest);
                     }
@@ -22094,8 +22131,7 @@ private string _suggestExcludeId;
                     {
                         auto row = buildMessageBubble(path[member],
                             session.messages[path[member]],
-                            latestAssistantIndex, versionPositions,
-                            versionTotals);
+                            latestAssistantIndex, siblingVersions);
                         // A `tool` result is persisted without its call's name,
                         // so hand the resolved name to the row itself: the
                         // group then summarizes as "Explored a file" instead of
@@ -22122,10 +22158,10 @@ private string _suggestExcludeId;
             }
             if (path.length >= transcriptVirtualThreshold && message.role == "user")
                 _messageColumn.add(buildDeferredMessage(index,
-                    session.messages[index], latestAssistantIndex, versionPositions, versionTotals));
+                    session.messages[index], latestAssistantIndex, siblingVersions));
             else
                 _messageColumn.add(buildMessageBubble(index,
-                    session.messages[index], latestAssistantIndex, versionPositions, versionTotals));
+                    session.messages[index], latestAssistantIndex, siblingVersions));
             addPlanAfter(slot);
             if (message.contextCompacted)
                 _messageColumn.add(new ContextCompactionNoticeRow());
@@ -22230,14 +22266,14 @@ private string _suggestExcludeId;
         // The detached plan panel mirrors the durable state that would
         // otherwise be an inline card; keep it in step with the rebuild.
         updatePlanPanel();
-        refreshBubbleActions();
+        refreshBubbleActions(fullPath);
     }
 
     // Regeneration rewinds the request context before contacting the provider.
     // Keep the stored response readable while there is no replacement yet,
     // including after cancellation/restart before response headers arrived.
     private MessageBubble buildPreservedReplyPreview(const ref ChatSession session,
-        const(size_t)[] path, const(size_t)[] positions, const(size_t)[] totals)
+        const(size_t)[] path, SiblingVersions versions)
     {
         if (!path.length) return null;
         const parent = session.messages[path[$ - 1]].id;
@@ -22257,8 +22293,8 @@ private string _suggestExcludeId;
                     message.error.replace("```", "`` `") ~ "\n```");
             if (message.reasoning.length) preview.setThinking(message.reasoning);
             preview.setUsageText("Previous response · preserved");
-            preview.setVersionInfo(cast(int) positions[index] + 1,
-                cast(int) totals[index], versionAction(index, -1), versionAction(index, +1));
+            preview.setVersionInfo(cast(int) versions.position(index) + 1,
+                cast(int) versions.total(index), versionAction(index, -1), versionAction(index, +1));
             const sessionIndex = _current;
             const messageIndex = cast(int) index;
             preview.setAction("View response", delegate() {
@@ -22431,7 +22467,7 @@ private string _suggestExcludeId;
         markDirty();
         updatePlanControls();
         int reply = -1;
-        foreach_reverse (index; activeMessagePath(*session))
+        foreach_reverse (index; cachedActivePath(*session))
             if (session.messages[index].role == "assistant" &&
                 !session.messages[index].failed)
             {
@@ -22459,6 +22495,10 @@ private string _suggestExcludeId;
         auto session = planModeSession();
         if (session is null) return;
         session.planMode = false;
+        // Rejecting ends the approval wait: leaving waiting_input behind made
+        // restore recovery mistake it for a stale input pause and resume work
+        // the user had just declined.
+        if (session.taskStatus == "waiting_input") session.taskStatus = "completed";
         publishThreadUpdated(*session);
         markDirty();
         updatePlanControls();
@@ -23377,7 +23417,7 @@ private void pollButtonSuggestionRequest()
         if (_current >= 0 && _searchQuery.length > 0)
         {
             auto session = &_sessions[_current];
-            const fullPath = activeMessagePath(*session);
+            const fullPath = cachedActivePath(*session);
             // The height-indexed presenter can reveal an unloaded row without
             // constructing the rest of the history's expensive widgets.
             foreach (index; fullPath)
@@ -23442,7 +23482,7 @@ private void pollButtonSuggestionRequest()
         auto bubble = bubbleForMessageIndex(messageIndex);
         if (bubble is null && _current >= 0)
         {
-            const path = activeMessagePath(_sessions[_current]);
+            const path = cachedActivePath(_sessions[_current]);
             foreach (position, index; path)
                 if (cast(int) index == messageIndex)
                 {
@@ -23569,8 +23609,7 @@ private void pollButtonSuggestionRequest()
     /// round ran no tools.
     private ToolGroupBubble addToolSlotsOf(VBox target, const(size_t)[] slots,
         const(size_t)[] path, ref const ChatSession session,
-        int latestAssistantIndex, size_t[] versionPositions,
-        size_t[] versionTotals, string collapseKey)
+        int latestAssistantIndex, SiblingVersions versions, string collapseKey)
     {
         if (slots.length == 0) return null;
         Widget[] parts;
@@ -23578,7 +23617,7 @@ private void pollButtonSuggestionRequest()
         {
             const index = path[slot];
             parts ~= buildDeferredMessage(index, session.messages[index],
-                latestAssistantIndex, versionPositions, versionTotals);
+                latestAssistantIndex, versions);
         }
         auto group = new ToolGroupBubble(parts);
         wireToolGroup(group, collapseKey);
@@ -23613,7 +23652,7 @@ private void pollButtonSuggestionRequest()
     private void addRoundToolRows(VBox target, const ref ChatMessage message,
         const(ChatMessage)[] results, const(size_t)[] indices, bool includeLive,
         ref const ChatSession session, int latestAssistantIndex,
-        size_t[] versionPositions, size_t[] versionTotals)
+        SiblingVersions versions)
     {
         auto calls = message.toolCalls.dup;
         if (includeLive)
@@ -23648,7 +23687,7 @@ private void pollButtonSuggestionRequest()
                     auto resultWithName = cast(ChatMessage) result;
                     if (!resultWithName.toolName.length) resultWithName.toolName = call.name;
                     auto row = buildDeferredMessage(indices[i], resultWithName,
-                        latestAssistantIndex, versionPositions, versionTotals);
+                        latestAssistantIndex, versions);
                     part = row;
                     break;
                 }
@@ -23922,12 +23961,124 @@ private void pollButtonSuggestionRequest()
         }
     }
 
-    /// For every message, its 0-based position among siblings (same parent and
-    /// role) and the sibling count. A count > 1 marks a message that has an
-    /// earlier/later branch run the user can switch to.
-    private static void computeSiblingVersions(const ref ChatSession session,
-        out size_t[] positions, out size_t[] totals)
+    /// Sibling-version metadata for the messages materialized in the current
+    /// transcript page. Keying it by global message index avoids allocating
+    /// full-history arrays and hashing every saved message on each rebuild.
+    private struct SiblingVersions
     {
+        private size_t[size_t] positions;
+        private size_t[size_t] totals;
+        private bool linear;
+        size_t position(size_t index)
+        {
+            if (linear) return 0;
+            auto value = index in positions;
+            return value is null ? 0 : *value;
+        }
+        size_t total(size_t index)
+        {
+            if (linear) return 1;
+            auto value = index in totals;
+            return value is null ? 0 : *value;
+        }
+        bool multiple(size_t index) { return total(index) > 1; }
+    }
+
+    private bool graphCacheMatches(const ref ChatSession session)
+    {
+        if (!_graphCacheValid) return false;
+        if (_graphCacheSessionId != session.id ||
+            _graphCacheLength != session.messages.length ||
+            _graphCacheLeafId != session.activeLeafId) return false;
+        if (session.messages.length == 0)
+            return _graphCacheFirstId.length == 0 && _graphCacheLastId.length == 0;
+        return _graphCacheFirstId == session.messages[0].id &&
+            _graphCacheLastId == session.messages[$ - 1].id;
+    }
+
+    private void rememberGraphCacheKey(const ref ChatSession session)
+    {
+        _graphCacheSessionId = session.id;
+        _graphCacheLeafId = session.activeLeafId;
+        _graphCacheLength = session.messages.length;
+        _graphCacheFirstId = session.messages.length ? session.messages[0].id : "";
+        _graphCacheLastId = session.messages.length ? session.messages[$ - 1].id : "";
+        _graphCacheValid = true;
+        _graphCacheSiblingsReady = false;
+        _graphCacheLinear = false;
+        _graphCacheVersionPositions = null;
+        _graphCacheVersionTotals = null;
+    }
+
+    private void invalidateGraphCache()
+    {
+        _graphCacheValid = false;
+        _graphCacheSiblingsReady = false;
+        _graphCachePath = null;
+        _graphCacheVersionPositions = null;
+        _graphCacheVersionTotals = null;
+    }
+
+    /// The active root-to-leaf path, reused across every caller in the same
+    /// graph/frame instead of rebuilding the id->index map each time.
+    private const(size_t)[] cachedActivePath(const ref ChatSession session)
+    {
+        if (!graphCacheMatches(session))
+        {
+            _graphCachePath = activeMessagePath(session);
+            rememberGraphCacheKey(session);
+        }
+        return _graphCachePath;
+    }
+
+    /// Visible-page sibling version metadata, computed once per graph state.
+    private SiblingVersions cachedSiblingVersions(const ref ChatSession session,
+        const(size_t)[] path)
+    {
+        if (!graphCacheMatches(session)) cast(void) cachedActivePath(session);
+        if (!_graphCacheSiblingsReady)
+        {
+            bool linear;
+            size_t[] positions, totals;
+            buildSiblingCache(session, linear, positions, totals);
+            _graphCacheLinear = linear;
+            _graphCacheVersionPositions = positions;
+            _graphCacheVersionTotals = totals;
+            _graphCacheSiblingsReady = true;
+        }
+        SiblingVersions versions;
+        if (_graphCacheLinear)
+        {
+            versions.linear = true;
+            return versions;
+        }
+        else
+        {
+            foreach (index; path)
+                if (index < _graphCacheVersionTotals.length)
+                {
+                    versions.positions[index] = _graphCacheVersionPositions[index];
+                    versions.totals[index] = _graphCacheVersionTotals[index];
+                }
+        }
+        return versions;
+    }
+
+    /// Compute the full-graph sibling cache off the UI thread (history worker)
+    /// or once per graph state. Linear histories need no maps at all.
+    private static void buildSiblingCache(const ref ChatSession session,
+        out bool linear, out size_t[] positions, out size_t[] totals)
+    {
+        linear = true;
+        foreach (i; 1 .. session.messages.length)
+            if (session.messages[i].id.length == 0 ||
+                session.messages[i - 1].id.length == 0 ||
+                session.messages[i].parentId != session.messages[i - 1].id)
+            {
+                linear = false;
+                break;
+            }
+        if (linear) return;
         positions.length = session.messages.length;
         totals.length = session.messages.length;
         size_t[string] count, seen;
@@ -23997,16 +24148,15 @@ private void pollButtonSuggestionRequest()
     }
 
     private BubbleVersion bubblePresentation(size_t index, ref const ChatMessage message,
-        int latestAssistantIndex, size_t[] versionPositions, size_t[] versionTotals,
-        string thinkingText)
+        int latestAssistantIndex, SiblingVersions versions, string thinkingText)
     {
         BubbleVersion presentation;
         presentation.message = cast(ChatMessage) message;
         presentation.index = index;
         presentation.continuation = continuationFor(index);
         presentation.sessionIndex = _current;
-        presentation.position = index < versionPositions.length ? versionPositions[index] : 0;
-        presentation.total = index < versionTotals.length ? versionTotals[index] : 0;
+        presentation.position = versions.position(index);
+        presentation.total = versions.total(index);
         presentation.latest = cast(int) index == latestAssistantIndex;
         presentation.hideHunkHeaders = _settings.hideHunkHeaders;
         presentation.groupSameAction = _settings.groupSameAction;
@@ -24024,10 +24174,10 @@ private void pollButtonSuggestionRequest()
         size_t index;
         ChatMessage message;
         int latest;
-        size_t[] positions, totals;
+        SiblingVersions versions;
         string thinking;
         this(OpenCodeRoot owner, size_t index, ref const ChatMessage message,
-            int latest, size_t[] positions, size_t[] totals, string thinking)
+            int latest, SiblingVersions versions, string thinking)
         {
             this.owner = owner;
             this.index = index;
@@ -24035,13 +24185,12 @@ private void pollButtonSuggestionRequest()
             this.message.toolCalls = message.toolCalls.dup;
             this.message.images = message.images.dup;
             this.latest = latest;
-            this.positions = positions;
-            this.totals = totals;
+            this.versions = versions;
             this.thinking = thinking;
         }
         Widget create()
         {
-            auto row = owner.buildMessageBubble(index, message, latest, positions, totals, thinking);
+            auto row = owner.buildMessageBubble(index, message, latest, versions, thinking);
             row.setCompactBottom(false);
             return row;
         }
@@ -24082,12 +24231,12 @@ private void pollButtonSuggestionRequest()
     }
 
     private DeferredTranscriptRow buildDeferredMessage(size_t index,
-        ref const ChatMessage message, int latest, size_t[] positions,
-        size_t[] totals, string thinking = "")
+        ref const ChatMessage message, int latest, SiblingVersions versions,
+        string thinking = "")
     {
-        auto presentation = bubblePresentation(index, message, latest, positions, totals, thinking);
+        auto presentation = bubblePresentation(index, message, latest, versions, thinking);
         if (auto retained = _deferredRows.find(message.id, presentation)) return retained;
-        auto factory = new BubbleRowFactory(this, index, message, latest, positions, totals, thinking);
+        auto factory = new BubbleRowFactory(this, index, message, latest, versions, thinking);
         auto row = new DeferredTranscriptRow(&factory.create);
         row.messageIndex = cast(long) index;
         row.toolName = message.toolName;
@@ -24102,11 +24251,10 @@ private void pollButtonSuggestionRequest()
 
     private MessageBubble buildMessageBubble(size_t index,
         ref const ChatMessage message, int latestAssistantIndex,
-        size_t[] versionPositions, size_t[] versionTotals,
-        string thinkingText = "")
+        SiblingVersions versions, string thinkingText = "")
     {
         auto presentation = bubblePresentation(index, message, latestAssistantIndex,
-            versionPositions, versionTotals, thinkingText);
+            versions, thinkingText);
         if (_bubbleCache !is null)
             if (auto retained = _bubbleCache.find(message.id, presentation)) return retained;
         auto bubble = new MessageBubble();
@@ -24117,10 +24265,10 @@ private void pollButtonSuggestionRequest()
             bubble.setDateHeading(presentation.dayHeading);
         // Edited prompts / regenerated replies have sibling runs; show the
         // `< n/m >` branch switcher so the user can flip back and continue.
-        if (index < versionTotals.length && versionTotals[index] > 1)
+        if (versions.total(index) > 1)
         {
-            bubble.setVersionInfo(cast(int) versionPositions[index] + 1,
-                cast(int) versionTotals[index],
+            bubble.setVersionInfo(cast(int) versions.position(index) + 1,
+                cast(int) versions.total(index),
                 versionAction(index, -1), versionAction(index, +1));
         }
         bubble.setContent(message.content);
@@ -24140,7 +24288,7 @@ private void pollButtonSuggestionRequest()
         if (message.role == "assistant" && message.toolCalls.length > 0 &&
             message.content.length == 0 && thinkingText.length == 0 &&
             !message.failed &&
-            !(index < versionTotals.length && versionTotals[index] > 1))
+            !versions.multiple(index))
         {
             bubble.setHidden(true);
         }
@@ -24288,7 +24436,7 @@ private void pollButtonSuggestionRequest()
     /// last real reply on the active path carries the pill instead; and when a
     /// single long agent turn left only tool-call wrappers (no prose reply at
     /// all), the tip-most visible assistant turn carries it.
-    private void refreshBubbleActions()
+    private void refreshBubbleActions(const(size_t)[] knownActivePath = null)
     {
         if (_current < 0) return;
         const children = messageColumnVisuals();
@@ -24390,9 +24538,9 @@ private void pollButtonSuggestionRequest()
         // at all, so after closing and reopening it the chat looked like it had
         // simply lost its Regenerate/Continue buttons. A trailing prompt with
         // no reply yet is NOT covered: the reader is mid-send, not resuming.
-        size_t[] activePath;
-        if (!pillApplied && !turnBusy)
-            activePath = activeMessagePath(*session);
+        const(size_t)[] activePath = knownActivePath;
+        if (activePath is null && !pillApplied && !turnBusy)
+            activePath = cachedActivePath(*session);
         const bool tipIsToolResult = activePath.length > 0 &&
             session.messages[activePath[$ - 1]].role == "tool";
         if (!pillApplied && !turnBusy &&
@@ -25470,7 +25618,7 @@ private void pollButtonSuggestionRequest()
             return false;
         auto session = &_sessions[sessionIndex];
         if (!toolsEnabledForSession(*session)) return false;
-        const path = activeMessagePath(*session);
+        const path = cachedActivePath(*session);
         if (path.length == 0) return false;
         const reply = session.messages[path[$ - 1]];
         if (reply.role != "assistant" || reply.toolCalls.length ||
@@ -26867,7 +27015,7 @@ private void pollButtonSuggestionRequest()
         if (_startupLoadPending || threadLoadPending(_current) ||
             threadHistoryUnavailable(_current))
         {
-            requestThreadLoad(_current);
+            requestThreadLoad(_current, true);
             updateStatus("Loading conversation history — one moment…");
             return;
         }
@@ -27175,7 +27323,7 @@ private void pollButtonSuggestionRequest()
         // the typed prompt in the composer and ask the user to wait a moment.
         if (_startupLoadPending || threadLoadPending(_current) || threadHistoryUnavailable(_current))
         {
-            requestThreadLoad(_current);
+            requestThreadLoad(_current, true);
             updateStatus("Loading conversation history — one moment…");
             return;
         }
@@ -27997,7 +28145,7 @@ private void pollButtonSuggestionRequest()
         if (!historyReady(index, HistoryAction("", HistoryActionKind.recoverTitle))) return;
         auto session = &_sessions[index];
         string firstUser;
-        foreach (slot; activeMessagePath(*session))
+        foreach (slot; cachedActivePath(*session))
             if (session.messages[slot].role == "user" && !session.messages[slot].internal)
             { firstUser = session.messages[slot].content; break; }
         if (!firstUser.length) return;
@@ -28037,7 +28185,7 @@ private void pollButtonSuggestionRequest()
             return;
         }
         string seed;
-        foreach (index; activeMessagePath(*session))
+        foreach (index; cachedActivePath(*session))
         {
             const message = session.messages[index];
             if (message.role == "user" && !message.internal)
@@ -28455,7 +28603,7 @@ private void pollButtonSuggestionRequest()
             runtime.client.busy()) return;
         if (_input is null || _input.textUtf8().strip().length > 0) return;
         auto session = &_sessions[sessionIndex];
-        const path = activeMessagePath(*session);
+        const path = cachedActivePath(*session);
         if (path.length == 0) return;
         const ref last = session.messages[path[$ - 1]];
         // Only a finished assistant answer leaves the user free to speak next;
@@ -28659,7 +28807,7 @@ private void pollButtonSuggestionRequest()
             runtime.phase == RequestPhase.waiting || runtime.effectPending() ||
             runtime.client.busy()) return;
         auto session = &_sessions[sessionIndex];
-        const path = activeMessagePath(*session);
+        const path = cachedActivePath(*session);
         if (path.length == 0) return;
         const ref last = session.messages[path[$ - 1]];
         // Only a finished assistant answer leaves the user free to speak next;
@@ -28843,7 +28991,7 @@ private void pollButtonSuggestionRequest()
             return "";
         auto session = &_sessions[sessionIndex];
         string id;
-        foreach (index; activeMessagePath(*session))
+        foreach (index; cachedActivePath(*session))
             if (session.messages[index].role == "user" &&
                 !session.messages[index].internal)
                 id = session.messages[index].id;
@@ -28886,7 +29034,7 @@ private void pollButtonSuggestionRequest()
                     break;
                 }
         if (target == size_t.max)
-            foreach (i; activeMessagePath(*session))
+            foreach (i; cachedActivePath(*session))
                 if (session.messages[i].role == "user" &&
                     !session.messages[i].internal)
                     target = i;
@@ -28937,7 +29085,7 @@ private void pollButtonSuggestionRequest()
         if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length)
             return false;
         auto session = &_sessions[sessionIndex];
-        foreach (index; activeMessagePath(*session))
+        foreach (index; cachedActivePath(*session))
             if (session.messages[index].role == "user" &&
                 session.messages[index].id == _turnUserId)
                 return true;
@@ -28954,7 +29102,7 @@ private void pollButtonSuggestionRequest()
             return 0;
         auto session = &_sessions[sessionIndex];
         double total = 0.0;
-        foreach (index; activeMessagePath(*session))
+        foreach (index; cachedActivePath(*session))
         {
             const message = session.messages[index];
             // D default-initializes floating point to NaN, so an untouched
@@ -29681,7 +29829,7 @@ private void pollButtonSuggestionRequest()
         if (message.toolCalls.length > 0 && !sessionCanContinue(sessionIndex))
             return false;
         bool onActivePath;
-        foreach (index; activeMessagePath(*session))
+        foreach (index; cachedActivePath(*session))
             if (cast(int) index == messageIndex)
             {
                 onActivePath = true;
@@ -33511,7 +33659,7 @@ private void pollButtonSuggestionRequest()
                 if (auto output = session.id in _reportedCompletionTokens)
                     completion = *output;
             }
-            else foreach_reverse (slot, index; activeMessagePath(*session))
+            else foreach_reverse (slot, index; cachedActivePath(*session))
             {
                 auto message = &session.messages[index];
                 if (message.role == "assistant" && message.promptTokens > 0)
@@ -35637,7 +35785,7 @@ private void pollButtonSuggestionRequest()
         builder.put("# " ~ session.title ~ "\n\n");
         builder.put("Model: " ~ session.model ~ "  •  Thinking: " ~
             (session.thinking ? "on" : "off") ~ "\n\n---\n\n");
-        foreach (index; activeMessagePath(*session))
+        foreach (index; cachedActivePath(*session))
         {
             const message = session.messages[index];
             builder.put("## " ~ (message.role == "user" ? "User" :
@@ -36237,12 +36385,32 @@ private void pollButtonSuggestionRequest()
     private bool _threadStoreActive;
     private bool _restoringSessions;
     private bool[string] _threadLoadsPending;
+    private bool[string] _threadLazyPaged;
+    private bool[string] _threadLazyHasOlder;
+    private bool[string] _threadLazyPagePending;
+    private bool[string] _threadPreviewPending;
     // Unloaded histories can render a bounded last-page preview immediately.
     // The id stays here until the whole verified history replaces it, so
     // preview rows are never used for sends or deferred mutations.
     private bool[string] _threadPreviewLoaded;
     private string[string] _threadLoadErrors;
-    private struct HistoryResult { string id; ChatMessage[] messages; string error; }
+    private struct HistoryResult
+    {
+        string id;
+        ChatMessage[] messages;
+        string error;
+        string activeLeafId;
+        size_t[] activePath;
+        bool graphPrepared;
+        bool graphChanged;
+        bool siblingLinear;
+        size_t[] siblingPositions;
+        size_t[] siblingTotals;
+        bool pageOnly;
+        bool hasOlder;
+        size_t pageLimit;
+        bool previewOnly;
+    }
     private HistoryResult[] _historyResults;
     private HistoryMailbox _historyMailbox;
 
@@ -36265,7 +36433,7 @@ private void pollButtonSuggestionRequest()
         if (ensureThreadLoaded(index)) return true;
         if (index < 0 || index >= cast(int) _sessions.length) return false;
         action.threadId = _sessions[index].id;
-        requestThreadLoad(index);
+        requestThreadLoad(index, true);
         if (!_historyMailbox.enqueue(action))
             updateStatus("Too many actions are waiting for history. Retry after it loads.");
         else
@@ -36273,7 +36441,37 @@ private void pollButtonSuggestionRequest()
         return false;
     }
 
-    private void requestThreadLoad(int index)
+    private static void prepareHistoryResult(ref HistoryResult result, string id,
+        string leafId)
+    {
+        if (result.error.length || !result.messages.length) return;
+        bool parentless;
+        foreach (i, ref message; result.messages)
+            if (i > 0 && message.id.length && !message.parentId.length)
+            {
+                parentless = true;
+                break;
+            }
+        if (parentless) return;
+        ChatSession prepared;
+        prepared.id = id;
+        prepared.activeLeafId = leafId;
+        prepared.messages = result.messages;
+        result.graphChanged = ensureMessageGraph(prepared);
+        result.messages = prepared.messages;
+        result.activeLeafId = prepared.activeLeafId;
+        result.graphPrepared = true;
+        result.activePath = activeMessagePath(prepared);
+        bool siblingLinear;
+        size_t[] siblingPositions, siblingTotals;
+        buildSiblingCache(prepared, siblingLinear,
+            siblingPositions, siblingTotals);
+        result.siblingLinear = siblingLinear;
+        result.siblingPositions = siblingPositions;
+        result.siblingTotals = siblingTotals;
+    }
+
+    private void requestThreadLoad(int index, bool fullHistory = false)
     {
         if (index < 0 || index >= cast(int) _sessions.length) return;
         const id = _sessions[index].id;
@@ -36284,18 +36482,54 @@ private void pollButtonSuggestionRequest()
         if (_sessions[index].messages.length && !previewLoaded) return;
         const directory = opencodeStateDirectory();
         const wake = _window.serviceWake();
+        const leafId = _sessions[index].activeLeafId;
+        const giant = threadFileSize(directory, id) >= lazyHistoryFileThreshold;
         _threadLoadErrors.remove(id);
-        _threadLoadsPending[id] = true;
+        bool lazyPaged = (id in _threadLazyPaged) !is null;
+        if (giant && !fullHistory && !_sessions[index].messages.length)
+        {
+            if ((id in _threadPreviewPending) !is null) return;
+            _threadPreviewPending[id] = true;
+            updateStatus("Loading conversation…");
+            if (!_snapshotRepository.submit(delegate() {
+                HistoryResult result;
+                result.id = id;
+                result.previewOnly = true;
+                auto preview = readThreadHistoryPreview(directory, id, leafId,
+                    messageHistoryPageSize);
+                result.messages = preview.messages;
+                result.hasOlder = preview.hasOlder;
+                prepareHistoryResult(result, id, leafId);
+                synchronized (this) _historyResults ~= result;
+                if (wake !is null) wake();
+            }))
+            {
+                _threadPreviewPending.remove(id);
+                updateStatus("History loader is busy; select the conversation again to retry.");
+            }
+            return;
+        }
         if (!_sessions[index].messages.length)
         {
             auto preview = readThreadHistoryPreview(directory, id,
-                _sessions[index].activeLeafId, messageHistoryPageSize);
+                leafId, messageHistoryPageSize);
             if (preview.messages.length)
             {
                 _sessions[index].messages = preview.messages;
+                invalidateGraphCache();
                 _threadPreviewLoaded[id] = true;
+                if (giant && !fullHistory)
+                {
+                    _threadLazyPaged[id] = true;
+                    lazyPaged = true;
+                    if (preview.hasOlder) _threadLazyHasOlder[id] = true;
+                    else _threadLazyHasOlder.remove(id);
+                    return;
+                }
             }
         }
+        if (giant && !fullHistory && lazyPaged) return;
+        _threadLoadsPending[id] = true;
         // Large reads share the snapshot owner, never the intent/effect queue.
         if (!_snapshotRepository.submit(delegate() {
             HistoryResult result;
@@ -36303,6 +36537,7 @@ private void pollButtonSuggestionRequest()
             auto history = readThreadHistory(directory, id);
             result.messages = history.messages;
             result.error = history.error;
+            prepareHistoryResult(result, id, leafId);
             synchronized (this) _historyResults ~= result;
             if (wake !is null) wake();
         }))
@@ -36312,6 +36547,40 @@ private void pollButtonSuggestionRequest()
             if (_threadPreviewLoaded.remove(id))
                 _sessions[index].messages = null;
             updateStatus("History loader is busy; select the conversation again to retry.");
+        }
+    }
+
+    private void requestOlderLazyPage(int index)
+    {
+        if (index < 0 || index >= cast(int) _sessions.length) return;
+        const id = _sessions[index].id;
+        auto loaded = id in _threadLoaded;
+        if ((id in _threadLazyPaged) is null ||
+            (id in _threadLazyHasOlder) is null ||
+            (id in _threadLazyPagePending) !is null ||
+            (id in _threadLoadsPending) !is null ||
+            (loaded !is null && *loaded)) return;
+        const directory = opencodeStateDirectory();
+        const wake = _window.serviceWake();
+        const leafId = _sessions[index].activeLeafId;
+        const target = _sessions[index].messages.length + messageHistoryPageSize;
+        _threadLazyPagePending[id] = true;
+        updateStatus("Loading older messages…");
+        if (!_snapshotRepository.submit(delegate() {
+            HistoryResult result;
+            result.id = id;
+            result.pageOnly = true;
+            result.pageLimit = target;
+            auto page = readThreadHistoryPreview(directory, id, leafId, target);
+            result.messages = page.messages;
+            result.hasOlder = page.hasOlder;
+            prepareHistoryResult(result, id, leafId);
+            synchronized (this) _historyResults ~= result;
+            if (wake !is null) wake();
+        }))
+        {
+            _threadLazyPagePending.remove(id);
+            updateStatus("History loader is busy; try loading older messages again.");
         }
     }
 
@@ -36377,17 +36646,126 @@ private void pollButtonSuggestionRequest()
             foreach (i, ref session; _sessions)
                 if (session.id == result.id)
                 {
+                    if (result.previewOnly)
+                    {
+                        _threadPreviewPending.remove(result.id);
+                        auto loaded = result.id in _threadLoaded;
+                        if (loaded !is null && *loaded) break;
+                        if (result.error.length || !result.messages.length)
+                        {
+                            _threadLazyPaged.remove(result.id);
+                            _threadLazyHasOlder.remove(result.id);
+                            _threadPreviewLoaded.remove(result.id);
+                            requestThreadLoad(cast(int) i, true);
+                            break;
+                        }
+                        session.messages = result.messages;
+                        invalidateGraphCache();
+                        _visibleMessageLimit = messageHistoryPageSize;
+                        _threadPreviewLoaded[result.id] = true;
+                        _threadLazyPaged[result.id] = true;
+                        _threadLazyHasOlder.remove(result.id);
+                        if (result.hasOlder) _threadLazyHasOlder[result.id] = true;
+                        bool graphPrepared = result.graphPrepared;
+                        if (graphPrepared && !session.activeLeafId.length &&
+                            result.activeLeafId.length)
+                            session.activeLeafId = result.activeLeafId;
+                        if (graphPrepared && session.activeLeafId != result.activeLeafId)
+                            graphPrepared = false;
+                        if (graphPrepared)
+                        {
+                            rememberGraphCacheKey(session);
+                            _graphCachePath = result.activePath;
+                            _graphCacheLinear = result.siblingLinear;
+                            _graphCacheVersionPositions = result.siblingPositions;
+                            _graphCacheVersionTotals = result.siblingTotals;
+                            _graphCacheSiblingsReady = true;
+                        }
+                        if (cast(int) i == _current)
+                        {
+                            rebuildMessageColumn();
+                            updateStatus("");
+                        }
+                        break;
+                    }
+                    if (result.pageOnly)
+                    {
+                        _threadLazyPagePending.remove(result.id);
+                        auto loaded = result.id in _threadLoaded;
+                        if (loaded !is null && *loaded) break;
+                        if (result.error.length || !result.messages.length)
+                        {
+                            _threadLazyHasOlder.remove(result.id);
+                            updateStatus("No older messages are available.");
+                            if (cast(int) i == _current) rebuildMessageColumn();
+                            break;
+                        }
+                        session.messages = result.messages;
+                        _visibleMessageLimit = result.messages.length;
+                        _threadLazyHasOlder.remove(result.id);
+                        if (result.hasOlder) _threadLazyHasOlder[result.id] = true;
+                        _threadPreviewLoaded[result.id] = true;
+                        bool graphPrepared = result.graphPrepared;
+                        if (graphPrepared && session.activeLeafId != result.activeLeafId)
+                            graphPrepared = false;
+                        invalidateGraphCache();
+                        if (graphPrepared)
+                        {
+                            rememberGraphCacheKey(session);
+                            _graphCachePath = result.activePath;
+                            _graphCacheLinear = result.siblingLinear;
+                            _graphCacheVersionPositions = result.siblingPositions;
+                            _graphCacheVersionTotals = result.siblingTotals;
+                            _graphCacheSiblingsReady = true;
+                        }
+                        if (cast(int) i == _current)
+                        {
+                            rebuildMessageColumn();
+                            if (_messagesScroll !is null)
+                            {
+                                _messagesScroll.invalidate();
+                                _messagesScroll.rearmTopLoad();
+                            }
+                            updateStatus("Older messages loaded.");
+                        }
+                        break;
+                    }
                     // A late read never replaces newer messages.
                     if (!session.messages.length ||
                         (result.id in _threadPreviewLoaded) !is null)
                         session.messages = result.messages;
+                    bool graphPrepared = result.graphPrepared;
+                    if (graphPrepared && !session.activeLeafId.length &&
+                        result.activeLeafId.length)
+                        session.activeLeafId = result.activeLeafId;
+                    if (graphPrepared && session.activeLeafId != result.activeLeafId)
+                        graphPrepared = false;
+                    invalidateGraphCache();
+                    if (graphPrepared)
+                    {
+                        rememberGraphCacheKey(session);
+                        _graphCachePath = result.activePath;
+                        _graphCacheLinear = result.siblingLinear;
+                        _graphCacheVersionPositions = result.siblingPositions;
+                        _graphCacheVersionTotals = result.siblingTotals;
+                        _graphCacheSiblingsReady = true;
+                    }
                     _threadPreviewLoaded.remove(result.id);
+                    _threadLazyPaged.remove(result.id);
+                    _threadLazyHasOlder.remove(result.id);
+                    _threadLazyPagePending.remove(result.id);
+                    _threadPreviewPending.remove(result.id);
                     _threadLoaded[result.id] = true;
                     _threadLoadErrors.remove(result.id);
                     _restoreBundle.histories.remove(result.id);
-                    bool changed = repairRestoredParentLinks(session);
-                    ensureMessageGraph(session);
-                    changed |= initializeLegacyTask(session);
+                    bool changed = graphPrepared ? result.graphChanged
+                        : repairRestoredParentLinks(session);
+                    if (!graphPrepared)
+                    {
+                        ensureMessageGraph(session);
+                        invalidateGraphCache();
+                    }
+                    changed |= initializeLegacyTask(session, cachedActivePath(session));
                     if (session.turnStatus == "interrupted") changed |= recordInterruptedReads(session);
                     if (changed) markDirty();
                     if (cast(int) i == _current)
@@ -36403,7 +36781,7 @@ private void pollButtonSuggestionRequest()
                     }
                     break;
                 }
-            applyHistoryActions(result.id);
+            if (!result.pageOnly) applyHistoryActions(result.id);
         }
         if (results.length) updateSendButton();
     }
@@ -36423,13 +36801,13 @@ private void pollButtonSuggestionRequest()
         return historyFilePath(opencodeStateDirectory(), id);
     }
 
-    private bool ensureThreadLoaded(int index)
+    private bool ensureThreadLoaded(int index, bool visibleOnly = false)
     {
         if (index < 0 || index >= cast(int) _sessions.length) return false;
-        return ensureThreadLoadedById(_sessions[index].id);
+        return ensureThreadLoadedById(_sessions[index].id, visibleOnly);
     }
 
-    private bool ensureThreadLoadedById(string id)
+    private bool ensureThreadLoadedById(string id, bool visibleOnly = false)
     {
         if (!id.length) return false;
         auto flag = id in _threadLoaded;
@@ -36439,7 +36817,7 @@ private void pollButtonSuggestionRequest()
             {
                 if ((id in _threadPreviewLoaded) !is null)
                 {
-                    requestThreadLoad(cast(int) i);
+                    requestThreadLoad(cast(int) i, !visibleOnly);
                     return false;
                 }
                 if (!session.messages.length)
@@ -36452,16 +36830,18 @@ private void pollButtonSuggestionRequest()
                             return false;
                         }
                         session.messages = prepared.messages;
+                        invalidateGraphCache();
                         _restoreBundle.histories.remove(id);
                     }
                     else
                     {
-                        requestThreadLoad(cast(int) i);
+                        requestThreadLoad(cast(int) i, !visibleOnly);
                         return false;
                     }
                 }
                 *flag = true;
                 ensureMessageGraph(session);
+                invalidateGraphCache();
                 initializeLegacyTask(session);
                 if (!_restoringSessions)
                 {
@@ -36492,6 +36872,10 @@ private void pollButtonSuggestionRequest()
             if (!session.projectId.length) session.projectId = sandboxProjectId;
         _threadLoaded = null;
         _threadPreviewLoaded = null;
+        _threadLazyPaged = null;
+        _threadLazyHasOlder = null;
+        _threadLazyPagePending = null;
+        _threadPreviewPending = null;
         foreach (session; _sessions)
             if (session.id.length > 0)
                 _threadLoaded[session.id] = false;
@@ -36560,6 +36944,10 @@ private void pollButtonSuggestionRequest()
         }
         _threadLoaded = null;
         _threadPreviewLoaded = null;
+        _threadLazyPaged = null;
+        _threadLazyHasOlder = null;
+        _threadLazyPagePending = null;
+        _threadPreviewPending = null;
         _threadStoreActive = false;
         // Fast path: a per-session store written by a previous run. Every
         // conversation's metadata comes from the small index and only the
@@ -36569,7 +36957,7 @@ private void pollButtonSuggestionRequest()
         if (loadThreadStore())
         {
             restorePhase("thread index");
-            if (_current >= 0) ensureThreadLoaded(_current);
+            if (_current >= 0) ensureThreadLoaded(_current, true);
             restorePhase("current conversation");
             const resumedCurrentId = _current >= 0
                 ? _sessions[_current].id : "";
@@ -36605,7 +36993,7 @@ private void pollButtonSuggestionRequest()
                         _current = cast(int) i;
                         break;
                     }
-            if (_current >= 0) ensureThreadLoaded(_current);
+            if (_current >= 0) ensureThreadLoaded(_current, true);
             bool imageHistoryChanged;
             foreach (ref session; _sessions)
             {
@@ -36899,7 +37287,9 @@ private void pollButtonSuggestionRequest()
         if (!hasParentlessMessages(session)) return false;
         auto events = journalTailForRepair();
         if (events is null) return false;
-        return applyRestoredParentLinks(session, events);
+        const changed = applyRestoredParentLinks(session, events);
+        if (changed) invalidateGraphCache();
+        return changed;
     }
 
     private static bool hasParentlessMessages(in ChatSession session)
@@ -38822,7 +39212,7 @@ private void pollButtonSuggestionRequest()
     public void setLastFinishReasonForTesting(string reason)
     {
         if (_current < 0) return;
-        const path = activeMessagePath(_sessions[_current]);
+        const path = cachedActivePath(_sessions[_current]);
         if (path.length == 0) return;
         auto message = &_sessions[_current].messages[path[$ - 1]];
         message.finishReason = reason;
@@ -40084,7 +40474,7 @@ private void pollButtonSuggestionRequest()
     public int messageCountForTesting()
     {
         if (_current < 0) return 0;
-        return cast(int) activeMessagePath(_sessions[_current]).length;
+        return cast(int) cachedActivePath(_sessions[_current]).length;
     }
 
     /// Test-only: whether the empty-conversation intro overlay is showing.
@@ -40875,7 +41265,7 @@ private void pollButtonSuggestionRequest()
     public bool prepareRegenerateForTesting()
     {
         if (_current < 0) return false;
-        const path = activeMessagePath(_sessions[_current]);
+        const path = cachedActivePath(_sessions[_current]);
         if (path.length == 0) return false;
         return prepareRegenerate(_current, cast(int) path[$ - 1]);
     }
@@ -40885,7 +41275,7 @@ private void pollButtonSuggestionRequest()
     public bool prepareContinueForTesting()
     {
         if (_current < 0) return false;
-        const path = activeMessagePath(_sessions[_current]);
+        const path = cachedActivePath(_sessions[_current]);
         if (path.length == 0) return false;
         return prepareContinue(_current, cast(int) path[$ - 1]);
     }
@@ -41062,7 +41452,7 @@ private void pollButtonSuggestionRequest()
                     _reportedUncachedPromptTokens[session.id] = uncachedPrompt;
                 }
             }
-            const path = activeMessagePath(*session);
+            const path = cachedActivePath(*session);
             if (path.length > 0)
             {
                 auto message = &session.messages[path[$ - 1]];
@@ -42062,7 +42452,7 @@ private void pollButtonSuggestionRequest()
     public size_t hiddenHistoryCountForTesting()
     {
         if (_current < 0) return 0;
-        const count = activeMessagePath(_sessions[_current]).length;
+        const count = cachedActivePath(_sessions[_current]).length;
         return count > _visibleMessageLimit ? count - _visibleMessageLimit : 0;
     }
 
@@ -42578,6 +42968,13 @@ private void pollButtonSuggestionRequest()
     public void setPlanModeForTesting(bool value)
     {
         togglePlanMode(value);
+    }
+
+    /// Test-only: reject the current plan through the same path as the Reject
+    /// control.
+    public void rejectPlanModeForTesting()
+    {
+        rejectPlanMode();
     }
 
     public bool planModeForTesting()
@@ -43444,7 +43841,7 @@ private void pollButtonSuggestionRequest()
         if (_current < 0) return 0;
         auto session = &_sessions[_current];
         int count;
-        foreach (index; activeMessagePath(*session))
+        foreach (index; cachedActivePath(*session))
             if (session.messages[index].role == "user") ++count;
         return count;
     }
@@ -43458,7 +43855,7 @@ private void pollButtonSuggestionRequest()
         if (_current < 0) return "";
         import auroraopencode.controlhistory : controlHistoryBoundary;
         auto session = &_sessions[_current];
-        foreach_reverse (index; activeMessagePath(*session))
+        foreach_reverse (index; cachedActivePath(*session))
         {
             const message = session.messages[index];
             if (message.role != "user") continue;
@@ -43474,7 +43871,7 @@ private void pollButtonSuggestionRequest()
     {
         if (_current < 0) return "";
         auto session = &_sessions[_current];
-        foreach_reverse (index; activeMessagePath(*session))
+        foreach_reverse (index; cachedActivePath(*session))
             if (session.messages[index].role == "user" &&
                 !session.messages[index].internal)
                 return session.messages[index].content;
@@ -43487,7 +43884,7 @@ private void pollButtonSuggestionRequest()
         if (_current < 0) return 0;
         auto session = &_sessions[_current];
         int count;
-        foreach (index; activeMessagePath(*session))
+        foreach (index; cachedActivePath(*session))
             if (session.messages[index].role == "tool") ++count;
         return count;
     }
@@ -43497,7 +43894,7 @@ private void pollButtonSuggestionRequest()
     {
         if (_current < 0) return "";
         auto session = &_sessions[_current];
-        foreach_reverse (slot, index; activeMessagePath(*session))
+        foreach_reverse (slot, index; cachedActivePath(*session))
         {
             const message = session.messages[index];
             if (message.role == "tool") return message.content;
@@ -43512,7 +43909,7 @@ private void pollButtonSuggestionRequest()
         if (_current < 0) return "";
         auto session = &_sessions[_current];
         int seen;
-        foreach (index; activeMessagePath(*session))
+        foreach (index; cachedActivePath(*session))
         {
             const message = session.messages[index];
             if (message.role != "tool") continue;
@@ -43527,7 +43924,7 @@ private void pollButtonSuggestionRequest()
     {
         if (_current < 0) return "";
         auto session = &_sessions[_current];
-        foreach (index; activeMessagePath(*session))
+        foreach (index; cachedActivePath(*session))
         {
             const message = session.messages[index];
             if (message.role == "tool" && message.toolCallId == callId)

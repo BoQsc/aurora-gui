@@ -1674,8 +1674,9 @@ public string sessionRoutingKey(const ref ChatSession session)
  * a single chain. The active leaf defaults to the last message. Existing ids
  * and parent links (from a branching save) are preserved.
  */
-public void ensureMessageGraph(ref ChatSession session)
+public bool ensureMessageGraph(ref ChatSession session)
 {
+    bool changed;
     // A transcript with no ids at all predates branching: rebuild it as a
     // single chain. The check is deliberately "no message carries an id" rather
     // than "none seen yet": a freshly regenerated reply arrives with an id and
@@ -1696,11 +1697,16 @@ public void ensureMessageGraph(ref ChatSession session)
     foreach (ref message; session.messages)
     {
         const hadId = message.id.length > 0 && (message.id in seen) is null;
-        if (!hadId) message.id = newMessageId();
+        if (!hadId)
+        {
+            message.id = newMessageId();
+            changed = true;
+        }
         seen[message.id] = true;
         if (!hasGraph)
         {
             // Legacy linear transcript: chain each message to its predecessor.
+            if (message.parentId != previousId) changed = true;
             message.parentId = previousId;
         }
         else if (message.parentId.length > 0 && message.parentId != previousId &&
@@ -1711,6 +1717,7 @@ public void ensureMessageGraph(ref ChatSession session)
             // array is a genuine forward branch (see appendMessage/regenerate),
             // and a parent equal to the predecessor is the ordinary chain, so
             // neither is touched.
+            if (message.parentId != previousId) changed = true;
             message.parentId = previousId;
         }
         previousId = message.id;
@@ -1720,7 +1727,9 @@ public void ensureMessageGraph(ref ChatSession session)
     {
         session.activeLeafId = session.messages.length > 0
             ? session.messages[$ - 1].id : "";
+        changed = true;
     }
+    return changed;
 }
 
 /**

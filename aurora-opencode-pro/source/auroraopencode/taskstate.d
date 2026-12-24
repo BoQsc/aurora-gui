@@ -239,11 +239,11 @@ bool taskMeaningNeeded(const ref ChatSession s) { return s.contract.purpose == "
 
 /// Reconcile loaded chats before requesting a model decision. This must also
 /// run for contracts created by previous builds, without a synthetic scope call.
-bool reconcileTaskContext(ref ChatSession s)
+bool reconcileTaskContext(ref ChatSession s, const(size_t)[] knownPath = null)
 {
     if(s.contract.contextRevision>=1 || !s.contract.startMessageId.length)return false;
     const wasParked=s.taskStatus=="waiting_dependency";
-    const path=activeMessagePath(s);
+    const path=knownPath is null ? activeMessagePath(s) : knownPath;
     size_t anchor=path.length;
     foreach(i,index;path)if(s.messages[index].id==s.contract.startMessageId){anchor=i;break;}
     if(anchor==path.length)return false; // Header loaded without its history.
