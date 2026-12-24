@@ -6,7 +6,7 @@ import auroraopencode.checkout : canonicalPath, checkoutIdentity;
 import std.algorithm : canFind;
 import std.file : exists, isDir;
 import std.path : buildPath, dirName, isAbsolute;
-import std.regex : matchAll;
+import std.regex : matchAll, regex, Regex;
 import std.string : strip, toLower, startsWith, split, join;
 import auroraopencode.taskflow : taskMessagePath, taskInstruction, turnHasArtifactEdit;
 import auroraopencode.requestintent : answerOnlyRequest, requestIntent, RequestIntent, reportedFailureRequest,
@@ -14,6 +14,16 @@ import auroraopencode.requestintent : answerOnlyRequest, requestIntent, RequestI
 
 /// Only real user messages can retarget a task. Tool output, summaries and
 /// restart reasons cannot change the checkout that owns its effects/evidence.
+private bool mayContainTaskPath(const(char)[] content)
+{
+    foreach (char ch; content)
+        if (ch == '/' || ch == '\\') return true;
+    return false;
+}
+
+private enum string taskPathPatternText =
+    `(?<![:/A-Za-z0-9])(?:[A-Za-z]:[\\/]|/(?!/))(?:(?![A-Za-z]:[\\/]|[ \t]+/(?!/))[^\r\n<>"` ~ "`" ~ `])+`;
+
 string taskWorkspace(const ref ChatSession session, string projectWorkspace)
 {
     return effectFact("task.workspace\n" ~ session.id ~ "\n" ~ session.activeLeafId ~ "\n" ~ projectWorkspace,
@@ -26,46 +36,91 @@ private string observedTaskWorkspace(const ref ChatSession session, string proje
     // discussion. Rebinding an observed project goes through task scope.
     if (session.contract.workspaceEvidence.length && session.contract.workspace.length)
         return session.contract.workspace;
-    // Widget reconstruction asks for the same scope many times. Cache the
-    // durable branch tip before walking a long transcript, not after it.
+    import std.conv : to;
+    import std.digest.sha : sha256Of;
+    import std.digest : toHexString;
+    // Widget reconstruction asks for the same scope many times. Cache by the
+    // latest user message, not the assistant/tool tip: appending a reply does
+    // not change which user message names the task checkout.
     static string[string] byLeaf;
-    string leafKey;
-    if (session.id.length && session.activeLeafId.length)
+    const path = activeMessagePath(session);
+    size_t latestUserIndex = size_t.max;
+    foreach_reverse (index; path)
+        if (session.messages[index].role == "user" && !session.messages[index].internal)
+        {
+            latestUserIndex = index;
+            break;
+        }
+    string latestUserId, latestUserHash;
+    if (latestUserIndex != size_t.max)
     {
-        import std.conv : to;
+        latestUserId = session.messages[latestUserIndex].id;
+        latestUserHash = sha256Of(session.messages[latestUserIndex].content).toHexString().idup;
+    }
+    string leafKey;
+    if (session.id.length && latestUserId.length)
+        leafKey = session.id ~ "\n" ~ projectWorkspace ~ "\n" ~
+            session.contract.workspace ~ "\n" ~ session.contract.workspaceEvidence ~
+            "\n" ~ latestUserId ~ "\n" ~ latestUserHash;
+    else if (session.id.length && session.activeLeafId.length)
+    {
         leafKey = session.id ~ "\n" ~ projectWorkspace ~ "\n" ~ session.activeLeafId ~
             "\n" ~ session.contract.workspace ~ "\n" ~ session.contract.workspaceEvidence ~ "\n" ~ to!string(session.messages.length);
-        if (auto cached = leafKey in byLeaf) return *cached;
     }
+    if (leafKey.length)
+        if (auto cached = leafKey in byLeaf) return *cached;
     void remember(string value)
     {
         if (!leafKey.length) return;
         if (byLeaf.length >= 256) byLeaf = null;
         byLeaf[leafKey] = value;
     }
-    const path = activeMessagePath(session);
     string latest;
-    foreach_reverse (index; path)
-        if (session.messages[index].role == "user" && !session.messages[index].internal)
-        {
-            latest = session.messages[index].id ~ "\n" ~ session.messages[index].content;
-            break;
-        }
-    import std.digest.sha : sha256Of;
-    import std.digest : toHexString;
+    if (latestUserIndex != size_t.max)
+        latest = latestUserId ~ "\n" ~ session.messages[latestUserIndex].content;
     static string[string] resolved;
     const cacheKey = sha256Of(session.id ~ "\n" ~ projectWorkspace ~ "\n" ~ session.contract.workspace ~
         "\n" ~ session.contract.workspaceEvidence ~ "\n" ~ latest).toHexString().idup;
     if (auto cached = cacheKey in resolved) { remember(*cached); return *cached; }
+    // Resume after the last user message whose prefix result is cached. A long
+    // append-only conversation only scans the new user turn, while a branch
+    // switch that invalidates the prefix falls back to a fresh scan.
+    static struct ScanState { string lastUserId, lastHash, selected; }
+    static ScanState[string] scanStates;
+    const contextKey = session.id ~ "\n" ~ projectWorkspace ~ "\n" ~
+        session.contract.workspace ~ "\n" ~ session.contract.workspaceEvidence;
     string selected = session.contract.workspace;
-    foreach (index; path)
+    size_t scanStart;
+    if (latestUserIndex != size_t.max)
+        if (auto state = contextKey in scanStates)
+            foreach (slot, index; path)
+            {
+                const message = session.messages[index];
+                if (message.role != "user" || message.internal || message.id != state.lastUserId) continue;
+                if (sha256Of(message.content).toHexString().idup == state.lastHash)
+                {
+                    selected = state.selected;
+                    scanStart = slot + 1;
+                }
+                break;
+            }
+    static Regex!char pathPattern;
+    static bool pathPatternReady;
+    if (!pathPatternReady)
     {
+        pathPattern = regex(taskPathPatternText);
+        pathPatternReady = true;
+    }
+    foreach (slot; scanStart .. path.length)
+    {
+        const index = path[slot];
         const message = session.messages[index];
         if (message.role != "user" || message.internal) continue;
+        if (!mayContainTaskPath(message.content)) continue;
 
         string messageRoot, messageWorkspace;
         bool ambiguous;
-        foreach (match; matchAll(message.content, `(?<![:/A-Za-z0-9])(?:[A-Za-z]:[\\/]|/(?!/))(?:(?![A-Za-z]:[\\/]|[ \t]+/(?!/))[^\r\n<>"` ~ "`" ~ `])+`))
+        foreach (match; matchAll(message.content, pathPattern))
         {
             auto candidate = match.hit.strip();
             // Find the longest existing prefix, preserving spaces in paths.
@@ -106,6 +161,11 @@ private string observedTaskWorkspace(const ref ChatSession session, string proje
             }
         }
         if (!ambiguous && messageWorkspace.length) selected = messageWorkspace;
+    }
+    if (latestUserIndex != size_t.max)
+    {
+        if (scanStates.length >= 64) scanStates = null;
+        scanStates[contextKey] = ScanState(latestUserId, latestUserHash, selected);
     }
     if (selected.length)
     {

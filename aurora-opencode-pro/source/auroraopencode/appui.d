@@ -42,6 +42,8 @@ import auroraopencode.core;
 import auroraopencode.logging : logError, logInfo, setLogDirectory;
 import auroraopencode.lifecyclediagnostics : logAgentLifecycle, lifecycleErrorCategory;
 import auroraopencode.crashguard : noteActivity;
+import auroraopencode.supportlog : SupportUploadResult, lastSupportReportPath,
+    shareSupportReport, supportChannelConfigPath, writeSupportReport;
 import auroraopencode.markdown : MarkdownComposer, MdComposition, MdItemKind,
     localPathTokens, paintMarkdownBackgrounds, paintMarkdownGlyphs,
     parseMarkdown;
@@ -15930,6 +15932,14 @@ private string _suggestExcludeId;
     private string _developerSyncSource;
     private MonoTime _developerSyncDue;
     private string _pendingDeveloperNote;
+    private Label _supportStatusLabel;
+    private Button _supportShareButton;
+    private bool _supportShareRunning;
+    private bool _supportShareDone;
+    private SupportUploadResult _supportShareResult;
+    /// Isolate the network in UI fixtures; production creates/reuses the
+    /// per-install Forge support channel.
+    public SupportUploadResult delegate() supportShareForTesting;
     // Keep source preparation and conflict recovery visible before installation.
     private PopupOverlay _updateDialog;
     private TextArea _updateDialogMessage;
@@ -18404,6 +18414,75 @@ private string _suggestExcludeId;
         if (note != _pendingDeveloperNote) _developerNotifiedRevision = null;
         _pendingDeveloperNote = note;
         updateStatus(note);
+    }
+
+    private void saveSupportReport()
+    {
+        const path = writeSupportReport();
+        const text = path.length
+            ? "Support report saved: " ~ path
+            : "Could not write a support report. Open logs for details.";
+        if (_supportStatusLabel !is null) _supportStatusLabel.setText(text);
+        updateStatus(text);
+    }
+
+    private void requestSupportShare()
+    {
+        if (_supportShareRunning) return;
+        _supportShareRunning = true;
+        _supportShareDone = false;
+        if (_supportShareButton !is null) _supportShareButton.setEnabled(false);
+        const text = "Writing and uploading a redacted support report…";
+        if (_supportStatusLabel !is null) _supportStatusLabel.setText(text);
+        updateStatus(text);
+        auto share = supportShareForTesting;
+        auto worker = new Thread({
+            demoteBackgroundThread();
+            SupportUploadResult result;
+            try
+            {
+                result = share !is null ? share() : shareSupportReport();
+            }
+            catch (Throwable error)
+            {
+                result.error = error.msg;
+            }
+            synchronized (this)
+            {
+                _supportShareResult = result;
+                _supportShareDone = true;
+            }
+        });
+        worker.isDaemon = true;
+        worker.start();
+    }
+
+    private void drainSupportShare()
+    {
+        SupportUploadResult result;
+        synchronized (this)
+        {
+            if (!_supportShareDone) return;
+            _supportShareDone = false;
+            result = _supportShareResult;
+            _supportShareResult = SupportUploadResult.init;
+        }
+        _supportShareRunning = false;
+        if (_supportShareButton !is null) _supportShareButton.setEnabled(true);
+        string text;
+        if (result.uploaded)
+        {
+            text = "Support log shared: " ~ result.url ~
+                (result.localPath.length ? "  (local report: " ~ result.localPath ~ ")" : "");
+            updateStatus("Support log shared: " ~ result.url);
+        }
+        else
+        {
+            text = "Could not share support log: " ~ result.error ~
+                (result.localPath.length ? "  (local report: " ~ result.localPath ~ ")" : "");
+            updateStatus("Could not share support log; a local report is saved.");
+        }
+        if (_supportStatusLabel !is null) _supportStatusLabel.setText(text);
     }
 
     private void runPublishPullRequest(string message)
@@ -29769,7 +29848,36 @@ private void pollButtonSuggestionRequest()
     /// the model resumes rather than repeating completed work.
     private void continueFromReply(int sessionIndex, int messageIndex)
     {
-        if (!prepareContinue(sessionIndex, messageIndex)) return;
+        if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length) return;
+        if (messageIndex < 0 ||
+            messageIndex >= cast(int) _sessions[sessionIndex].messages.length) return;
+        continueFromMessageId(sessionIndex,
+            _sessions[sessionIndex].messages[cast(size_t) messageIndex].id);
+    }
+
+    private void continueFromMessageId(int sessionIndex, string messageId)
+    {
+        if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length) return;
+        // A lazy preview does not contain the full branch. Wait for it before
+        // appending the continuation, otherwise replacing the preview with the
+        // full thread drops the just-added control message.
+        if (!historyReady(sessionIndex, HistoryAction("",
+            HistoryActionKind.continueReply, 0, 0, false, 0, messageId))) return;
+        const session = &_sessions[sessionIndex];
+        int replyIndex = -1;
+        if (messageId.length)
+        {
+            foreach (i, ref message; session.messages)
+                if (message.id == messageId)
+                {
+                    replyIndex = cast(int) i;
+                    break;
+                }
+        }
+        else
+            replyIndex = lastAssistantReplyIndex(sessionIndex);
+        if (replyIndex < 0) return;
+        if (!prepareContinue(sessionIndex, replyIndex)) return;
         startChatRequest(sessionIndex);
     }
 
@@ -29780,7 +29888,8 @@ private void pollButtonSuggestionRequest()
         if (_current < 0 || !sessionCanContinue(_current)) return false;
         const reply = lastAssistantReplyIndex(_current);
         if (reply < 0) return false;
-        continueFromReply(_current, reply);
+        const messageId = _sessions[_current].messages[cast(size_t) reply].id;
+        continueFromMessageId(_current, messageId);
         return true;
     }
 
@@ -31795,6 +31904,9 @@ private void pollButtonSuggestionRequest()
         auto developerBody = addSettingsSection(sections, "Developer",
             "oc-settings-developer", _settings.developerMode,
             delegate() { resizeSettingsPopup(popup, content); });
+        auto supportBody = addSettingsSection(sections, "Support",
+            "oc-settings-support", false,
+            delegate() { resizeSettingsPopup(popup, content); });
 
         // experimental: project manager - per-project settings. Only shown while
         // the master switch is on; delete with the rest of the feature.
@@ -32808,6 +32920,35 @@ private void pollButtonSuggestionRequest()
         developerBody.add(developerCheckRow);
         developerBody.add(developerHint);
         developerBody.add(developerActions);
+
+        auto supportHint = supportBody.add(new Label(
+            "Lifecycle, freeze, crash, and error logs are kept in the logs " ~
+            "folder. A support report contains redacted log tails and session " ~
+            "diagnostics, not chat contents. Sharing uploads the latest report " ~
+            "to this install's private support channel."));
+        supportHint.setScale(1);
+        supportHint.setColor(opencodeMuted);
+        auto supportButtons = new HBox(8);
+        supportButtons.layoutHints().preferredHeight = 32;
+        auto supportSave = supportButtons.add(new Button("Save support report"));
+        supportSave.setId("oc-support-save");
+        supportSave.onClick = delegate() { saveSupportReport(); };
+        auto supportShare = supportButtons.add(new Button("Share support log"));
+        supportShare.setId("oc-support-share");
+        _supportShareButton = supportShare;
+        supportShare.onClick = delegate() { requestSupportShare(); };
+        supportButtons.add(new Spacer());
+        supportBody.add(supportButtons);
+        auto supportStatus = supportBody.add(new Label(
+            lastSupportReportPath().length
+                ? "Last local report: " ~ lastSupportReportPath()
+                : exists(supportChannelConfigPath())
+                    ? "Support channel configured; freeze/restart incidents refresh it automatically."
+                    : "No support report saved yet."));
+        supportStatus.setId("oc-support-status");
+        supportStatus.setScale(1);
+        supportStatus.setColor(opencodeMuted);
+        _supportStatusLabel = supportStatus;
 
         auto footer = new HBox(8);
         footer.layoutHints().preferredHeight = 36;
@@ -36608,6 +36749,8 @@ private void pollButtonSuggestionRequest()
                 case HistoryActionKind.recoverTitle: recoverQuickTitle(index); break;
                 case HistoryActionKind.emergency: fireEmergencyChat(action.text); break;
                 case HistoryActionKind.resume: resumeLoadedSession(index, action.text); break;
+                case HistoryActionKind.continueReply:
+                    continueFromMessageId(index, action.text); break;
             }
         }
         if (_current >= 0 && _current < cast(int) _sessions.length) loadRuntime(_current);
@@ -38455,6 +38598,7 @@ private void pollButtonSuggestionRequest()
         drainDeveloperPush();
         drainDeveloperUpstreamCheck();
         drainRebuildSourceCheck();
+        drainSupportShare();
         drainDictation();
         drainKeyUsageResults();
         // Detect maintainer pushes without changing files beneath active tools.
@@ -43274,6 +43418,35 @@ private void pollButtonSuggestionRequest()
         if (header is null) return false;
         header.activate();
         return true;
+    }
+
+    public bool supportButtonsPresentForTesting()
+    {
+        if (_activePopup is null) showSettingsDialog();
+        auto header = cast(Button) findWidgetById(this, "oc-settings-support");
+        if (header !is null && findWidgetById(this, "oc-support-save") is null)
+            header.activate();
+        return findWidgetById(this, "oc-support-save") !is null &&
+            findWidgetById(this, "oc-support-share") !is null &&
+            findWidgetById(this, "oc-support-status") !is null;
+    }
+
+    public void clickSupportSaveForTesting()
+    {
+        auto button = cast(Button) findWidgetById(this, "oc-support-save");
+        if (button !is null) button.activate();
+    }
+
+    public void clickSupportShareForTesting()
+    {
+        auto button = cast(Button) findWidgetById(this, "oc-support-share");
+        if (button !is null) button.activate();
+    }
+
+    public string supportStatusTextForTesting()
+    {
+        auto label = cast(Label) findWidgetById(this, "oc-support-status");
+        return label is null ? "" : to!string(label.text());
     }
 
     /// Test-only: how far the Settings dialog's scroll viewport can scroll.

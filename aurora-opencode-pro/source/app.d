@@ -8,6 +8,7 @@ import auroraopencode.crashguard : installCrashHandler, runGuarded,
     runResolveCrashMode;
 import auroraopencode.logging : logInfo, logLaunch;
 import auroraopencode.sessionserver : runSessionServer;
+import auroraopencode.supportlog : beginRunLifecycle, markRunCleanExit;
 import auroraopencode.uipriority : promoteUiThread;
 import auroraopencode.updater : runUpdateHelperMode;
 import core.thread : Thread;
@@ -526,13 +527,19 @@ int main(string[] args)
     // `--resolve-crash` is how the crash handler asks a fresh copy of this
     // build to name a faulting address while its symbols still match.
     if (runResolveCrashMode(args)) return 0;
-    return runGuarded(() => runApp(args));
+    const exitCode = runGuarded(() => runApp(args));
+    // A normal return (including closing the window) is a clean exit. Crashes
+    // exit inside reportUncaught and leave session-state.json unclean so the
+    // next launch reports what was running when the process died.
+    if (exitCode == 0) markRunCleanExit("process exit");
+    return exitCode;
 }
 
 /// The real entry point; wrapped by `main` so any uncaught Throwable is logged.
 private int runApp(string[] args)
 {
     promoteUiThread();
+    beginRunLifecycle();
     import auroraopencode.hostreminder : registerAuroraHostReminderProfile;
     registerAuroraHostReminderProfile();
     // A console-subsystem exe already owns its console; probe once to learn

@@ -341,6 +341,12 @@ public final class FileContextStore
     {
         const text = toUTF32(mention);
         if (looksLikeLocalPath(text)) return true;
+        // Ordinary prose words are candidates only when they look like a file
+        // or path; probing the filesystem for every word in a long transcript
+        // made capture hundreds of thousands of exists() calls.
+        if (!explicitReference && !filenameLike(text) &&
+            !mention.canFind('/') && !mention.canFind('\\') &&
+            !mention.startsWith(".")) return false;
         try
         {
             if (exists(target)) return true;
@@ -380,10 +386,23 @@ public final class FileContextStore
 
     public void captureSession(const ref ChatSession session, string workspace)
     {
-        foreach (ref message; session.messages) capture(session.id, message, workspace);
-        if (!session.messages.length) return; // Unloaded sidebar rows use persisted evidence.
+        // Link hints are needed for what the reader can currently reach. A
+        // long transcript's older pages are captured when their bubbles render;
+        // rescanning the full saved history on every save froze the UI and
+        // shutdown.
+        enum size_t activeTailLimit = 256;
+        if (!session.messages.length) return; // Unloaded rows use persisted evidence.
+        const path = activeMessagePath(session);
+        const begin = path.length > activeTailLimit ? path.length - activeTailLimit : 0;
         string[] active;
-        foreach (index; activeMessagePath(session)) active ~= key(session.messages[index]);
+        active.reserve(path.length - begin);
+        foreach (slot; begin .. path.length)
+        {
+            const index = path[slot];
+            const message = session.messages[index];
+            active ~= key(message);
+            capture(session.id, message, workspace);
+        }
         auto entry = context(session.id);
         if (entry.activeMessages != active) { entry.activeMessages = active; entry.dirty = true; }
     }

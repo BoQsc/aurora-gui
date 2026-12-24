@@ -35,12 +35,14 @@ module auroraopencode.emergency;
 import auroraopencode.crashguard : lastActivity;
 import auroraopencode.logging : logError, logInfo;
 import auroraopencode.core : opencodeStateDirectory;
+import auroraopencode.supportlog : lifecycleLogPath, noteFreezeDetected,
+    noteFreezeRecovered, runStatePath, writeRunSnapshot;
 import core.sync.mutex : Mutex;
 import core.thread : Thread;
 import core.time : msecs;
 import std.conv : to;
 import std.datetime : Clock, SysTime;
-import std.file : append, mkdirRecurse, write;
+import std.file : append, mkdirRecurse, readText, write;
 import std.path : buildPath;
 
 /// UI ticks are expected within this many seconds; a longer gap is a freeze.
@@ -198,6 +200,8 @@ public void emergencyTrigger(string reason)
     _pending = true;
     _pendingReason = reason;
     logError("emergency: " ~ reason);
+    noteFreezeDetected(reason, _lastBeatTime, _haveBeat, _context,
+        lastActivity());
     writeReport(reason, now);
 }
 
@@ -235,6 +239,15 @@ private void writeReport(string reason, SysTime now)
         text ~= "ui context: " ~ _context ~ "\n";
         text ~= "last activity: " ~ lastActivity() ~ "\n";
         text ~= "log: " ~ buildPath(dir, "errors.log") ~ "\n";
+        text ~= "session state: " ~ runStatePath() ~ "\n";
+        text ~= "lifecycle log: " ~ lifecycleLogPath() ~ "\n";
+        try
+        {
+            const snapshot = readText(runStatePath());
+            if (snapshot.length)
+                text ~= "run snapshot:\n" ~ snapshot;
+        }
+        catch (Exception) {}
         const path = buildPath(dir,
             "emergency-" ~ to!string(now.toUnixTime()) ~ ".log");
         write(path, text);
@@ -258,6 +271,8 @@ private void watchdogMain()
         catch (Throwable) {}
         try
         {
+            writeRunSnapshot(_lastBeatTime, _haveBeat, _context,
+                lastActivity());
             if (!_reportEnabled || !_haveBeat)
             {
                 _freezeLogged = false;
@@ -273,12 +288,16 @@ private void watchdogMain()
             // is expected. Re-baseline and do not report a freeze.
             if (_haveWake && sinceWake > emergencyFreezeSeconds)
             {
+                const recovered = _freezeLogged;
                 _lastWake = now;
                 _lastBeatTime = now;
                 _haveBeat = true;
                 _freezeLogged = false;
                 _uiStallSamples = 0;
                 _uiStallMaxWakeGap = 0;
+                if (recovered)
+                    noteFreezeRecovered("watchdog resumed after process suspension",
+                        lastActivity());
                 continue;
             }
             _lastWake = now;
@@ -306,6 +325,8 @@ private void watchdogMain()
             }
             else
             {
+                if (_freezeLogged)
+                    noteFreezeRecovered(_context, lastActivity());
                 _freezeLogged = false;
                 _uiStallSamples = 0;
                 _uiStallMaxWakeGap = 0;

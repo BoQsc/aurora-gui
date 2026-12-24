@@ -3,7 +3,7 @@ module auroraopencode.historymailbox;
 public enum HistoryActionKind
 {
     startRequest, duplicate, compactCopy, switchBranch, selectBranch,
-    editPrompt, recoverTitle, emergency, resume
+    editPrompt, recoverTitle, emergency, resume, continueReply
 }
 
 /// Commands retain conversation identity, never a sidebar index or widget.
@@ -34,7 +34,9 @@ public struct HistoryMailbox
             if (pending.threadId == action.threadId && pending.kind == action.kind &&
                 (action.kind == HistoryActionKind.recoverTitle ||
                  action.kind == HistoryActionKind.startRequest ||
-                 action.kind == HistoryActionKind.resume)) return true;
+                 action.kind == HistoryActionKind.resume ||
+                 (action.kind == HistoryActionKind.continueReply &&
+                  pending.text == action.text))) return true;
             bytes += pending.text.length;
         }
         if (_pending.length >= maxPending || bytes > maxTextBytes) return false;

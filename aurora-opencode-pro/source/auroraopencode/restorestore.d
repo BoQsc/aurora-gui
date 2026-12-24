@@ -4,8 +4,9 @@ import auroraopencode.core : ChatMessage, ChatSession;
 import auroraopencode.atomicfile : preserveBackupOnNextWrite;
 import auroraopencode.runtime : AgentRuntime, AgentRuntimeEvent, AgentEventKind,
     projectAgentRuntimeEvents, deletedAgentRuntimeThreadIds;
-import auroraopencode.attachmentstore : AttachmentStore;
-import auroraopencode.conversationcodec : decodeSessionMetadata, decodeMessages;
+import auroraopencode.attachmentstore : AttachmentStore, AttachmentHydrationCache;
+import auroraopencode.conversationcodec : decodeSessionMetadata, decodeMessages,
+    applyMessageFields;
 import std.json : JSONValue, JSONType, parseJSON;
 import std.file : exists, getSize, readText, dirEntries, SpanMode;
 import std.path : buildPath, baseName;
@@ -92,6 +93,129 @@ private bool usableIndex(ref JSONValue value)
     return sessions !is null && sessions.type == JSONType.array;
 }
 
+private void skipJsonWhitespace(const(char)[] data, ref size_t pos)
+{
+    while (pos < data.length && jsonWhitespace(data[pos])) ++pos;
+}
+
+private bool skipJsonString(const(char)[] data, ref size_t pos)
+{
+    if (pos >= data.length || data[pos] != '"') return false;
+    ++pos;
+    while (pos < data.length)
+    {
+        const ch = data[pos++];
+        if (ch == '\\')
+        {
+            if (pos >= data.length) return false;
+            ++pos;
+            continue;
+        }
+        if (ch == '"') return true;
+    }
+    return false;
+}
+
+private bool skipJsonValue(const(char)[] data, ref size_t pos)
+{
+    skipJsonWhitespace(data, pos);
+    if (pos >= data.length) return false;
+    const first = data[pos];
+    if (first == '"') return skipJsonString(data, pos);
+    if (first == '{' || first == '[')
+    {
+        const close = first == '{' ? '}' : ']';
+        int depth;
+        while (pos < data.length)
+        {
+            const ch = data[pos];
+            if (ch == '"')
+            {
+                if (!skipJsonString(data, pos)) return false;
+                continue;
+            }
+            ++pos;
+            if (ch == first) ++depth;
+            else if (ch == close)
+            {
+                --depth;
+                if (depth == 0) return true;
+            }
+        }
+        return false;
+    }
+    while (pos < data.length)
+    {
+        const ch = data[pos];
+        if (ch == ',' || ch == '}' || ch == ']' || jsonWhitespace(ch)) return true;
+        ++pos;
+    }
+    return true;
+}
+
+private bool findMessagesArray(const(char)[] data, out size_t arrayPos)
+{
+    arrayPos = size_t.max;
+    size_t pos;
+    skipJsonWhitespace(data, pos);
+    if (pos >= data.length || data[pos] != '{') return false;
+    ++pos;
+    while (true)
+    {
+        skipJsonWhitespace(data, pos);
+        if (pos >= data.length || data[pos] == '}') return false;
+        if (data[pos] != '"') return false;
+        const keyStart = pos;
+        if (!skipJsonString(data, pos)) return false;
+        const keyEnd = pos;
+        skipJsonWhitespace(data, pos);
+        if (pos >= data.length || data[pos] != ':') return false;
+        ++pos;
+        skipJsonWhitespace(data, pos);
+        if (keyEnd - keyStart == `"messages"`.length &&
+            data[keyStart .. keyEnd] == `"messages"` &&
+            pos < data.length && data[pos] == '[')
+        {
+            arrayPos = pos;
+            return true;
+        }
+        if (!skipJsonValue(data, pos)) return false;
+        skipJsonWhitespace(data, pos);
+        if (pos >= data.length) return false;
+        if (data[pos] == ',') { ++pos; continue; }
+        return false;
+    }
+}
+
+private bool decodeStreamedMessages(const(char)[] data, size_t arrayPos,
+    ref ChatSession session, AttachmentStore attachments,
+    AttachmentHydrationCache cache)
+{
+    size_t pos = arrayPos;
+    if (pos >= data.length || data[pos] != '[') return false;
+    ++pos;
+    skipJsonWhitespace(data, pos);
+    if (pos < data.length && data[pos] == ']') return true;
+    while (true)
+    {
+        skipJsonWhitespace(data, pos);
+        if (pos >= data.length || data[pos] != '{') return false;
+        const start = pos;
+        if (!skipJsonValue(data, pos)) return false;
+        auto value = parseJSON(data[start .. pos]);
+        if (value.type != JSONType.object) return false;
+        attachments.hydrate(value, cache);
+        ChatMessage message;
+        applyMessageFields(value, message);
+        session.messages ~= message;
+        skipJsonWhitespace(data, pos);
+        if (pos >= data.length) return false;
+        if (data[pos] == ',') { ++pos; continue; }
+        if (data[pos] == ']') return true;
+        return false;
+    }
+}
+
 public RestoredHistory readThreadHistory(string directory, string id)
 {
     RestoredHistory result;
@@ -99,15 +223,16 @@ public RestoredHistory readThreadHistory(string directory, string id)
     {
         const path = historyFilePath(directory, id);
         if (!exists(path)) throw new Exception("Conversation file is missing");
-        auto value = parseJSON(readText(path));
-        if (value.type != JSONType.object) throw new Exception("Invalid conversation file");
-        auto messages = "messages" in value.object;
-        if (messages is null || messages.type != JSONType.array)
+        const data = readText(path);
+        size_t messagesPos;
+        if (!findMessagesArray(data, messagesPos))
             throw new Exception("Conversation messages are missing or invalid");
         auto attachments = AttachmentStore(buildPath(directory, "attachments"));
-        attachments.hydrate(*messages);
+        auto cache = new AttachmentHydrationCache();
         ChatSession detached; detached.id = id;
-        decodeMessages(*messages, detached);
+        if (!decodeStreamedMessages(data, messagesPos, detached, attachments,
+            cache))
+            throw new Exception("Conversation messages are missing or invalid");
         result.messages = detached.messages;
     }
     catch (Exception error) { result.error = error.msg; }
