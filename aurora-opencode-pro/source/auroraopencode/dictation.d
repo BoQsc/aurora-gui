@@ -315,25 +315,42 @@ public string parseDictationResponse(string responseJson)
                     if (message.type == JSONType.object)
                     {
                         auto messageObj = message.object;
+                        string text;
                         if (auto content = "content" in messageObj)
                         {
                             if (content.type == JSONType.string)
-                                return content.str.strip();
-                            if (content.type == JSONType.array)
+                                text = content.str.strip();
+                            else if (content.type == JSONType.array)
                             {
                                 string combined;
                                 foreach (part; content.array)
                                 {
                                     if (part.type != JSONType.object) continue;
                                     auto partObj = part.object;
-                                    if (auto text = "text" in partObj)
-                                        if (text.type == JSONType.string)
-                                            combined ~= text.str;
+                                    if (auto partText = "text" in partObj)
+                                        if (partText.type == JSONType.string)
+                                            combined ~= partText.str;
                                 }
-                                const trimmed = combined.strip();
-                                if (trimmed.length > 0) return trimmed;
+                                text = combined.strip();
                             }
                         }
+                        // MiMo-V2.6-Flash is a reasoning model: with a strict
+                        // transcription prompt it can leave `content` null and
+                        // return the transcript in the reasoning channel.
+                        if (text.length == 0)
+                        {
+                            foreach (key; ["reasoning_content", "reasoning"])
+                            {
+                                auto reasoning = key in messageObj;
+                                if (reasoning !is null &&
+                                    reasoning.type == JSONType.string)
+                                {
+                                    text = reasoning.str.strip();
+                                    if (text.length > 0) break;
+                                }
+                            }
+                        }
+                        if (text.length > 0) return text;
                     }
                 }
             }
@@ -832,6 +849,13 @@ unittest
         `{"choices":[{"message":{"content":" hello world "}}]}`) == "hello world");
     assert(parseDictationResponse(
         `{"choices":[{"message":{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}}]}`) == "ab");
+    // MiMo-V2.6-Flash can return content:null and put the transcript in
+    // reasoning_content (observed live from OpenCode Go); empty content also
+    // falls back to the reasoning channel.
+    assert(parseDictationResponse(
+        `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":null,"reasoning_content":" The quick brown fox. "}}]}`) == "The quick brown fox.");
+    assert(parseDictationResponse(
+        `{"choices":[{"message":{"content":"","reasoning":"fallback text"}}]}`) == "fallback text");
     bool threw;
     try parseDictationResponse(`{"error":{"message":"bad key"}}`);
     catch (Exception e) { threw = e.msg.canFind("bad key"); }
