@@ -1587,6 +1587,16 @@ public string chatTitle(string text, size_t maxCharacters = 60)
     return end < text.length ? text[0 .. end] ~ "…" : text;
 }
 
+/// Detach one message's mutable arrays before the background writer reads it.
+/// Immutable strings and image bytes can be shared without copying their payload.
+public ChatMessage snapshotChatMessage(ChatMessage original)
+{
+    original.toolCalls = original.toolCalls.dup;
+    original.images = original.images.dup;
+    original.retiredImages = original.retiredImages.dup;
+    return original;
+}
+
 /// Detach mutable arrays before the background writer reads a conversation.
 /// Immutable strings and image bytes can be shared without copying their payload.
 public ChatSession[] snapshotChatSessions(ChatSession[] source)
@@ -1598,11 +1608,7 @@ public ChatSession[] snapshotChatSessions(ChatSession[] source)
         session.goalHistory = original.goalHistory.dup;
         session.messages = original.messages.dup;
         foreach (i, message; original.messages)
-        {
-            session.messages[i].toolCalls = message.toolCalls.dup;
-            session.messages[i].images = message.images.dup;
-            session.messages[i].retiredImages = message.retiredImages.dup;
-        }
+            session.messages[i] = snapshotChatMessage(message);
         session.taskSteps = original.taskSteps.dup;
         session.nestedPlans = original.nestedPlans.dup;
         foreach (i, plan; original.nestedPlans)

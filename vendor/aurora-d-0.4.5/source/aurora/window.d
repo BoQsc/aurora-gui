@@ -162,7 +162,9 @@ final class GuiWindow : WidgetHost, NativeWindowSink
     override void onNativeService()
     {
         if (applicationService is null) return;
-        _applicationServiceUsedSinceTick = true;
+        // During a native resize the timer tick still owns the checkpoint and
+        // service pass; do not suppress it just because a posted wake ran first.
+        if (!_nativeResizeActive) _applicationServiceUsedSinceTick = true;
         applicationService(0.0);
     }
 

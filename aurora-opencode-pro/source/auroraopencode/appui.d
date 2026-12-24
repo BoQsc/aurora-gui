@@ -15215,6 +15215,7 @@ public final class OpenCodeRoot : VBox
     private int[string] _learnedCompactionBudgets;
     private string _compactionBudgetsBaseUrl;
     private bool _llamaCppEndpoint;
+    private bool _llamaCppEndpointForcedForTesting;
     private string _reasoningCapsBaseUrl;
 
     private ProjectState _projectState;
@@ -15676,6 +15677,24 @@ private string _suggestExcludeId;
     // worker thread. Guarded by `synchronized (this)`; a change that arrives
     // during the write leaves `_stateDirty` set so the next tick queues another.
     private bool _persistWriteInFlight;
+    // The debounced snapshot copies dirty transcripts in bounded slices on the
+    // UI thread and hands the completed immutable copy to the background
+    // writer. This avoids one multi-megabyte `dup` stalling a frame on large
+    // histories while all reads of live session arrays remain on the UI thread.
+    private struct PendingSnapshotCopy
+    {
+        ChatSession[] sessions;
+        bool[string] loaded;
+        string[] sourceIds;
+        bool[] includeMessages;
+        size_t sessionCursor;
+        size_t messageCursor;
+        int currentIndex;
+    }
+    private PendingSnapshotCopy _pendingSnapshotCopy;
+    private bool _pendingSnapshotCopyActive;
+    private long _snapshotCopyBudgetUsecs = 1_500;
+    private size_t _snapshotCopyMessagesPerTick = 1_024;
     // The parent-link repair scans the tail of the append-only journal. That
     // read parses up to `parentRepairLookupBytes` of JSON and waits on the
     // repository owner, so it must never run on the UI thread: the tail is read
@@ -17882,6 +17901,7 @@ private string _suggestExcludeId;
             updateStatus("Conversation recovery must finish before restarting.");
             return false;
         }
+        cancelPendingSnapshotCopy();
         syncComposerDraft();
         flushDraftCheckpoints();
         flushSettings();
@@ -21536,6 +21556,11 @@ private string _suggestExcludeId;
     /// change at once. `_buildingMessageColumn` makes nested requests a no-op.
     private void rebuildMessageColumn()
     {
+        debug
+        {
+            if (_servicingExecution && !loadedRuntimeIsVisible())
+                assert(false, "Background conversation event requested a visible transcript rebuild");
+        }
         if (_buildingMessageColumn) return;
         if (_servicingExecution || turnIsBusy())
         {
@@ -35784,6 +35809,7 @@ private void pollButtonSuggestionRequest()
         // Recovery has not established an authoritative in-memory snapshot.
         // Closing during a failed read must preserve the original store.
         if (_startupLoadPending) return;
+        cancelPendingSnapshotCopy();
         flushDraftCheckpoints();
         // The barrier is queued behind any earlier snapshot/checkpoint. A
         // timed-out competing writer can no longer overwrite shutdown state.
@@ -35842,34 +35868,159 @@ private void pollButtonSuggestionRequest()
     private void persistStateAsync()
     {
         if (_startupLoadPending || _exitCheckpoint !is null || _exitCheckpointCommitted) return;
+        if (_pendingSnapshotCopyActive)
+        {
+            advancePendingSnapshotCopy();
+            return;
+        }
         synchronized (this)
         {
             if (_persistWriteInFlight) return;
             _persistWriteInFlight = true;
         }
-        syncComposerDraft();
-        // Only dirty transcript arrays are copied. Metadata remains cheap and
-        // complete, including unloaded conversations.
-        auto headers = _sessions.dup;
+        try
+        {
+            syncComposerDraft();
+            beginPendingSnapshotCopy();
+            advancePendingSnapshotCopy();
+        }
+        catch (Throwable error)
+        {
+            _pendingSnapshotCopy = PendingSnapshotCopy.init;
+            _pendingSnapshotCopyActive = false;
+            synchronized (this) { _persistWriteInFlight = false; _persistFailed = true; }
+            logError("persist sessions failed: " ~ error.msg);
+        }
+    }
+
+    private int snapshotSourceIndex(string id) const
+    {
+        foreach (i, session; _sessions)
+            if (session.id == id) return cast(int) i;
+        return -1;
+    }
+
+    private void beginPendingSnapshotCopy()
+    {
+        // Capture session metadata immediately. Message bodies are copied from
+        // the live UI-owned arrays in bounded slices by the tick.
+        auto metadata = _sessions.dup;
         bool[string] loaded;
-        foreach (ref session; headers)
+        string[] sourceIds;
+        bool[] includeMessages;
+        foreach (ref session; metadata)
         {
             const dirty = (session.id in _dirtyThreads) !is null;
             auto flag = session.id in _threadLoaded;
             const previewOnly = (session.id in _threadPreviewLoaded) !is null;
-            loaded[session.id] = !previewOnly && dirty &&
+            const include = !previewOnly && dirty &&
                 (flag is null || *flag || session.messages.length > 0);
-            if (!loaded[session.id]) session.messages = null;
+            loaded[session.id] = include;
+            sourceIds ~= session.id;
+            includeMessages ~= include;
+            session.messages = null;
         }
-        auto sessions = snapshotChatSessions(headers);
+        _pendingSnapshotCopy = PendingSnapshotCopy.init;
+        _pendingSnapshotCopy.sessions = snapshotChatSessions(metadata);
+        _pendingSnapshotCopy.loaded = loaded;
+        _pendingSnapshotCopy.sourceIds = sourceIds;
+        _pendingSnapshotCopy.includeMessages = includeMessages;
+        _pendingSnapshotCopy.currentIndex = _current;
+        _pendingSnapshotCopyActive = true;
+        _dirtyThreads = null;
+        _stateDirty = false;
+    }
+
+    private void advancePendingSnapshotCopy()
+    {
+        if (!_pendingSnapshotCopyActive) return;
+        const started = MonoTime.currTime;
+        size_t copied;
+        while (_pendingSnapshotCopy.sessionCursor <
+            _pendingSnapshotCopy.sessions.length)
+        {
+            const sessionCursor = _pendingSnapshotCopy.sessionCursor;
+            if (!_pendingSnapshotCopy.includeMessages[sessionCursor])
+            {
+                ++_pendingSnapshotCopy.sessionCursor;
+                _pendingSnapshotCopy.messageCursor = 0;
+                continue;
+            }
+            auto target = &_pendingSnapshotCopy.sessions[sessionCursor];
+            const id = _pendingSnapshotCopy.sourceIds[sessionCursor];
+            const sourceIndex = snapshotSourceIndex(id);
+            if (sourceIndex < 0)
+            {
+                target.messages = null;
+                if (id in _pendingSnapshotCopy.loaded)
+                    _pendingSnapshotCopy.loaded[id] = false;
+                ++_pendingSnapshotCopy.sessionCursor;
+                _pendingSnapshotCopy.messageCursor = 0;
+                continue;
+            }
+            auto source = &_sessions[cast(size_t) sourceIndex];
+            if (_pendingSnapshotCopy.messageCursor == 0 &&
+                target.messages.length == 0)
+            {
+                if (source.messages.length == 0)
+                {
+                    ++_pendingSnapshotCopy.sessionCursor;
+                    continue;
+                }
+                if (copied > 0 &&
+                    (MonoTime.currTime - started).total!"usecs" >=
+                        _snapshotCopyBudgetUsecs)
+                    break;
+                target.messages = new ChatMessage[source.messages.length];
+            }
+            while (_pendingSnapshotCopy.messageCursor < target.messages.length)
+            {
+                const messageIndex = _pendingSnapshotCopy.messageCursor;
+                if (messageIndex < source.messages.length)
+                    target.messages[messageIndex] =
+                        snapshotChatMessage(source.messages[messageIndex]);
+                else
+                    target.messages[messageIndex] = ChatMessage.init;
+                ++_pendingSnapshotCopy.messageCursor;
+                ++copied;
+                if (copied >= _snapshotCopyMessagesPerTick ||
+                    (MonoTime.currTime - started).total!"usecs" >=
+                        _snapshotCopyBudgetUsecs)
+                    break;
+            }
+            if (_pendingSnapshotCopy.messageCursor >= target.messages.length)
+            {
+                ++_pendingSnapshotCopy.sessionCursor;
+                _pendingSnapshotCopy.messageCursor = 0;
+            }
+            if (copied >= _snapshotCopyMessagesPerTick ||
+                (MonoTime.currTime - started).total!"usecs" >=
+                    _snapshotCopyBudgetUsecs)
+                break;
+        }
+        if (_pendingSnapshotCopy.sessionCursor >=
+            _pendingSnapshotCopy.sessions.length)
+            finishPendingSnapshotCopy();
+    }
+
+    private void finishPendingSnapshotCopy()
+    {
+        auto sessions = _pendingSnapshotCopy.sessions;
+        auto loaded = _pendingSnapshotCopy.loaded;
+        int currentIndex = _pendingSnapshotCopy.currentIndex;
+        if (_current >= 0 && _current < cast(int) _sessions.length)
+        {
+            const currentId = _sessions[cast(size_t) _current].id;
+            foreach (i, session; sessions)
+                if (session.id == currentId) { currentIndex = cast(int) i; break; }
+        }
+        _pendingSnapshotCopy = PendingSnapshotCopy.init;
+        _pendingSnapshotCopyActive = false;
         // >>> filecontext:begin
         auto writeFileContext = _settings.smartFileContext ? fileContextPendingWrite() : null;
         // <<< filecontext:end
-        const currentIndex = _current;
         const failureGeneration = _storageFailureGeneration;
         const journalFailureRevision = (cast(RepositoryRuntime) _runtime).checkpointFailure().revision;
-        _dirtyThreads = null;
-        _stateDirty = false;
         auto accepted = _repository.submit(delegate() {
             // Fence the detached snapshot against preceding journal records,
             // then transfer its expensive serialization/write to another owner.
@@ -35902,6 +36053,14 @@ private void pollButtonSuggestionRequest()
         {
             synchronized (this) { _persistWriteInFlight = false; _persistFailed = true; }
         }
+    }
+
+    private void cancelPendingSnapshotCopy()
+    {
+        if (!_pendingSnapshotCopyActive) return;
+        _pendingSnapshotCopy = PendingSnapshotCopy.init;
+        _pendingSnapshotCopyActive = false;
+        synchronized (this) _persistWriteInFlight = false;
     }
 
     /**
@@ -37474,8 +37633,11 @@ private void pollButtonSuggestionRequest()
                         _providerContextLimits[model] = limit;
                     }
                     _contextLimitsBaseUrl = _settings.baseUrl;
-                    _llamaCppEndpoint = event.llamaCppServer;
-                    _reasoningCapsBaseUrl = _settings.baseUrl;
+                    if (!_llamaCppEndpointForcedForTesting)
+                    {
+                        _llamaCppEndpoint = event.llamaCppServer;
+                        _reasoningCapsBaseUrl = _settings.baseUrl;
+                    }
                     applyModels(event.modelIds);
                     refreshUsageBadge();
                     break;
@@ -37991,7 +38153,9 @@ private void pollButtonSuggestionRequest()
             markDirty();
             updateStatus("Conversation snapshot could not be saved; retrying.");
         }
-        if (_stateDirty && MonoTime.currTime >= _persistDue)
+        if (_pendingSnapshotCopyActive)
+            advancePendingSnapshotCopy();
+        else if (_stateDirty && MonoTime.currTime >= _persistDue)
             persistStateAsync();
 
         if (_settingsDirty && MonoTime.currTime >= _settingsPersistDue)
@@ -40940,6 +41104,9 @@ private void pollButtonSuggestionRequest()
 
     public void setLlamaCppEndpointForTesting(bool value)
     {
+        // A live /models refresh may land while the fixture is mid-scenario;
+        // pin the simulated server detection so discovery cannot clear it.
+        _llamaCppEndpointForcedForTesting = true;
         _llamaCppEndpoint = value;
         _reasoningCapsBaseUrl = _settings.baseUrl;
     }
@@ -41242,6 +41409,23 @@ private void pollButtonSuggestionRequest()
     public bool stateDirtyForTesting() const
     {
         return _stateDirty;
+    }
+
+    public bool snapshotCopyPendingForTesting() const
+    {
+        return _pendingSnapshotCopyActive;
+    }
+
+    public void setSnapshotCopyBudgetForTesting(long usecs, size_t messagesPerTick)
+    {
+        _snapshotCopyBudgetUsecs = usecs > 0 ? usecs : 1;
+        _snapshotCopyMessagesPerTick = messagesPerTick > 0 ? messagesPerTick : 1;
+    }
+
+    public void persistAsyncForTesting()
+    {
+        markDirty();
+        persistStateAsync();
     }
 
     public ulong messageColumnRebuildCountForTesting() const

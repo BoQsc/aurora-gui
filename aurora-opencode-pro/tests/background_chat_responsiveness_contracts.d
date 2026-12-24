@@ -13,24 +13,32 @@ import auroraopencode.core : opencodeTheme, setOpencodeStateDirectoryForTesting;
 import core.thread : Thread;
 import core.time : MonoTime, msecs, seconds;
 import std.conv : to;
-import std.file : mkdirRecurse, write;
+import std.file : exists, mkdirRecurse, readText, write;
 import std.path : buildPath;
 import std.process : environment;
 import std.stdio : writeln;
+import std.string : indexOf;
 
 private void addHistory(OpenCodeRoot root, int messages, string label)
 {
-    string[] roles, bodies;
-    roles.length = messages;
-    bodies.length = messages;
-    foreach (i; 0 .. messages)
+    enum chunk = 64;
+    for (int start = 0; start < messages; start += chunk)
     {
-        roles[i] = i % 2 ? "assistant" : "user";
-        bodies[i] = label ~ " message " ~ to!string(i) ~
-            "\n\nRepresentative history text with **markdown**, `code`, " ~
-            "and enough prose to wrap across a couple of lines.\n";
+        const end = start + chunk < messages ? start + chunk : messages;
+        string[] roles, bodies;
+        roles.length = end - start;
+        bodies.length = end - start;
+        foreach (i; start .. end)
+        {
+            const slot = i - start;
+            roles[slot] = i % 2 ? "assistant" : "user";
+            bodies[slot] = label ~ " message " ~ to!string(i) ~
+                "\n\nRepresentative history text with **markdown**, `code`, " ~
+                "and enough prose to wrap across a couple of lines.\n";
+        }
+        root.addConversationForTesting(roles, bodies);
+        root.flushJournalForTesting();
     }
-    root.addConversationForTesting(roles, bodies);
 }
 
 int main()
@@ -103,6 +111,20 @@ int main()
     assert(!root.stateDirtyForTesting(),
         "background stream fragments scheduled a debounced full snapshot");
 
+    // The real per-tick service loop uses the same background path. The debug
+    // invariant in rebuildMessageColumn must not fire and the visible column
+    // must remain untouched while the queued fragment is applied.
+    const rebuildsBeforeQueued = root.messageColumnRebuildCountForTesting();
+    root.queueContentInSessionForTesting(backgroundA, " via service loop");
+    root.tickTree(0.02);
+    assert(root.messageColumnRebuildCountForTesting() == rebuildsBeforeQueued,
+        "queued background event rebuilt the visible transcript");
+    assert(root.lastMessageContentInSessionForTesting(backgroundA) ==
+            "background answer via service loop",
+        "queued background stream fragment was not applied");
+    assert(!root.stateDirtyForTesting(),
+        "queued background stream fragment dirtied snapshot state");
+
     // Settling a background turn rebuilds that chat's own stored view, never
     // the transcript of the chat on screen. Two background completions are
     // exercised so the cost is shown not to scale with concurrent chats.
@@ -129,6 +151,57 @@ int main()
     root.finishStreamForTesting();
     assert(root.messageColumnRebuildCountForTesting() > rebuildsBeforeVisible,
         "the visible conversation stopped rebuilding for its own turn");
-    writeln("PASS background conversations do not rebuild or dirty the visible chat");
+
+    // A large debounced snapshot must copy in bounded slices, take ownership of
+    // dirty state only for the snapshot it started, preserve later changes for
+    // another save, and cancel cleanly when a synchronous save takes over.
+    root.persistForTesting();
+    assert(!root.stateDirtyForTesting(), "visible turn left setup state dirty");
+    root.setSnapshotCopyBudgetForTesting(1, 16);
+    root.persistAsyncForTesting();
+    assert(root.snapshotCopyPendingForTesting(),
+        "snapshot did not use the bounded incremental copy");
+    assert(!root.stateDirtyForTesting(),
+        "starting the async snapshot did not take ownership of dirty state");
+    int snapshotTicks;
+    while (root.snapshotCopyPendingForTesting() && snapshotTicks < 2000)
+    {
+        root.tickTree(0.016);
+        ++snapshotTicks;
+    }
+    assert(!root.snapshotCopyPendingForTesting(),
+        "bounded snapshot copy did not finish");
+    assert(snapshotTicks >= 2, "snapshot copy did not span bounded ticks");
+    root.flushRepositoryForTesting();
+    const index = buildPath(state, "threads.index.json");
+    assert(exists(index), "thread index was not written by the bounded snapshot");
+    root.setTaskStateForTesting("Snapshot after copy", "active", "required");
+    assert(root.stateDirtyForTesting(),
+        "change during snapshot copy did not remain dirty");
+    root.persistAsyncForTesting();
+    assert(root.snapshotCopyPendingForTesting(),
+        "second snapshot did not start incrementally");
+    snapshotTicks = 0;
+    while (root.snapshotCopyPendingForTesting() && snapshotTicks < 2000)
+    {
+        root.tickTree(0.016);
+        ++snapshotTicks;
+    }
+    assert(!root.snapshotCopyPendingForTesting(),
+        "second bounded snapshot copy did not finish");
+    assert(!root.stateDirtyForTesting(),
+        "completed second snapshot left owned state dirty");
+    root.flushRepositoryForTesting();
+    assert(readText(index).indexOf("Snapshot after copy") >= 0,
+        "change made during the first snapshot was not saved by the next snapshot");
+    root.persistAsyncForTesting();
+    assert(root.snapshotCopyPendingForTesting(),
+        "cancellation fixture did not start a bounded snapshot");
+    root.persistForTesting();
+    assert(!root.snapshotCopyPendingForTesting() &&
+        !root.stateDirtyForTesting(),
+        "synchronous persist did not cancel the bounded snapshot job");
+    writeln("PASS background conversations do not rebuild or dirty the visible chat; " ~
+        "bounded snapshot copy preserves state");
     return 0;
 }

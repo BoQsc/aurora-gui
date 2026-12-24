@@ -961,6 +961,7 @@ else version (Windows)
         private Mutex mutex;
         private HWND target;
         private HANDLE event;
+        private bool _messagePosted;
 
         this(HWND target)
         {
@@ -972,7 +973,21 @@ else version (Windows)
         void wake()
         {
             synchronized (mutex)
-                if (target !is null && event !is null) SetEvent(event);
+            {
+                if (target is null) return;
+                if (event !is null) SetEvent(event);
+                // One coalesced posted notification keeps manual/modal message
+                // pumps serviced without letting a busy producer flood the
+                // window queue above input and paint.
+                if (!_messagePosted &&
+                    PostMessageW(target, wmAuroraService, 0, 0))
+                    _messagePosted = true;
+            }
+        }
+
+        void messageConsumed()
+        {
+            synchronized (mutex) _messagePosted = false;
         }
 
         void stop()
@@ -1003,6 +1018,7 @@ else version (Windows)
         // A worker wake is serviced only after the message pump has delivered
         // pending input, so background work never runs ahead of input or paint.
         private bool _servicePending;
+        private bool _runningLoop;
         private bool _painting;
         // Per-frame interval in QPC ticks (the session's frame budget). Derived
         // once from QPC frequency; used to pace the render loop to a steady frame
@@ -1230,6 +1246,7 @@ else version (Windows)
             LARGE_INTEGER previousPerf;
             QueryPerformanceCounter(&previousPerf);
             LARGE_INTEGER nextFrameDeadline = previousPerf;
+            _runningLoop = true;
             while (!_closed)
             {
                 uint dispatchedCount;
@@ -1377,6 +1394,7 @@ else version (Windows)
                     }
                 }
             }
+            _runningLoop = false;
             if (_hwnd !is null && _inSizeMove)
                 KillTimer(_hwnd, liveResizeTimerId);
             if (_serviceSignal !is null) _serviceSignal.stop();
@@ -2166,7 +2184,12 @@ else version (Windows)
                     if (_inSizeMove) paintNow();
                     return 0;
                 case wmAuroraService:
-                    if (!_closed) _servicePending = true;
+                    if (!_closed)
+                    {
+                        if (_serviceSignal !is null) _serviceSignal.messageConsumed();
+                        if (_runningLoop) _servicePending = true;
+                        else sink.onNativeService();
+                    }
                     return 0;
                 case WM_ERASEBKGND:
                     paintStartupBackground(cast(HDC) wParam);
