@@ -21,11 +21,11 @@ except Exception:
 
 directory = Path(sys.argv[1])
 root = tk.Tk()
-# Cover unrelated desktop animations during visual-progress assertions.
-root.overrideredirect(True)
-root.geometry(f'{root.winfo_screenwidth()}x{root.winfo_screenheight()}+0+0')
-root.configure(background='#202020')
-root.attributes('-topmost', True)
+# Never show a fullscreen topmost backdrop: the root stays withdrawn and only
+# the four small 300x150 fixture windows below are visible, so a run shows the
+# fixtures without flashing the whole desktop. Progress assertions observe the
+# real desktop around them, so the driver exercises this fixture briefly.
+root.withdraw()
 root.update()
 windows = {}
 # Window C carries a zero-width space, like the one Chromium puts in its
