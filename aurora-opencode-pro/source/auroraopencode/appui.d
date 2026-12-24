@@ -15539,6 +15539,9 @@ private string _suggestExcludeId;
     // tick-driven calls are not deferred or re-entered.
     private bool _messageColumnRebuildQueued;
     private bool _buildingMessageColumn;
+    // Test-only visibility into how often the visible transcript is rebuilt.
+    // Background conversations must not trigger rebuilds of the chat on screen.
+    private ulong _messageColumnRebuildCount;
     // Call id -> tool name, rebuilt at most once per transcript revision, so a
     // result's name is an O(1) lookup instead of a whole-transcript rescan.
     private string[string] _toolNameByCallId;
@@ -21548,6 +21551,7 @@ private string _suggestExcludeId;
     /// owns a queued rebuild always runs it exactly once.
     private void rebuildMessageColumnNow()
     {
+        ++_messageColumnRebuildCount;
         _messageDayHeadings = null;
         // The transcript only ever renders the current conversation, so make
         // sure its messages are in memory before rebuilding.
@@ -24584,7 +24588,6 @@ private void pollButtonSuggestionRequest()
 
         if (_current != sessionIndex)
         {
-            markDirty();
             updateSessionList(false);
             return;
         }
@@ -24711,7 +24714,6 @@ private void pollButtonSuggestionRequest()
         if (_streamBubble is null || _current != sessionIndex)
         {
             refreshKeyUsageBadgeTooltip();
-            markDirty();
             return;
         }
         _streamBubble.setLiveTokens(_liveOutputTokens, true);
@@ -24875,7 +24877,8 @@ private void pollButtonSuggestionRequest()
         // footer, context menu or collapse wiring). Rebuild so the settled view
         // is canonical immediately — otherwise the transcript silently
         // rearranges the next time anything triggers a rebuild.
-        rebuildMessageColumn();
+        const visible = sessionIndex == _current;
+        if (visible) rebuildMessageColumn();
         string status = cancelled ? "Stopped." : terminal ? "Done." :
             "Continuing…";
         if (!cancelled && totalTokens > 0)
@@ -24887,10 +24890,13 @@ private void pollButtonSuggestionRequest()
             _suppressDoneStatus = false;
         else
             updateStatus(status);
-        _messagesScroll.invalidate();
+        if (visible) _messagesScroll.invalidate();
         markDirty();
-        refreshBubbleActions();
-        refreshUsageBadge();
+        if (visible)
+        {
+            refreshBubbleActions();
+            refreshUsageBadge();
+        }
     }
 
     private void delegate() continueAction(int sessionIndex, int messageIndex)
@@ -24937,7 +24943,7 @@ private void pollButtonSuggestionRequest()
         // A premature answer the outcome ledger rejected is replaced by the
         // continuation's answer; keeping both produced two responses per turn.
         if (decision.continues() && decision.supersedeReply &&
-            dropSupersededReply(*session) > 0)
+            dropSupersededReply(*session) > 0 && sessionIndex == _current)
             rebuildMessageColumn();
         if (decision.recordedSummary.length)
         {
@@ -24945,7 +24951,7 @@ private void pollButtonSuggestionRequest()
             summary.role = "assistant"; stampMessageNow(summary);
             summary.content = decision.recordedSummary;
             appendMessage(*session, summary);
-            rebuildMessageColumn();
+            if (sessionIndex == _current) rebuildMessageColumn();
         }
         if (decision.action == TurnAction.reportChild) { collectSubagentResult(sessionIndex); return; }
         if (decision.action == TurnAction.waitChildren) return;
@@ -25004,7 +25010,8 @@ private void pollButtonSuggestionRequest()
             return;
         }
         markUnreadIfBackground(sessionIndex);
-        if (decision.action == TurnAction.waitInput) updateGoalBar();
+        if (decision.action == TurnAction.waitInput && sessionIndex == _current)
+            updateGoalBar();
         // A queued follow-up opens only once the agent has stopped: the turn
         // settled or paused for required input. It never ends scheduled
         // continuation work early.
@@ -25102,11 +25109,14 @@ private void pollButtonSuggestionRequest()
         }
         // Render the canonical settled view (the streamed bubble lacked the
         // timestamp footer, context menu and collapse wiring).
-        rebuildMessageColumn();
+        if (sessionIndex == _current) rebuildMessageColumn();
         updateStatus("Request failed. See the conversation for details.");
         markDirty();
-        updateGoalBar();
-        refreshBubbleActions();
+        if (sessionIndex == _current)
+        {
+            updateGoalBar();
+            refreshBubbleActions();
+        }
     }
 
     // -- tool loop ---------------------------------------------------------
@@ -25154,7 +25164,7 @@ private void pollButtonSuggestionRequest()
         freezeTurnTiming();
         // A live tool row has no label of its own, so `clearActivity` alone
         // leaves it pinned to the abandoned run; rebuild to drop it.
-        if (hadLiveRows) rebuildMessageColumn();
+        if (hadLiveRows && viewingTurnOwner()) rebuildMessageColumn();
     }
 
     /// Show (or update) the in-flow activity row. It fills the gaps where the
@@ -25455,6 +25465,7 @@ private void pollButtonSuggestionRequest()
     {
         const sessionIndex = turnOwnerSessionIndex();
         if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length) return;
+        auto session = &_sessions[sessionIndex];
         recordRequestTokenUsage(event.requestId, event.totalTokens,
             event.promptTokens, event.completionTokens);
         // A progress audit is not a malformed provider reply. Spend one
@@ -25463,7 +25474,6 @@ private void pollButtonSuggestionRequest()
         // or completed here.
         if (auditStallIssue(event.outputIssue))
         {
-            auto session = &_sessions[sessionIndex];
             if (goalActive(*session))
             {
                 const round = goalAuditRecoveryCount(*session);
@@ -25477,7 +25487,7 @@ private void pollButtonSuggestionRequest()
                 session.turnStatus = "running"; session.taskStatus = "active";
                 setTurnActiveMarker(true, session.id);
                 publishThreadUpdated(*session);
-                rebuildMessageColumn();
+                if (sessionIndex == _current) rebuildMessageColumn();
                 markDirty();
                 setTurnInFlight(true);
                 scheduleAgentContinuation(sessionIndex, recovery.delayMs);
@@ -25485,8 +25495,37 @@ private void pollButtonSuggestionRequest()
                 return;
             }
         }
-        failAssistantMessage(outputFailurePrefix ~ outputIssueDescription(event.outputIssue), false);
-        rebuildMessageColumn();
+        const allowRecovery = outputRecoveryAllowed(event.outputIssue, false,
+            toolsEnabledForSession(*session), _stopPending || _turnCancelled,
+            computerUseAbortActive(), false);
+        if (auditStallIssue(event.outputIssue))
+        {
+            // A progress audit is an internal control boundary, not a visible
+            // provider failure. Keep the reply and park automatic recovery
+            // busy so queued follow-ups wait for the unfinished work.
+            _suppressDoneStatus = true;
+            finishAssistantMessage(false);
+        }
+        else failAssistantMessage(outputFailurePrefix ~ outputIssueDescription(event.outputIssue), allowRecovery);
+        if (!allowRecovery)
+        {
+            if (sessionIndex == _current) rebuildMessageColumn();
+            return;
+        }
+        const recovery = recoverAgent(*session, event.outputIssue);
+        logInfo("agent-output request=" ~ to!string(event.requestId) ~
+            " thread=" ~ session.id ~ " issue=" ~ event.outputIssue ~
+            " attempt=" ~ to!string(recovery.attempt) ~
+            " delayMs=" ~ to!string(recovery.delayMs));
+        ChatMessage guidance;
+        guidance.role = "user";
+        guidance.internal = true;
+        guidance.content = recovery.guidance;
+        appendMessage(*session, guidance);
+        if (recovery.attempt == 2 && _settings.diagnosticModel.length)
+            _execution.diagnosticRequestsRemaining = 1;
+        scheduleAgentContinuation(sessionIndex, recovery.delayMs);
+        if (sessionIndex == _current) rebuildMessageColumn();
     }
 
     private void scheduleAgentContinuation(int sessionIndex, int delayMs = 0)
@@ -25806,7 +25845,7 @@ private void pollButtonSuggestionRequest()
         finishAssistantMessage(false);
         updateStatus("Stopped after " ~ to!string(consecutive) ~
             " identical tool calls with no new result · Continue to take a different action.");
-        refreshBubbleActions();
+        if (_current == sessionIndex) refreshBubbleActions();
         if (_current == sessionIndex) rebuildMessageColumn();
         logAgentLifecycle(session.id, completedRequestId, "tools.repeat_stopped");
         if (_activeRequestId == completedRequestId)
@@ -25852,7 +25891,7 @@ private void pollButtonSuggestionRequest()
         {
             failAssistantMessage("Request admission expired while waiting for storage; no request was started.", true);
             scheduleAgentContinuation(turnOwnerSessionIndex(), 3000);
-            refreshBubbleActions();
+            if (viewingTurnOwner()) refreshBubbleActions();
             updateSendButton();
             return;
         }
@@ -26069,8 +26108,11 @@ private void pollButtonSuggestionRequest()
             _reportedToolCallIds = null;
             _liveToolCalls.length = 0;
             _preparingToolCalls.length = 0;
-            _messagesScroll.invalidate();
-            refreshBubbleActions();
+            if (_current == sessionIndex)
+            {
+                _messagesScroll.invalidate();
+                refreshBubbleActions();
+            }
 
             if (_pendingToolImages.length > 0)
             {
@@ -26202,7 +26244,7 @@ private void pollButtonSuggestionRequest()
         session.taskStatus = "active";
         publishThreadUpdated(session);
         markDirty();
-        rebuildMessageColumn();
+        if (viewingTurnOwner()) rebuildMessageColumn();
         return true;
     }
 
@@ -27080,7 +27122,7 @@ private void pollButtonSuggestionRequest()
         session.taskStatus = "completed";
         publishThreadUpdated(session);
         markDirty();
-        updateGoalBar();
+        if (viewingTurnOwner()) updateGoalBar();
         updateStatus("Goal complete" ~ (summary.length ? ": " ~ summary : "."));
     }
 
@@ -27120,6 +27162,13 @@ private void pollButtonSuggestionRequest()
             {
                 updateStatus("Another conversation is still working. " ~
                     "Select it to queue a follow-up or stop that turn.");
+                return;
+            }
+            // An explicit "STEER:" directive asks for guidance at the next safe
+            // boundary instead of a new turn after the current work finishes.
+            if (composerText.startsWith("STEER:"))
+            {
+                queueSteering();
                 return;
             }
             // A submitted message belongs to the next complete user turn.
@@ -27257,6 +27306,31 @@ private void pollButtonSuggestionRequest()
         _messagesScroll.follow = true;
         rebuildMessageColumn();
         updateStatus("Follow-up queued · it will start after this turn.");
+    }
+
+    /// Explicit steering typed as "STEER: …" while a turn is active. It is
+    /// applied at the next safe boundary without resetting the active task's
+    /// checks or scheduled continuations.
+    private void queueSteering()
+    {
+        if (_current < 0 || _current >= cast(int) _sessions.length) return;
+        const guidance = _input.textUtf8().strip();
+        const hasAttachments = _pendingAttachments.length > 0 &&
+            experimentalAttachmentsEnabled();
+        if (guidance.length == 0 && !hasAttachments) return;
+        beginComputerUseUserRequest(guidance.length > 0 ? guidance :
+            "Please review the attached content.");
+        auto session = &_sessions[_current];
+        session.queuedGuidance ~= guidance ~
+            attachmentContextBlock(_pendingAttachments);
+        session.taskStatus = "active";
+        _input.setText("");
+        clearAttachments();
+        publishThreadUpdated(*session);
+        markDirty();
+        _messagesScroll.follow = true;
+        rebuildMessageColumn();
+        updateStatus("Steering queued — applying at the next safe step…");
     }
 
     /// Open the message an "interrupt & send" click queued, once the stopped
@@ -29245,7 +29319,7 @@ private void pollButtonSuggestionRequest()
             _requestTokenKeyIds.remove(requestId);
             failAssistantMessage("Request could not be queued; no request was started.", true);
             scheduleAgentContinuation(sessionIndex, 3000);
-            refreshBubbleActions();
+            if (viewingTurnOwner()) refreshBubbleActions();
             return;
         }
         _execution.partialCheckpointBytes = 0;
@@ -29389,14 +29463,14 @@ private void pollButtonSuggestionRequest()
             _sessions[sessionIndex].turnStatus = "interrupted";
             publishThreadUpdated(_sessions[sessionIndex]); markDirty();
             updateStatus("Automatic retry stopped. Retry sends this turn again now.");
-            refreshBubbleActions();
+            if (sessionIndex == _current) refreshBubbleActions();
             return;
         }
         _autoResendCount = 0;
         if (!scheduleAutoResendFor(sessionIndex, messageIndex, true))
         {
             updateStatus("This turn cannot be sent again automatically; use Retry.");
-            refreshBubbleActions();
+            if (sessionIndex == _current) refreshBubbleActions();
             return;
         }
         const remainingMs = (_autoResendAt - MonoTime.currTime).total!"msecs";
@@ -33334,6 +33408,7 @@ private void pollButtonSuggestionRequest()
     {
         if (_processingRuntimeSession >= 0 &&
             _processingRuntimeSession != _current) return;
+        if (_loadedRuntimeId.length > 0 && !loadedRuntimeIsVisible()) return;
         _status.setText(text);
     }
 
@@ -34232,6 +34307,16 @@ private void pollButtonSuggestionRequest()
         return _current >= 0 && _current == turnOwnerSessionIndex();
     }
 
+    /// True while the loaded runtime belongs to the conversation on screen.
+    /// The service loop temporarily loads a background conversation's runtime
+    /// to deliver its events; those events update that conversation and the
+    /// sidebar but must never rebuild or invalidate the visible transcript.
+    private bool loadedRuntimeIsVisible() const
+    {
+        return _current >= 0 && _current < cast(int) _sessions.length &&
+            _sessions[_current].id == _loadedRuntimeId;
+    }
+
     private int[] activeSessionRows()
     {
         int[] rows;
@@ -34255,7 +34340,10 @@ private void pollButtonSuggestionRequest()
     {
         if (_turnInFlight == active) return;
         _turnInFlight = active;
-        rebuildMessageColumn();
+        // Background conversations swap their runtime in to be serviced; their
+        // turn transitions must not rebuild the transcript the user is viewing.
+        if (_loadedRuntimeId.length == 0 || loadedRuntimeIsVisible())
+            rebuildMessageColumn();
         if (_sessionList !is null) _sessionList.setActivityRows(activeSessionRows());
         // The in-flight flag is half of what makes a "running" turn look
         // incomplete (the other half is a live request), so a turn starting or
@@ -37044,7 +37132,7 @@ private void pollButtonSuggestionRequest()
                     "results were preserved. Retry to continue.", false);
                 _activeRequestId = 0;
                 _activeRequestSession = -1;
-                refreshBubbleActions();
+                if (viewingTurnOwner()) refreshBubbleActions();
                 updateSendButton();
                 return;
             }
@@ -37367,7 +37455,7 @@ private void pollButtonSuggestionRequest()
                     // while the id was still set, which made the turn look busy
                     // and left a failed reply with no pill and thus no way to
                     // retry it (the HTTP 400 case, among others).
-                    refreshBubbleActions();
+                    if (viewingTurnOwner()) refreshBubbleActions();
                     break;
                 case OpenCodeEventKind.models:
                     if (event.text.length > 0 &&
@@ -41154,6 +41242,11 @@ private void pollButtonSuggestionRequest()
     public bool stateDirtyForTesting() const
     {
         return _stateDirty;
+    }
+
+    public ulong messageColumnRebuildCountForTesting() const
+    {
+        return _messageColumnRebuildCount;
     }
 
     /// Test-only: flush the debounced settings write immediately.

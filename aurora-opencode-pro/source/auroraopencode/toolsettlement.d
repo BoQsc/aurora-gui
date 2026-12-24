@@ -275,7 +275,15 @@ bool advanceToolTaskState(ref ChatSession session, const ref ToolSettlement sett
         import std.path : dirName;
         foreach (path; observedTaskPaths(settled.message, session.contract.workspace))
         {
-            session.contract.workspace = checkoutIdentity(exists(path) && isDir(path) ? path : dirName(path));
+            const directory = exists(path) && isDir(path) ? path : dirName(path);
+            const identity = checkoutIdentity(directory);
+            // Checkout identity owns leases and verification evidence, not the
+            // commands' working directory. Keep a configured project root (it
+            // may be a subfolder of a repository); only an edit in another
+            // checkout rebinds the task workspace.
+            if (!session.contract.workspace.length ||
+                checkoutIdentity(session.contract.workspace) != identity)
+                session.contract.workspace = identity;
             session.contract.workspaceEvidence = event.toolCallId;
             session.contract.completion = "";
             break;

@@ -17,7 +17,7 @@ import std.string : indexOf, splitLines, strip, toLower;
 /// its own.
 public string composerSuggestionInstruction()
 {
-    return "You suggest the next message the user will send in a chat with a " ~
+    return "You suggest what the user might send next in a chat with a " ~
         "coding assistant. The next message is a brief with the project folder, " ~
         "any goal or open plan steps, recent tool activity, and the tail of the " ~
         "conversation.\n\n" ~
