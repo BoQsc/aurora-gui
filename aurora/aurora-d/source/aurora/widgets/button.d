@@ -48,7 +48,7 @@ class Button : Widget
         const next = toUTF32(value);
         if (next == _text) return;
         _text = next;
-        updatePreferredSize();
+        updatePreferredWidth();
         invalidate();
     }
 
@@ -56,7 +56,7 @@ class Button : Widget
     {
         if (_icon == value) return;
         _icon = value;
-        updatePreferredSize();
+        updatePreferredWidth();
         invalidate();
     }
 
@@ -77,6 +77,17 @@ class Button : Widget
         // nonsensical value; the default theme still yields 38 px.
         const controlHeight = maxInt(24, palette.controlHeight);
         layoutHints().preferredHeight = controlHeight;
+        updatePreferredWidth();
+    }
+
+    // Text and font-size updates change the preferred width only. Preferred
+    // height is the theme control height established at construction and may
+    // have been overridden by the owner (for example a scene node height);
+    // recomputing it here would clobber an authored height.
+    private void updatePreferredWidth()
+    {
+        const palette = theme();
+        const controlHeight = maxInt(24, palette.controlHeight);
         if (_text.length == 0)
         {
             layoutHints().preferredWidth = _icon == IconKind.none ?
@@ -102,7 +113,7 @@ class Button : Widget
         value = maxInt(0, value);
         if (_pixelSizeOverride == value) return;
         _pixelSizeOverride = value;
-        updatePreferredSize();
+        updatePreferredWidth();
         invalidate();
     }
 

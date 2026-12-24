@@ -3,18 +3,22 @@ module opencodelite.session;
 import core.sync.mutex : Mutex;
 import core.sync.condition : Condition;
 import core.thread : Thread;
+import core.time : msecs;
 import std.array : join;
 import std.conv : to;
 import std.datetime : Clock;
+import std.datetime.stopwatch : StopWatch;
 import std.file : SpanMode, dirEntries, exists, getcwd, isDir, mkdirRecurse,
-    readText, write;
+    read, readText, remove, write;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath,
     dirName, isAbsolute;
-import std.string : indexOf, split, splitLines, startsWith, strip, stripRight,
-    toLower;
+import std.process : Config, kill, spawnProcess, tryWait;
+import std.string : indexOf, replace, split, splitLines, startsWith, strip,
+    stripRight, toLower;
+import std.utf : validate;
 import opencodelite.http : Cancellation, SseResult, streamSse;
-import opencodelite.settings : LiteSettings;
+import opencodelite.settings : LiteSettings, defaultSettingsPath;
 
 string modeInstructions(in LiteSettings settings)
 {
@@ -22,9 +26,13 @@ string modeInstructions(in LiteSettings settings)
     if (settings.thinkingOn)
         parts ~= "Thinking mode: reason carefully before the final answer.";
     if (settings.toolsOn)
+    {
         parts ~= "Workspace tools are enabled. Inspect and edit files when the task needs it.";
+        if (settings.commandsOn && !settings.planOn)
+            parts ~= "You may run shell commands inside the workspace; every command waits for the user's approval.";
+    }
     if (settings.planOn)
-        parts ~= "Plan mode: outline a concise plan before executing.";
+        parts ~= "Plan mode is on: use read-only tools to inspect the workspace, then reply with a concise, ordered plan. Do not modify files or run commands; wait for the user to turn Plan mode off before making changes.";
     return parts.join(" ");
 }
 
@@ -80,6 +88,7 @@ private struct StreamDelta
     string content;
     string reasoning;
     JSONValue[] toolCalls;
+    string error;
     int promptTokens;
     int completionTokens;
     int totalTokens;
@@ -251,6 +260,18 @@ final class ChatSession
             const document = parseJSON(payload);
             if (document.type != JSONType.object)
                 return result;
+            if (auto errorField = "error" in document.object)
+            {
+                if (errorField.type == JSONType.string)
+                    result.error = errorField.str;
+                else if (errorField.type == JSONType.object)
+                    if (auto message = "message" in errorField.object)
+                        if (message.type == JSONType.string)
+                            result.error = message.str;
+                if (result.error.length == 0)
+                    result.error = "Provider returned a stream error";
+                return result;
+            }
             if (auto usage = "usage" in document.object)
                 if (usage.type == JSONType.object)
                 {
@@ -284,6 +305,10 @@ final class ChatSession
             if (auto reasoning = "reasoning_content" in delta.object)
                 if (reasoning.type == JSONType.string)
                     result.reasoning = reasoning.str;
+            if (result.reasoning.length == 0)
+                if (auto aliasReasoning = "reasoning" in delta.object)
+                    if (aliasReasoning.type == JSONType.string)
+                        result.reasoning = aliasReasoning.str;
             if (auto calls = "tool_calls" in delta.object)
                 if (calls.type == JSONType.array)
                     result.toolCalls = calls.array.dup;
@@ -364,6 +389,36 @@ final class ChatSession
         result ~= toolDefinition("write_file",
             "Write a workspace file, creating directories as needed.",
             writeProps, ["path", "content"]);
+        JSONValue oldText;
+        oldText["type"] = "string";
+        oldText["description"] = "Exact existing text to replace.";
+        JSONValue newText;
+        newText["type"] = "string";
+        newText["description"] = "Replacement text.";
+        JSONValue replaceAll;
+        replaceAll["type"] = "boolean";
+        replaceAll["description"] =
+            "Replace every occurrence instead of requiring a unique match.";
+        JSONValue editProps;
+        editProps["path"] = path;
+        editProps["old_text"] = oldText;
+        editProps["new_text"] = newText;
+        editProps["replace_all"] = replaceAll;
+        result ~= toolDefinition("edit_file",
+            "Replace exact text inside a workspace file. Requires a unique match unless replace_all is true.",
+            editProps, ["path", "old_text", "new_text"]);
+        JSONValue commandProp;
+        commandProp["type"] = "string";
+        commandProp["description"] = "Shell command to run inside the workspace.";
+        JSONValue timeoutProp;
+        timeoutProp["type"] = "integer";
+        timeoutProp["description"] = "Timeout in seconds (1-120, default 30).";
+        JSONValue runProps;
+        runProps["command"] = commandProp;
+        runProps["timeout_seconds"] = timeoutProp;
+        result ~= toolDefinition("run_command",
+            "Run a shell command in the workspace and return its output. Requires the Commands toggle and user approval.",
+            runProps, ["command"]);
         return result;
     }
 
@@ -412,6 +467,29 @@ final class ChatSession
                     return value.str;
             return "";
         }
+        bool boolField(string key)
+        {
+            if (args.type != JSONType.object)
+                return false;
+            if (auto value = key in args.object)
+                if (value.type == JSONType.true_ ||
+                    value.type == JSONType.false_)
+                    return value.boolean;
+            return false;
+        }
+        int intField(string key, int fallback)
+        {
+            if (args.type != JSONType.object)
+                return fallback;
+            if (auto value = key in args.object)
+                if (value.type == JSONType.integer)
+                    return cast(int) value.integer;
+            return fallback;
+        }
+        if (_settings.planOn &&
+            (name == "write_file" || name == "edit_file" ||
+             name == "run_command"))
+            return "Plan mode is read-only; turn Plan off before editing files or running commands.";
         const requested = field("path");
         const path = safeWorkspacePath(root, requested);
         if (path.length == 0)
@@ -498,10 +576,196 @@ final class ChatSession
                 return "Wrote " ~ to!string(content.length) ~ " bytes to " ~
                     requested;
             }
+            if (name == "edit_file")
+            {
+                if (!_settings.allowWrites)
+                    return "Writes are disabled. Enable Writes in the header.";
+                const oldText = field("old_text");
+                const newText = field("new_text");
+                if (oldText.length == 0)
+                    return "old_text is required.";
+                if (!exists(path) || isDir(path))
+                    return "File not found.";
+                auto content = readText(path);
+                size_t count;
+                ptrdiff_t position = content.indexOf(oldText);
+                while (position >= 0)
+                {
+                    ++count;
+                    position = content.indexOf(oldText,
+                        cast(size_t) position + oldText.length);
+                }
+                if (count == 0)
+                    return "old_text was not found in " ~ requested;
+                const replaceAll = boolField("replace_all");
+                if (count > 1 && !replaceAll)
+                    return "old_text matched " ~ to!string(count) ~
+                        " times; add more context or set replace_all.";
+                const preview = "Edit " ~ requested ~ " (" ~ to!string(count) ~
+                    (count == 1 ? " replacement)" : " replacements)") ~
+                    "\n\n--- before\n" ~ truncatePreview(oldText) ~
+                    "\n+++ after\n" ~ truncatePreview(newText);
+                if (!requestWriteApproval(preview))
+                    return "Edit denied by user.";
+                if (replaceAll)
+                    write(path, content.replace(oldText, newText));
+                else
+                {
+                    const at = cast(size_t) content.indexOf(oldText);
+                    write(path, content[0 .. at] ~ newText ~
+                        content[at + oldText.length .. $]);
+                }
+                return "Edited " ~ requested ~ " (" ~ to!string(count) ~
+                    (count == 1 ? " replacement)" : " replacements)");
+            }
+            if (name == "run_command")
+            {
+                if (!_settings.commandsOn)
+                    return "Commands are disabled. Enable Commands in the header.";
+                if (_settings.workspace.strip.length == 0)
+                    return "Set a workspace before running commands.";
+                const command = field("command").strip;
+                if (command.length == 0)
+                    return "command is required.";
+                const timeoutSeconds = intField("timeout_seconds", 30);
+                const rootPath = buildNormalizedPath(root);
+                const preview = "Run command in " ~ rootPath ~ ":\n\n" ~
+                    command;
+                if (!requestWriteApproval(preview))
+                    return "Command denied by user.";
+                return runWorkspaceCommand(rootPath, command, timeoutSeconds,
+                    _cancellation);
+            }
         }
         catch (Exception error)
             return "Tool error: " ~ error.msg;
         return "Unknown tool: " ~ name;
+    }
+
+    private static string truncatePreview(string value, size_t limit = 400)
+    {
+        return value.length > limit
+            ? value[0 .. limit] ~ "\n[truncated]" : value;
+    }
+
+    private static void removeIfExists(string path) nothrow
+    {
+        try
+        {
+            if (exists(path))
+                remove(path);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private static string sanitizeCommandOutput(const(ubyte)[] bytes)
+    {
+        auto text = cast(string) bytes;
+        try
+        {
+            validate(text);
+            return text;
+        }
+        catch (Exception)
+        {
+            char[] cleaned;
+            cleaned.reserve(text.length);
+            foreach (char ch; text)
+                cleaned ~= ((cast(ubyte) ch) < 0x80 ? ch : '?');
+            return cast(string) cleaned;
+        }
+    }
+
+    private static string runWorkspaceCommand(string root, string command,
+        int timeoutSeconds, Cancellation cancellation)
+    {
+        if (timeoutSeconds <= 0)
+            timeoutSeconds = 30;
+        if (timeoutSeconds > 120)
+            timeoutSeconds = 120;
+        static uint sequence;
+        const directory = dirName(defaultSettingsPath());
+        if (!exists(directory))
+            mkdirRecurse(directory);
+        const stamp = to!string(Clock.currTime.stdTime) ~ "-" ~
+            to!string(++sequence);
+        const batchPath = buildPath(directory, "command-" ~ stamp ~ ".cmd");
+        const outputPath = buildPath(directory, "command-" ~ stamp ~ ".out");
+        scope (exit)
+        {
+            removeIfExists(batchPath);
+            removeIfExists(outputPath);
+        }
+        const script = "@echo off\r\n(\r\n" ~ command ~
+            "\r\n) < nul > \"" ~ outputPath ~ "\" 2>&1\r\n";
+        write(batchPath, script);
+        auto process = spawnProcess(["cmd.exe", "/d", "/c", batchPath], null,
+            Config.suppressConsole, root);
+        StopWatch watch;
+        watch.start();
+        bool finished;
+        int exitCode;
+        bool timedOut;
+        bool canceled;
+        while (true)
+        {
+            auto status = tryWait(process);
+            if (status.terminated)
+            {
+                finished = true;
+                exitCode = status.status;
+                break;
+            }
+            if (cancellation !is null && cancellation.requested())
+            {
+                canceled = true;
+                break;
+            }
+            if (watch.peek.total!"msecs" >=
+                cast(long) timeoutSeconds * 1000)
+            {
+                timedOut = true;
+                break;
+            }
+            Thread.sleep(50.msecs);
+        }
+        if (!finished)
+        {
+            try
+            {
+                spawnProcess(["taskkill", "/F", "/T", "/PID",
+                    to!string(process.processID)], null,
+                    Config.suppressConsole | Config.detached);
+            }
+            catch (Exception)
+            {
+            }
+            try kill(process);
+            catch (Exception) {}
+            try tryWait(process);
+            catch (Exception) {}
+        }
+        string output;
+        try
+        {
+            if (exists(outputPath))
+                output = sanitizeCommandOutput(
+                    cast(const(ubyte)[]) read(outputPath));
+        }
+        catch (Exception error)
+            output = "(could not read command output: " ~ error.msg ~ ")";
+        output = output.strip;
+        if (output.length > 8000)
+            output = output[0 .. 6000] ~ "\n…[middle truncated]…\n" ~
+                output[$ - 1800 .. $];
+        if (canceled)
+            return "Command canceled.\n" ~ (output.length > 0 ? output : "");
+        if (timedOut)
+            return "Command timed out after " ~ to!string(timeoutSeconds) ~
+                "s.\n" ~ (output.length > 0 ? output : "");
+        return "Exit code: " ~ to!string(exitCode) ~ "\n" ~ output;
     }
 
     private static string toolTrace(string name, string argumentsJson,
@@ -534,9 +798,11 @@ final class ChatSession
 
     private void runStreamGuarded()
     {
+        enum int maxToolRounds = 12;
         bool canceled;
         string failure;
-        for (int turn = 0; turn < 6; ++turn)
+        bool hitStepLimit;
+        for (int turn = 0; turn < maxToolRounds; ++turn)
         {
             ChatMessage[] history;
             LiteSettings settings;
@@ -546,6 +812,11 @@ final class ChatSession
                 history = _messages.dup;
                 settings = _settings;
                 cancellation = _cancellation;
+            }
+            if (cancellation !is null && cancellation.requested())
+            {
+                canceled = true;
+                break;
             }
 
             JSONValue[] messages;
@@ -579,7 +850,30 @@ final class ChatSession
             payload["stream"] = true;
             payload["messages"] = messages;
             if (settings.toolsOn)
-                payload["tools"] = JSONValue(toolDefinitions());
+            {
+                auto definitions = toolDefinitions();
+                if (settings.planOn)
+                {
+                    JSONValue[] readOnly;
+                    foreach (definition; definitions)
+                    {
+                        const functionValue = "function" in definition.object;
+                        if (functionValue is null ||
+                            functionValue.type != JSONType.object)
+                            continue;
+                        const nameValue = "name" in functionValue.object;
+                        if (nameValue is null ||
+                            nameValue.type != JSONType.string)
+                            continue;
+                        if (nameValue.str == "list_files" ||
+                            nameValue.str == "read_file" ||
+                            nameValue.str == "search_files")
+                            readOnly ~= definition;
+                    }
+                    definitions = readOnly;
+                }
+                payload["tools"] = JSONValue(definitions);
+            }
 
             string headers = "Content-Type: application/json\r\n"
                 ~ "Accept: text/event-stream\r\n"
@@ -597,9 +891,16 @@ final class ChatSession
             int completionTokens;
             int totalTokens;
             bool usageSeen;
+            string streamError;
             const result = streamSse(url, headers, payload.toString(),
                 (string data) {
                     const delta = parseDelta(data);
+                    if (delta.error.length > 0)
+                    {
+                        if (streamError.length == 0)
+                            streamError = delta.error;
+                        return;
+                    }
                     if (delta.hasUsage)
                     {
                         promptTokens = delta.promptTokens;
@@ -657,6 +958,11 @@ final class ChatSession
                 failure = result.error;
                 break;
             }
+            if (streamError.length > 0)
+            {
+                failure = streamError;
+                break;
+            }
             if (usageSeen)
                 synchronized (_mutex)
                 {
@@ -673,6 +979,11 @@ final class ChatSession
                 break;
             foreach (call; toolCalls)
             {
+                if (cancellation !is null && cancellation.requested())
+                {
+                    canceled = true;
+                    break;
+                }
                 if (call.name.length == 0)
                     continue;
                 const output = executeTool(call.name, call.arguments);
@@ -683,6 +994,14 @@ final class ChatSession
                         call.id.length > 0 ? call.id
                             : "call_" ~ to!string(call.index));
             }
+            if (canceled || (cancellation !is null &&
+                cancellation.requested()))
+            {
+                canceled = true;
+                break;
+            }
+            if (turn + 1 == maxToolRounds)
+                hitStepLimit = true;
         }
 
         synchronized (_mutex)
@@ -694,6 +1013,8 @@ final class ChatSession
             emit(SessionEventKind.done, "Stopped");
         else if (failure.length > 0)
             emit(SessionEventKind.failed, failure);
+        else if (hitStepLimit)
+            emit(SessionEventKind.done, "Step limit reached");
         else
             emit(SessionEventKind.done, "Complete");
     }

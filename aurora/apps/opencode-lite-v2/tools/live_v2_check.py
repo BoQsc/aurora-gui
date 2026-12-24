@@ -80,7 +80,7 @@ def main() -> int:
         sock.close()
     nodes = {node["id"]: node for node in tree["nodes"]}
     required = ["file-menu", "model-menu", "thinking-toggle", "tools-toggle",
-                "write-toggle", "plan-toggle", "tools-hint",
+                "write-toggle", "commands-toggle", "plan-toggle", "tools-hint",
                 "commands-button", "model-filter", "model-meta",
                 "connection-latency", "live-status",
                 "workspace-label", "session-list", "lite-search",

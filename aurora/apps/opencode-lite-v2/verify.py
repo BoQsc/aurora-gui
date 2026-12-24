@@ -232,7 +232,8 @@ def main() -> int:
     scene_text = json.dumps(without_tokens(scene))
     for required in ("file-menu", "edit-menu", "view-menu", "help-menu",
                      "model-menu", "thinking-toggle", "tools-toggle",
-                     "write-toggle", "plan-toggle", "tools-hint",
+                     "write-toggle", "commands-toggle", "plan-toggle",
+                     "tools-hint",
                      "commands-button", "model-filter", "model-meta",
                      "connection-latency", "live-status",
                      "session-list", "lite-search", "workspace-label",
@@ -317,6 +318,7 @@ def main() -> int:
     run([PYTHON, "-B", "tests/run_verify_guard_test.py"])
     run([PYTHON, "-B", "tests/run_verify_live_check_test.py"])
     run([PYTHON, "-B", "tests/run_v2_features_test.py"])
+    run([PYTHON, "-B", "tests/run_practical_agent_test.py"])
     run([PYTHON, "-B", "tests/run_enter_submit_test.py"])
     if not dev:
         run([PYTHON, "-B", "tests/run_conversation_live_swap_test.py"])

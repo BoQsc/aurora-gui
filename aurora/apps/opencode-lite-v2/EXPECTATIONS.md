@@ -10,11 +10,13 @@ Lite is a complete single-window, host-rendered, OpenAI-compatible
 **workspace-enabled agent chat product**: sessions, search, navigation menus,
 Markdown, streaming, provider model discovery, connection testing,
 import/export, copy/regenerate, settings, an honest first-run state, and a
-bounded workspace tool loop. Computer-use, subagents, and the full Pro
-orchestration stack remain Pro features. These are explicit non-goals:
+bounded workspace tool loop with approval-gated edits and shell commands.
+Computer-use, subagents, and the full Pro orchestration stack remain Pro
+features. These are explicit non-goals:
 
 - no computer-use or desktop automation;
 - no subagents or full Pro orchestration;
+- no unattended command execution, terminal pane, or persistent shell;
 - no file/terminal attachments;
 - no dedicated multi-result search page (search selects the next matching
   conversation instead);
@@ -22,8 +24,13 @@ orchestration stack remain Pro features. These are explicit non-goals:
 - no second app window or helper console.
 
 Lite's bounded workspace tools (`list_files`, `read_file`, `search_files`,
-`write_file`) and agent loop are implemented; computer-use, subagents, and the
-full Pro orchestration stack remain Pro features.
+`write_file`, `edit_file`, `run_command`) run behind explicit consent and
+per-action Approve/Deny approval. Plan mode is a real read-only gate: only
+list/read/search tools are advertised and edits or commands are refused.
+Streaming accepts `reasoning` as an alias for `reasoning_content`, surfaces SSE
+`error` payloads as failed turns, and accepts non-streaming JSON chat
+completions. Computer-use, subagents, and the full Pro orchestration stack
+remain Pro features.
 
 ## Functional expectations
 
@@ -62,13 +69,13 @@ full Pro orchestration stack remain Pro features.
 | P31 | Remember model and Thinking choice per conversation. | `LiteSession.model/thinkingOn`, controller preference handoff | live session switch; store fields |
 | P32 | Command surface includes Copy transcript, Clear search, a visible connection Test, and a live queue-count label. | `copy-transcript`, `clear-search`, `connection-test`, `queue` | `run_v2_features_test.py` copy/test/clear/queue cases |
 | P33 | Depth states are guarded: no search match, empty import, and deleting the last conversation. | controller search/import/delete guards | `run_v2_features_test.py` no-match/empty-import/last-session cases |
-| P34 | A real workspace tool loop: `list_files`, `read_file`, `search_files`, `write_file`, with path containment and tool traces. | `session.d` agent loop, tools | `run_v2_features_test.py` tool round trip |
+| P34 | A real workspace tool loop: `list_files`, `read_file`, `search_files`, `write_file`, `edit_file`, `run_command`, with path containment and tool traces. | `session.d` agent loop, tools | `run_v2_features_test.py` tool round trip; `run_practical_agent_test.py` |
 | P35 | Tools and workspace are user-visible and persisted; workspace path is editable. | Tools toggle, workspace field, settings | live tree; settings modal |
 | P36 | Host-side Copy, Jump to latest, reasoning block, and session timestamps are part of the message surface. | `messageview.d`, `sessionlist.d` | production frame + component source |
 | P37 | Command owners are non-duplicated, and the follow-up queue is visible and clearable. | scene/controller cleanup, `clear-queue` | `run_v2_features_test.py`; live scene check |
 | P38 | Workspace writes require explicit Writes consent; missing workspace is visible and tool calls fail cleanly. | `allowWrites`, Writes toggle, workspace validation | `run_v2_features_test.py` write round trip; live scene check |
 | P39 | Workspace Browse, status severity, and collapsible reasoning/tool traces are part of the live surface. | `settings_modal.d`, scene status badge, `messageview.d` | `run_v2_features_test.py`; live scene check |
-| P40 | `write_file` pauses for explicit Approve/Deny with a target/content preview before writing. | session approval gate, scene approval row | `run_v2_features_test.py` write approval round trip |
+| P40 | `write_file`, `edit_file`, and `run_command` pause for explicit Approve/Deny with a target/content preview before acting. | session approval gate, scene approval row | `run_v2_features_test.py` write approval round trip; `run_practical_agent_test.py` |
 | P41 | Settings is anchored, scrollable, and masks the API key field. | `settings_modal.d` SecretField/ScrollView | settings screenshot; focused suite |
 | P42 | Model filter and a single Commands surface are available. | model filter action/menu, Commands menu | `run_v2_features_test.py` model filter; live scene check |
 | P43 | The Commands surface is a searchable palette with clean labels and live actions. | `commandpalette.d`, `commands-button` component | live palette screenshot; focused suite |
@@ -121,6 +128,12 @@ full Pro orchestration stack remain Pro features.
 | P90 | `run_live.py --watch` starts the host and its watcher in one command, and attaches the watcher in-process to an already-running host without opening another window. | `tools/run_live.py` | `tests/run_run_live_watch_test.py` |
 | P91 | Editing the watched scene file while the live watcher runs reloads it through host control, reports `live · scene`, reports invalid scenes as `live · scene error` while keeping the previous tree, and recovers on the next valid edit. | `tools/live_dev.py` scene watch, control `reload`, `run_live.py --scene` | `tests/run_run_live_watch_test.py` |
 | P92 | The live check accepts `--port` (and `verify.py` honors `AURORA_LITE_CONTROL_PORT`), and the dev gate skips relinking the host image while a live host runs it so validation never attempts to overwrite the locked executable. | `tools/live_v2_check.py`, `verify.py` | `tests/run_verify_guard_test.py`; `tests/run_verify_live_check_test.py`; isolated-host dev-gate run |
+| P93 | Commands consent is explicit (`Commands` toggle, disabled in Plan mode); `run_command` runs only inside the workspace after per-command approval, returns a bounded output with exit code, times out after 1–120s, and Stop terminates a pending or running command. | `settings.d` `commandsOn`, `session.d` `runWorkspaceCommand`, `controller.d` `toggleCommands` | `run_practical_agent_test.py` command approve/deny/timeout cases |
+| P94 | `edit_file` replaces exact text only for a unique match (or `replace_all`), requires Writes consent plus an approval preview, and leaves the file untouched when denied or ambiguous. | `session.d` `edit_file`, approval gate | `run_practical_agent_test.py` edit/ambiguous cases |
+| P95 | Plan mode is read-only: only list/read/search tools are advertised, write/edit/command calls are refused even if requested, Writes/Commands toggles are disabled, and the workspace hint reports read-only planning. | `modeInstructions`, tool filtering, `executeTool` plan gate, `controller.d` `refreshView` | `run_practical_agent_test.py` plan-mode cases; `build/practical-plan.png` |
+| P96 | Provider compatibility: `reasoning` streams like `reasoning_content`, SSE `error` payloads fail the turn with the provider message, and non-streaming JSON chat completions parse into the same transcript path. | `session.d` `parseDelta`, `http.d` `streamSse` | `run_practical_agent_test.py` alias/error/JSON cases |
+| P97 | Tool rounds are bounded at 12 and reaching the bound reports `Step limit reached` instead of claiming completion; cancellation is checked before each provider turn and tool call. | `session.d` `runStreamGuarded`, `http.d` `streamSse` | `run_practical_agent_test.py` step-cap case |
+| P98 | The live-development contract is unambiguous: `run_live.py --watch` is the single visible canonical live host (instance group `lite-live`, control port 8792, repo scene `assets/lite.scene.json`), isolated test hosts are separate (distinct instance group, state directory, free control port, `--start-minimized`, `--no-activate`), and `live_v2_check.py` requires the Commands toggle and never accepts a test fixture as a substitute for live development. | EXPECTATIONS.md D4/D5/D12/D13, README preflight, `tools/live_v2_check.py` | `tests/run_verify_live_check_test.py`, `tests/run_verify_guard_test.py`; live `verify.py` run |
 
 ## Development-workflow expectations
 
@@ -131,44 +144,70 @@ Lite is itself a live host application.
 | --- | --- |
 | D1 | **Never close the live Lite host during development.** Do not kill, terminate, or relaunch the production host to apply a scene/controller change. |
 | D2 | Apply scene changes through the watched `lite.scene.json`; apply controller changes by rebuilding the controller and restarting only the controller, or by the in-process plugin reload. |
-| D3 | Apply host-core changes to the current development session with one explicitly announced controlled restart, preserving sessions and unsent drafts. This relaunch is part of the requested development work; do not leave the old executable running and hand the restart back to the user. |
-| D4 | Every development/test host must use an isolated `--instance-group`, `--state-dir`, and control port. Never use the production instance group or port 8792. |
-| D5 | Every development/test window must start `--start-minimized` and use `--no-activate`. Tests that inherently need foreground activation are release-only and excluded from the dev gate. |
+| D3 | Apply host-core or framework (`aurora-d`, `aurora-standard`) changes to the current development session with one explicitly announced controlled restart, preserving sessions and unsent drafts. This relaunch is part of the requested development work; do not leave the old executable running and hand the restart back to the user. |
+| D4 | Every **isolated test host** must use a distinct `--instance-group`, `--state-dir`, and free control port; tests never use the dedicated live-development instance group `lite-live` or its control port 8792. The single canonical **live-development host** is launched by `python -B tools/run_live.py --watch` (instance group `lite-live`, repo scene `assets/lite.scene.json`, control port 8792) and kept open for the session. |
+| D5 | Every **isolated test window** must start `--start-minimized` and use `--no-activate`; tests that inherently need foreground activation are release-only. The one canonical live-development window is the visible exception: launch it without `--no-activate`, `--start-minimized`, or `--no-single-instance`. |
 | D6 | Never synthesize desktop mouse/keyboard input. Use the host control channel, `--control-port`, or the CLI. |
 | D7 | A test must never target or terminate the live production PID. Tests own only the processes they launch. |
 | D8 | `python verify.py` (the no-flag default) is the live check: preflight the running host, build the plugin, validate the running scene, never open another window; `--full` refuses while any Lite host image is running. |
 | D9 | `python verify.py --dev` runs the minimized, isolated behavior tests and checks the live host is still present before and after. It must not close the live host. |
 | D10 | `python verify.py --full` is the release gate. It may run release-only tests and build/start standalone fixtures minimized; still never touch the live host. |
 | D11 | Every change updates this expectations table and its check; a missing check is a gap. |
-| D12 | Prefer minimized, background, control-channel development; use `screenshot` for visual inspection instead of bringing a window forward. |
+| D12 | Use control-channel inspection (`tree`, `moduleState`, `screenshot`) for the live host and `--start-minimized`/`--no-activate` for isolated tests; never bring a window forward or use desktop input. |
+| D13 | If `python -B tools/live_v2_check.py` reports no live host running, announce **one** launch and start `python -B tools/run_live.py --watch` once in the background (`background=true`, `allowSourceBackground=true`), then keep it open. Never use isolated test fixtures as a substitute for live development; if live artifacts are missing, build host-lite, the plugin, and the four modules once before launching. |
 
 ## Acceptance status
 
-- P1–P86 are implemented in the current source. The behavioral checks cover the
+- P1–P97 are implemented in the current source. The behavioral checks cover the
   session lifecycle, Markdown, streaming/stop/retry, fresh-key state, search,
-  copy, model discovery, import, delete, controller isolation, and packaging.
-  The settings modal’s Save/Clear/preset interactions and the Help/About status
-  text remain visual/manual checks. Tool use is covered by a mock tool-call
-  round trip.
-- Per-session model/thinking handoff is implemented and live; its dedicated
-  switch assertion is manual during live inspection, while the store fields and
+  copy, model discovery, import, delete, controller isolation, packaging,
+  approved/denied/timed-out commands, targeted edits, Plan-mode read-only
+  gating, provider compatibility, and the visible tool-round cap.
+- Per-session model/thinking handoff is implemented; its store fields and
   thinking toggle are exercised by the v2 test.
-- Current results: `verify.py --dev` passes with the live host PID unchanged;
-  `verify.py --full` passes with standalone startup median `299.7 ms` including
-  Vulkan initialization, including
-  the conversation, session, commands, and settings module generations.
+- Current results (2026-12-24): `tests/run_v2_features_test.py`,
+  `tests/run_practical_agent_test.py`, `tests/run_visual_standards_test.py`,
+  `tests/run_commands_module_test.py`, and the module/UI/window/release checks
+  in `verify.py --full` pass. `verify.py --full` passes every functional,
+  module, UI-standards, transition, single-instance, journal, standalone-build,
+  import, icon, and packaging check, then fails only the final warm-startup
+  budget: median `403.2 ms` against `<=350 ms` on this host. Re-measurements of
+  the current build were median `377.4–395.9 ms`; a pristine HEAD standalone
+  built in a scratch worktree measured median `465.2 ms` on the same host, so
+  this is host load rather than a change regression. The 350 ms budget remains
+  unmet in this run and is not waived here.
+- Shared framework fix: `aurora-d/source/aurora/widgets/button.d` no longer
+  resets `preferredHeight` when text or font pixel size changes, preserving
+  authored scene heights; `run_visual_standards_test.py` now passes at
+  1180x780 and 980x720.
 - Release-only: P2 and the crash-journal relaunch test (`run_run_journal_test.py`)
   intentionally exercise process close/activation behavior; they are not part of
   the live development loop.
-- Visual acceptance: production screenshot at
-  `build/production12.png`, 1920×1040, inspected after the proper
-  tools/workspace build; the live host PID is **18348**.
+- Visual acceptance: pixel evidence `build/practical-plan.png` (Plan on:
+  Writes/Commands controls dimmed, workspace hint "Plan mode — read-only
+  planning", tool refusal visible) and `build/practical-commands.png`
+  (Commands: On, edited content visible in tool traces), both 1475x975,
+  inspected from control-channel screenshots. No live Lite host was running
+  during the implementation turn.
+- Live-development follow-up (2026-12-24): the canonical live host was launched
+  once with `python -B tools/run_live.py --watch` (PID 15072) after correcting
+  the contradictory isolation wording in D4/D5/D12 and README. `live_v2_check.py`
+  passed (one window, 90 nodes, no helper; `commands-toggle` is now required),
+  `python verify.py` live check passed while rebuilding the controller DLL and
+  four modules without touching the host (conversation module generation 2),
+  and touching the watched scene reloaded it as `live · scene` with the host PID
+  unchanged. Pixel evidence `build/live-dev-proof.png` (1536x824) inspected from
+  a control-channel screenshot showing the live frame and `live · scene` label.
+  The host was left open for the session.
 
 ## Regular-program parity boundary
 
 The host-side Copy, Jump to latest, reasoning block, and timestamps are now in
-the rebuilt host. The remaining Pro-only boundary is computer-use, subagents,
-and the full orchestration stack, not the regular chat/message surface.
+the rebuilt host. Approved workspace shell commands and targeted edits are now
+Lite capabilities with explicit consent and per-action approval. The remaining
+Pro-only boundary is unattended command execution, attachments, computer-use,
+subagents, and the full orchestration stack, not the regular chat/message
+surface.
 
 ## Definition of done
 

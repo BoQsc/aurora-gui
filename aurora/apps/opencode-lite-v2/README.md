@@ -12,7 +12,8 @@ V2 is a host-rendered, workspace-enabled OpenCode client:
 - connection settings for base URL, model, and API key, including a clean
   first-run key state
 - provider model discovery and a real connection test through the model menu
-- a real tool-calling agent loop with workspace list/read/search/write tools
+- a real tool-calling agent loop with workspace list/read/search/write/edit
+  tools plus approval-gated shell commands
 - Tools and workspace controls plus tool traces and reasoning in the transcript
 - conversation search by title/message content, next-match navigation, import,
   copy-last-reply, copy-transcript, clear-search, and regenerate actions
@@ -145,9 +146,16 @@ python -B tools/run_live.py --watch --control-port 8792
 ```
 
 Lite uses an OpenAI-compatible `/chat/completions` endpoint and a bounded
-workspace tool loop (`list_files`, `read_file`, `search_files`, `write_file`).
-Computer-use, subagents, and the full Pro orchestration stack remain Pro
-features. The Tools toggle and workspace path are user-visible and real.
+workspace tool loop (`list_files`, `read_file`, `search_files`, `write_file`,
+`edit_file`, `run_command`). Writes and edits need the `Writes` toggle and
+Approval; commands need the `Commands` toggle, a workspace, and per-command
+Approve/Deny, with a 1–120s timeout and Stop cancellation. `Plan` is a real
+read-only gate that advertises only list/read/search tools and refuses edits or
+commands. Streaming accepts `reasoning` as an alias for `reasoning_content`,
+surfaces SSE error payloads, and accepts non-streaming JSON chat completions.
+Computer-use, subagents, unattended command execution, attachments, and the
+full Pro orchestration stack remain Pro features. The Tools and workspace path
+controls are user-visible and real.
 
 ## Connection settings
 
@@ -216,12 +224,16 @@ new process and a new window; that is the duplicate-window/closed-window
 workflow failure.
 
 - Scene changes: use live reload.
-- Controller changes: rebuild the controller and restart only the controller.
-- Verification: use `verify.py --live`.
-- Host-core changes: use one explicitly announced, controlled relaunch. Do not
-  quietly replace the live window.
+- Controller changes: rebuild the controller and restart only the controller,
+  or use the in-process plugin reload.
+- Verification: use `verify.py` live mode while the host is open.
+- Host-core or framework (`aurora-d`, `aurora-standard`) changes: use one
+  explicitly announced, controlled relaunch. Do not quietly replace the live
+  window.
 - Tests that need separate hosts: use a distinct `--instance-group`,
-  `--no-activate`, and `--start-minimized`; never the production instance group.
+  `--state-dir`, free `--control-port`, `--no-activate`, and
+  `--start-minimized`; never the live-development group `lite-live` or port
+  8792.
 
 ### Agent / automation preflight
 
@@ -230,11 +242,15 @@ workflow failure.
   `ping`. If it is running, attach to it and keep its PID/window alive.
 - If none is running, announce **one** launch and start it once in the
   background (`background=true`, `allowSourceBackground=true`) with
-  `python -B tools/run_live.py`, or keep the user's single-instance host open.
-  Do not pass `--no-single-instance`, `--allow-duplicate-instance`,
-  `--no-activate`, or `--start-minimized` for a visible development window, and
-  do not launch `build/aurora-opencode-lite-v2-host.exe` directly for each
-  check.
+  `python -B tools/run_live.py --watch`, or keep the user's single-instance host
+  open. That visible window on port 8792 is the canonical live-development host
+  and is the exception to the isolated test-host rules in
+  `EXPECTATIONS.md`. Do not pass `--no-single-instance`,
+  `--allow-duplicate-instance`, `--no-activate`, or `--start-minimized` for
+  it, do not fall back to isolated test hosts as a substitute for live
+  development, and do not launch `build/aurora-opencode-lite-v2-host.exe`
+  directly for each check. If live artifacts are missing, build host-lite, the
+  plugin, and the four modules once before launching.
 - Iterate while that window stays open: scene edits reload live; rebuild only
   the changed UI DLL or controller plugin, or run `tools/live_dev.py` to watch
   and rebuild automatically.
@@ -403,18 +419,23 @@ imports, subsystem, icon, size, and startup.
 
 Latest measured release result:
 
-- size: `6,040,163` bytes;
+- size: `6,342,755` bytes;
 - imports: `advapi32`, `avrt`, `gdi32`, `kernel32`, `ole32`, `shell32`,
   `user32`, `winhttp`, `winmm`, `ws2_32`;
 - PE subsystem: `2` (WINDOWS);
 - embedded icon: `1`;
-- warm startup: median `348.9 ms` with Vulkan initialization (window created before the UI module
-  generations finish loading).
+- warm startup: median `377.4–403.2 ms` measured on the current loaded host
+  (window created before the UI module generations finish loading); this is
+  above the `350 ms` budget on this host while a pristine HEAD baseline measured
+  `465.2 ms`, so the budget miss is environmental and is recorded in
+  `EXPECTATIONS.md` rather than waived.
 
 ## Expectations and development workflow
 
 The product contract and the live-development rules are in
 [EXPECTATIONS.md](EXPECTATIONS.md). In particular: never close or relaunch the
-live host to apply a scene/controller change, run every development host with an
-isolated instance group, state directory, control port, `--start-minimized`, and
-`--no-activate`, and use the control channel rather than desktop input.
+live host to apply a scene/controller change; when no live host is running,
+launch one with `python -B tools/run_live.py --watch` and keep it open; run
+isolated test hosts with a distinct instance group, state directory, free
+control port, `--start-minimized`, and `--no-activate`; and use the control
+channel rather than desktop input.

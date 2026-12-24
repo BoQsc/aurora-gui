@@ -209,6 +209,11 @@ SseResult streamSse(string url, string headers, string body,
     SseResult result;
     if (cancellation is null)
         cancellation = new Cancellation();
+    if (cancellation.requested)
+    {
+        result.canceled = true;
+        return result;
+    }
     ParsedUrl target;
     try
         target = parseUrl(url);
@@ -302,6 +307,9 @@ SseResult streamSse(string url, string headers, string body,
 
     string pending;
     bool done;
+    bool modeDecided;
+    bool jsonMode;
+    string jsonBody;
     while (!done && !cancellation.requested)
     {
         ubyte[4096] buffer;
@@ -316,7 +324,34 @@ SseResult streamSse(string url, string headers, string body,
         }
         if (read == 0)
             break;
-        pending ~= cast(string) buffer[0 .. read];
+        const chunk = cast(string) buffer[0 .. read];
+        if (jsonMode)
+        {
+            jsonBody ~= chunk;
+            if (jsonBody.length > 8_000_000)
+                break;
+            continue;
+        }
+        pending ~= chunk;
+        if (!modeDecided)
+        {
+            size_t lead;
+            while (lead < pending.length &&
+                (pending[lead] == ' ' || pending[lead] == '\r' ||
+                 pending[lead] == '\n' || pending[lead] == '\t'))
+                ++lead;
+            if (lead == pending.length)
+                continue;
+            if (pending[lead] == '{' || pending[lead] == '[')
+            {
+                jsonMode = true;
+                modeDecided = true;
+                jsonBody = pending;
+                pending = "";
+                continue;
+            }
+            modeDecided = true;
+        }
 
         size_t lineStart;
         while (true)
@@ -350,6 +385,86 @@ SseResult streamSse(string url, string headers, string body,
         }
         if (lineStart != 0)
             pending = pending[lineStart .. $];
+    }
+    if (jsonMode && jsonBody.length > 0 && !cancellation.requested)
+    {
+        try
+        {
+            const document = parseJSON(jsonBody);
+            JSONValue synthetic;
+            if (document.type == JSONType.object)
+            {
+                if (auto errorField = "error" in document.object)
+                    synthetic["error"] = *errorField;
+                else
+                {
+                    JSONValue delta;
+                    if (auto choicesValue = "choices" in document.object)
+                        if (choicesValue.type == JSONType.array &&
+                            choicesValue.array.length > 0 &&
+                            choicesValue.array[0].type == JSONType.object)
+                        {
+                            if (auto message = "message" in
+                                choicesValue.array[0].object)
+                                if (message.type == JSONType.object)
+                                {
+                                    if (auto value = "content" in
+                                        message.object)
+                                        if (value.type == JSONType.string)
+                                            delta["content"] = value.str;
+                                    string reasoningText;
+                                    if (auto value = "reasoning_content" in
+                                        message.object)
+                                        if (value.type == JSONType.string)
+                                            reasoningText = value.str;
+                                    if (reasoningText.length == 0)
+                                        if (auto aliasValue = "reasoning" in
+                                            message.object)
+                                            if (aliasValue.type ==
+                                                JSONType.string)
+                                                reasoningText = aliasValue.str;
+                                    if (reasoningText.length > 0)
+                                        delta["reasoning_content"] =
+                                            reasoningText;
+                                    if (auto value = "tool_calls" in
+                                        message.object)
+                                        if (value.type == JSONType.array)
+                                        {
+                                            JSONValue[] calls;
+                                            foreach (i, item; value.array)
+                                            {
+                                                if (item.type !=
+                                                    JSONType.object)
+                                                    continue;
+                                                JSONValue call = item;
+                                                if (("index" in call.object)
+                                                        is null)
+                                                    call["index"] =
+                                                        JSONValue(cast(long) i);
+                                                calls ~= call;
+                                            }
+                                            delta["tool_calls"] =
+                                                JSONValue(calls);
+                                        }
+                                }
+                        }
+                    JSONValue choice;
+                    choice["delta"] = delta;
+                    JSONValue[] choices;
+                    choices ~= choice;
+                    synthetic["choices"] = JSONValue(choices);
+                    if (auto usage = "usage" in document.object)
+                        synthetic["usage"] = *usage;
+                }
+            }
+            ++result.events;
+            if (onEvent !is null)
+                onEvent(synthetic.toString());
+        }
+        catch (Exception error)
+        {
+            result.error = "Could not parse response: " ~ error.msg;
+        }
     }
     if (cancellation.requested)
         result.canceled = true;

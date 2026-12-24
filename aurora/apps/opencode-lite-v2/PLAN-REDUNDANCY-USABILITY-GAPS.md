@@ -53,6 +53,14 @@ This plan is intentionally not an implementation claim. Items become contract wo
 - U10 complete: hover tooltips, session-rail and conversation keyboard
   navigation, native Ctrl+N/Ctrl+P global shortcuts, and Tab focus traversal
   are live and verified.
+- Practical agent slice: F7 Plan mode is now a real read-only gate (only
+  list/read/search tools are advertised and edits/commands are refused); F9
+  cancellation is checked before every provider turn and tool call and the
+  12-round cap reports "Step limit reached"; F12 gained approval-gated
+  `run_command` (explicit Commands consent, workspace cwd, timeout,
+  cancellation, bounded output) and `edit_file` (unique match or `replace_all`,
+  approval preview). Streaming accepts the `reasoning` alias, surfaces SSE
+  error payloads, and accepts non-streaming JSON completions.
 
 Current live surface: one window, 63 nodes, no helper. Behavioral check:
 `run_v2_features_test.py`.

@@ -24,6 +24,7 @@ struct LiteSettings
     string recentWorkspaces;
     string providerProfiles;
     bool allowWrites;
+    bool commandsOn;
     bool thinkingOn = true;
     bool toolsOn;
     bool planOn;
@@ -89,6 +90,8 @@ LiteSettings loadSettings(string path = null)
                 settings.providerProfiles = document["providerProfiles"].str;
             if ("allowWrites" in document.object)
                 settings.allowWrites = document["allowWrites"].boolean;
+            if ("commandsOn" in document.object)
+                settings.commandsOn = document["commandsOn"].boolean;
             if ("thinkingOn" in document.object)
                 settings.thinkingOn = document["thinkingOn"].boolean;
             if ("toolsOn" in document.object)
@@ -247,6 +250,7 @@ void saveSettings(in LiteSettings settings, string path = null)
     document["recentWorkspaces"] = settings.recentWorkspaces;
     document["providerProfiles"] = settings.providerProfiles;
     document["allowWrites"] = JSONValue(settings.allowWrites);
+    document["commandsOn"] = JSONValue(settings.commandsOn);
     document["thinkingOn"] = JSONValue(settings.thinkingOn);
     document["toolsOn"] = JSONValue(settings.toolsOn);
     document["planOn"] = JSONValue(settings.planOn);

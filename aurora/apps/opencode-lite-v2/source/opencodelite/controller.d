@@ -355,6 +355,8 @@ final class LiteController
             toggleTools();
         else if (action == "toggle-writes")
             toggleWrites();
+        else if (action == "toggle-commands")
+            toggleCommands();
         else if (action == "toggle-plan")
             togglePlan();
         else if (action == "regenerate")
@@ -625,6 +627,11 @@ final class LiteController
 
     private void toggleWrites()
     {
+        if (_settings.planOn)
+        {
+            setStatus("Plan mode is read-only; turn Plan off first");
+            return;
+        }
         _settings.allowWrites = !_settings.allowWrites;
         try
         {
@@ -636,6 +643,32 @@ final class LiteController
         }
         catch (Exception error)
             setStatus("Writes save failed: " ~ error.msg);
+    }
+
+    private void toggleCommands()
+    {
+        if (_settings.planOn)
+        {
+            setStatus("Plan mode is read-only; turn Plan off first");
+            return;
+        }
+        if (_settings.workspace.strip.length == 0)
+        {
+            setStatus("Set a workspace before enabling commands");
+            return;
+        }
+        _settings.commandsOn = !_settings.commandsOn;
+        try
+        {
+            saveSettings(_settings);
+            _session.updateSettings(_settings);
+            refreshView();
+            setStatus(_settings.commandsOn
+                ? "Commands enabled — each command needs approval"
+                : "Commands disabled");
+        }
+        catch (Exception error)
+            setStatus("Commands save failed: " ~ error.msg);
     }
 
     private void togglePlan()
@@ -1425,6 +1458,13 @@ final class LiteController
             "Writes: " ~ (_settings.allowWrites ? "On" : "Off"));
         safeSetActive("write-toggle", _settings.allowWrites);
         safeSetVisible("write-toggle", _settings.toolsOn);
+        safeSetEnabled("write-toggle", _settings.toolsOn && !_settings.planOn);
+        safeSetText("commands-toggle",
+            "Commands: " ~ (_settings.commandsOn ? "On" : "Off"));
+        safeSetActive("commands-toggle", _settings.commandsOn);
+        safeSetVisible("commands-toggle", _settings.toolsOn);
+        safeSetEnabled("commands-toggle",
+            _settings.toolsOn && !_settings.planOn);
         safeSetText("plan-toggle",
             "Plan: " ~ (_settings.planOn ? "On" : "Off"));
         safeSetActive("plan-toggle", _settings.planOn);
@@ -1457,9 +1497,11 @@ final class LiteController
         safeSetVisible("tools-hint", workspace.length > 0);
         safeSetText("tools-hint", !_settings.toolsOn
             ? "Tools off — enable for workspace files"
-            : workspace.length == 0
-                ? "Tools on — choose a workspace"
-                : "Tools on — workspace ready");
+            : _settings.planOn
+                ? "Plan mode — read-only planning"
+                : workspace.length == 0
+                    ? "Tools on — choose a workspace"
+                    : "Tools on — workspace ready");
         safeSetText("workspace-action", workspace.length == 0
             ? "Set workspace" : "Change workspace");
         safeSetEnabled("starter-summarize", true);
