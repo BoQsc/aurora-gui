@@ -8,6 +8,7 @@ import auroraopencode.taskflow : supportedStep, taskHasActionEvidence, taskEvide
 import auroraopencode.workevidence : observedResultKey;
 
 import auroraopencode.inputcontract : inputRequestStep;
+import auroraopencode.planmode : planModeProposalPending;
 import std.digest.sha : sha256Of;
 import std.digest : toHexString;
 import std.json : JSONValue, JSONType, parseJSON;
@@ -127,14 +128,25 @@ string taskBlockerError(string arguments, bool planMode = false)
             if (auto f = key in value.object) if (f.type == JSONType.string) return f.str.strip;
             return "";
         }
-        if (field("kind") == "external") return "Use task action=dependency for an external dependency; no user question is required.";
+        if (field("kind") == "external")
+            return "Recover internally: an external dependency belongs in task action=dependency; no user question is required. Record the dependency there and continue independent work.";
         const need = field("required_fact");
-        if (!field("reason").length || !field("question").length || !need.length)
+        const question = field("question");
+        if (!field("reason").length || !question.length || !need.length)
             return "Name the essential user-owned fact and a concrete question.";
-        const context = (need ~ " " ~ field("question")).toLower;
-        if (!(planMode && planApprovalRequest(context)) && matchFirst(context,
+        const context = (need ~ " " ~ question).toLower;
+        if (planMode && planApprovalRequest(context)) return "";
+        // Committing and publishing a completed delivery is authorized work,
+        // not a missing user fact. A dirty worktree is a delivery constraint to
+        // handle or report instead of pausing for permission.
+        if (matchFirst(question.toLower,
+                `\b(?:may|should|shall|can|could) (?:i|we) (?:also )?(?:commit|push|publish|merge|release|ship|deliver)\b`) ||
+            matchFirst(need.toLower,
+                `\bwhether\b.*\b(?:may|can|should|could)\b.*\b(?:commit|push|publish|merge|release|ship|deliver)\b`))
+            return "Recover internally: committing and publishing this task's completed delivery is authorized work, not missing user information. Commit or publish only the work this task changed; if that is not possible, report the local-only limitation instead of pausing for permission. Do not commit unrelated work without authorization.";
+        if (matchFirst(context,
             `\b(?:permission|approval|preferred (?:(?:implementation|verification|testing|build|code) )?(?:tool|approach|method|option)|implementation choice|which (?:approach|tool|method)|whether (?:i|we) (?:may|can|should)|foreground|focus|locked|mapped image)\b`))
-            return "This describes an execution choice or constraint. Choose a feasible route or record an evidenced task dependency; it is not a missing user fact.";
+            return "Recover internally: this describes an execution choice or constraint, not a missing user fact. Choose a feasible route or record an evidenced task dependency and continue.";
         auto checked = "checked" in value.object;
         if (checked is null || checked.type != JSONType.array || !checked.array.length)
             return "Inspect available sources before asking for a user-owned fact.";
@@ -175,6 +187,11 @@ string taskInputError(const ref ChatSession session, string arguments)
 bool taskAwaitingInput(const ref ChatSession session)
 {
     if (session.taskStatus != "waiting_input") return false;
+    // Plan mode pauses for the user's decision on the recorded proposal. That
+    // waiting state carries no request_input call by design, but it is an
+    // explicit user-owned boundary, so recovery must leave it stopped instead
+    // of treating it as a stale input pause and resuming the turn by itself.
+    if (planModeProposalPending(session)) return true;
     foreach_reverse (index; activeMessagePath(session))
     {
         const ref message = session.messages[index];
