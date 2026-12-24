@@ -218,6 +218,10 @@ int main()
         " total_us=", totalSamples[totalSamples.length / 2],
         " max_total_us=", totalSamples[$ - 1],
         " rows=", root.messageColumnVisualCountForTesting());
+    assert(totalSamples[totalSamples.length / 2] < 50_000,
+        "warm chat switching stopped feeling instant");
+    assert(totalSamples[$ - 1] < 150_000,
+        "warm chat switching stalled a frame");
 
     // Opening chats is a read. It must not dirty either conversation or
     // schedule the debounced full-conversation snapshot, which copies long
@@ -233,6 +237,53 @@ int main()
         "read-only chat switching scheduled a delayed snapshot/write");
     assert(!root.stateDirtyForTesting(),
         "read-only chat switching dirtied state during idle wait");
+
+    // Switching must stay instant while another conversation streams in the
+    // background. Its queued events share the tick/service path with the
+    // sidebar click and must not delay opening the selected chat.
+    root.newChatForTesting();
+    const background = root.currentSessionForTesting();
+    root.addConversationForTesting(["user"], ["background work"]);
+    root.startTurnClockForTesting();
+    root.beginStreamForTesting();
+    root.selectSessionForTesting(indexA);
+    root.refreshSessionListForTesting();
+    root.persistForTesting();
+    assert(!root.stateDirtyForTesting(), "background switch setup left state dirty");
+    long[] backgroundTotals;
+    int backgroundTarget = indexA;
+    foreach (iteration; 0 .. 4)
+    {
+        backgroundTarget = backgroundTarget == indexA ? indexB : indexA;
+        root.queueContentInSessionForTesting(background,
+            " background piece " ~ to!string(iteration));
+        const row = rowForSession(root, list, backgroundTarget);
+        assert(row >= 0, "background switch target is not listed");
+        const center = list.rowCenterForTesting(row);
+        const clickStart = MonoTime.currTime;
+        driver.click(center);
+        const clickUs = micros(clickStart);
+        assert(root.currentSessionForTesting() == backgroundTarget,
+            "background chat delayed the sidebar switch");
+        const frameStart = MonoTime.currTime;
+        settleFrame();
+        const frameUs = micros(frameStart);
+        backgroundTotals ~= clickUs + frameUs;
+        writeln("switch with background ", iteration, " click_us=", clickUs,
+            " frame_us=", frameUs, " total_us=", clickUs + frameUs);
+    }
+    backgroundTotals.sort();
+    writeln("switch_with_background median_us=",
+        backgroundTotals[backgroundTotals.length / 2],
+        " max_us=", backgroundTotals[$ - 1]);
+    assert(backgroundTotals[backgroundTotals.length / 2] < 50_000,
+        "background work made chat switching stop feeling instant");
+    assert(backgroundTotals[$ - 1] < 150_000,
+        "background work stalled a chat switch frame");
+    root.selectSessionForTesting(background);
+    root.stopActiveTurnForTesting();
+    root.selectSessionForTesting(indexA);
+    root.refreshSessionListForTesting();
 
     // Cold lazy load: after a relaunch only the current conversation's
     // messages are loaded. Opening another large chat reads its history from
@@ -275,6 +326,12 @@ int main()
         " max_frame_us=", coldMaxFrameUs,
         " total_us=", micros(coldStart),
         " visual_rows=", root.messageColumnVisualCountForTesting());
+    assert(coldClickUs < 100_000,
+        "cold chat switch blocked the click handler");
+    assert(coldMaxFrameUs < 150_000,
+        "cold chat switch stalled while loading history");
+    assert(micros(coldStart) < 500_000,
+        "cold chat switch did not settle promptly");
     window.close();
     return 0;
 }
