@@ -72,7 +72,8 @@
     "user32",
     "gdi32",
     "shell32",
-    "wininet"
+    "wininet",
+    "ole32"
   ],
   "buildTypes": {
     "release": {

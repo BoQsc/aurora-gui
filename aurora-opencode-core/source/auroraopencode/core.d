@@ -68,6 +68,7 @@ public immutable string[] defaultModels = [
     "longcat-2.0",
     "mimo-v2.5",
     "mimo-v2.5-pro",
+    "mimo-v2.6-flash",
     "hy4-preview",
     "hy3"
 ];

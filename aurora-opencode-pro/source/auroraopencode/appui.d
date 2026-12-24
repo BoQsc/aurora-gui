@@ -215,6 +215,7 @@ import auroraopencode.thinkinglayout : thinkingPrefixChunks,
 // Optional per-project project manager (see docs/project-driver.md).
 import auroraopencode.projectdriver : buildProjectReviewPrompt;
 import auroraopencode.uipriority : demoteBackgroundThread, promoteUiThread;
+import auroraopencode.dictation : MicrophoneCapture, transcribeAudio;
 import core.thread : Thread;
 import core.time : Duration, MonoTime, msecs, minutes, seconds;
 import std.algorithm : canFind, endsWith, min, max, sort;
@@ -9709,6 +9710,8 @@ private immutable string stopButtonTooltipText = "Stop";
 private immutable string continueButtonTooltipText = "Continue the unfinished plan (Enter)";
 private immutable string suggestionButtonTooltipText =
     "Suggest a message (Tab)";
+private immutable string dictationButtonTooltipText =
+    "Dictate: click to record, click again to transcribe into the prompt (MiMo Flash)";
 
 /// Project name that command-line (cmd/console) sessions file their chats
 /// under. The rail gives this project its own row pinned directly above the New
@@ -11727,6 +11730,104 @@ private final class ComposerSuggestionButton : Button
     }
 }
 
+/// Composer microphone toggle: click once to start recording, click again to
+/// stop and transcribe the clip into the prompt. States: idle, recording
+/// (red dot), transcribing (animated dots).
+private final class DictationButton : Button
+{
+    private static immutable int buttonWidth = 26;
+    private static immutable int buttonHeight = 22;
+    private int _state;
+    private double _elapsed;
+    private int _frame;
+
+    this()
+    {
+        super("");
+        // Pointer target only: it must never steal focus from the text box.
+        setFocusable(false);
+        setFlat(true);
+        layoutHints().preferredWidth = buttonWidth;
+        layoutHints().minWidth = buttonWidth;
+        layoutHints().preferredHeight = buttonHeight;
+        layoutHints().minHeight = buttonHeight;
+        layoutHints().fillCrossAxis = false;
+    }
+
+    int state() const { return _state; }
+
+    void setState(int state)
+    {
+        if (_state == state) return;
+        _state = state;
+        _elapsed = 0;
+        _frame = 0;
+        invalidate();
+    }
+
+    override Size onMeasure(Size available)
+    {
+        layoutHints().preferredWidth = buttonWidth;
+        layoutHints().preferredHeight = buttonHeight;
+        return Size(minInt(buttonWidth, available.width),
+            minInt(buttonHeight, available.height));
+    }
+
+    protected override void onTick(double deltaSeconds)
+    {
+        if (_state == 0) return;
+        _elapsed += deltaSeconds;
+        if (_state == 2)
+        {
+            const frame = cast(int) (_elapsed * 4) % 4;
+            if (frame != _frame)
+            {
+                _frame = frame;
+                invalidate();
+            }
+        }
+        else
+            invalidate();
+    }
+
+    protected override void onPaint(ref Canvas canvas)
+    {
+        const rect = Rect(0, 0, bounds().width, bounds().height);
+        if (pressed() || hovered())
+            canvas.fillRoundedRect(rect, 4,
+                pressed() ? opencodePressed : opencodeField);
+        const cx = bounds().width / 2;
+        const cy = bounds().height / 2;
+        if (_state == 1)
+        {
+            // Recording: a red dot; the tooltip/status explains the next click.
+            canvas.fillCircle(Point(cx, cy), 4, Color.rgb(235, 80, 70));
+            return;
+        }
+        if (_state == 2)
+        {
+            foreach (i; 0 .. 3)
+            {
+                const alpha = i == _frame ? 255 : 90;
+                canvas.fillCircle(Point(cx - 5 + i * 5, cy), 2,
+                    opencodeAccent.withAlpha(alpha));
+            }
+            return;
+        }
+        // Idle microphone glyph drawn from primitives so no font glyph is needed.
+        const mark = !enabled() ? opencodeMuted.withAlpha(90) :
+            hovered() ? opencodeAccent : opencodeMuted;
+        canvas.fillRoundedRect(Rect(cx - 3, cy - 8, 6, 10), 3, mark);
+        canvas.drawLine(Point(cx - 6, cy - 2), Point(cx - 6, cy + 1), mark, 1);
+        canvas.drawLine(Point(cx - 6, cy + 1), Point(cx - 3, cy + 4), mark, 1);
+        canvas.drawLine(Point(cx - 3, cy + 4), Point(cx + 3, cy + 4), mark, 1);
+        canvas.drawLine(Point(cx + 3, cy + 4), Point(cx + 6, cy + 1), mark, 1);
+        canvas.drawLine(Point(cx + 6, cy + 1), Point(cx + 6, cy - 2), mark, 1);
+        canvas.drawLine(Point(cx, cy + 4), Point(cx, cy + 7), mark, 1);
+        canvas.drawLine(Point(cx - 3, cy + 7), Point(cx + 3, cy + 7), mark, 1);
+    }
+}
+
 /// Floating selector for the composer's "/" templates. It lists the same
 /// starter prompts the empty ("What can I help you with?") state offers,
 /// filtered by what the user typed after the slash. The composer keeps
@@ -12062,22 +12163,26 @@ private final class ChatComposer : Widget
     private Widget _send;
     private Widget _controls;
     private Widget _suggest;
+    private Widget _dictation;
     // experimental: attachments - optional chip row shown above the prompt.
     private Widget _strip;
 
     this(Widget field, Widget send, Widget controls = null, Widget strip = null,
-        Widget suggest = null)
+        Widget suggest = null, Widget dictation = null)
     {
         _field = field;
         _send = send;
         _controls = controls;
         _suggest = suggest;
+        _dictation = dictation;
         _strip = strip;
         add(field);
         add(send);
         if (controls !is null) add(controls);
         if (suggest !is null) add(suggest);
         if (strip !is null) add(strip);
+        // Added last so it paints on top of the prompt field it overlaps.
+        if (dictation !is null) add(dictation);
     }
 
     /// Height the attachment chip row currently occupies (0 when hidden).
@@ -12121,6 +12226,17 @@ private final class ChatComposer : Widget
                 bottomY + (buttonHeight - ComposerSuggestionButton.preferredSize) / 2,
                 ComposerSuggestionButton.preferredSize,
                 ComposerSuggestionButton.preferredSize));
+        // The mic toggle sits directly above the send button, right-aligned
+        // with it, so it is always visible even when the footer controls row
+        // is full.
+        if (_dictation !is null)
+        {
+            const dw = maxInt(20, _dictation.layoutHints().preferredWidth);
+            const dh = maxInt(20, _dictation.layoutHints().preferredHeight);
+            _dictation.setBounds(Rect(
+                maxInt(pad, width - pad - buttonWidth + (buttonWidth - dw) / 2),
+                maxInt(pad, bottomY - gap - dh), dw, dh));
+        }
         // Model/context/thinking/tools controls live under the text area, left
         // of the send button (upstream opencode's composer footer).
         if (_controls !is null)
@@ -15164,6 +15280,15 @@ public final class OpenCodeRoot : VBox
     // The very small sparkle beside Send that asks for the same composer guess
     // Tab does.
     private ComposerSuggestionButton _suggestionButton;
+    // Dictation: microphone toggle, WASAPI capture, MiMo Flash transcription.
+    private DictationButton _dictationButton;
+    private MicrophoneCapture _dictationCapture;
+    private bool _dictationRecording;
+    private bool _dictationTranscribing;
+    private bool _dictationDone;
+    private bool _dictationFailed;
+    private string _dictationTranscript;
+    private string _dictationError;
     // Conversation whose queued message is waiting for the stopped request to
     // release it, so the new turn never overlaps the cancelled one (-1 when
     // none). Driven by the pending prompt's own "Send now" pill.
@@ -19126,6 +19251,14 @@ private string _suggestExcludeId;
         _timerBadge = composerControls.add(new ChatTimerBadge());
         _timerBadge.setId("oc-timer");
 
+        // Dictation toggle sits directly above the send button (its own
+        // composer slot, not part of the footer controls row): click to
+        // record, click again to transcribe the clip into the prompt input.
+        _dictationButton = new DictationButton();
+        _dictationButton.setId("oc-dictation");
+        _dictationButton.onClick = delegate() { toggleDictation(); };
+        addButtonTooltip(_dictationButton, dictationButtonTooltipText, true);
+
         toolbar.add(new Spacer());
 
         // The agent's supervised background commands live here, left of Export:
@@ -19610,7 +19743,7 @@ private string _suggestExcludeId;
             showComposerAttachmentImageContextMenu(index, image, position);
         };
         auto composer = new ChatComposer(_input, _sendButton, composerControls,
-            _attachmentStrip, _suggestionButton);
+            _attachmentStrip, _suggestionButton, _dictationButton);
         composer.setId("oc-composer");
         _composer = composer;
         auto composerCenter = new CenteredColumn(composer,
@@ -37421,6 +37554,145 @@ private void pollButtonSuggestionRequest()
 
     }
 
+    // -- dictation (microphone toggle) -------------------------------------
+
+    private string dictationModelName()
+    {
+        // MiMo-V2.6-Flash on OpenCode Go accepts audio/wav as an input part;
+        // Go has no dedicated transcription endpoint, so the clip goes through
+        // a minimal chat-completions request.
+        return "mimo-v2.6-flash";
+    }
+
+    private void toggleDictation()
+    {
+        if (_dictationTranscribing)
+        {
+            updateStatus("Still transcribing the last recording…");
+            return;
+        }
+        if (_dictationRecording)
+        {
+            stopDictationAndTranscribe();
+            return;
+        }
+        auto capture = new MicrophoneCapture();
+        if (!capture.start())
+        {
+            const reason = capture.errorText();
+            capture.shutdown();
+            updateStatus("Microphone unavailable" ~
+                (reason.length ? ": " ~ reason : "."));
+            if (_dictationButton !is null) _dictationButton.setState(0);
+            return;
+        }
+        _dictationCapture = capture;
+        _dictationRecording = true;
+        if (_dictationButton !is null) _dictationButton.setState(1);
+        updateStatus("Listening… click the microphone again to insert the text.");
+    }
+
+    private void stopDictationAndTranscribe()
+    {
+        auto capture = _dictationCapture;
+        _dictationCapture = null;
+        _dictationRecording = false;
+        if (capture is null)
+        {
+            if (_dictationButton !is null) _dictationButton.setState(0);
+            return;
+        }
+        _dictationTranscribing = true;
+        if (_dictationButton !is null) _dictationButton.setState(2);
+        updateStatus("Transcribing with MiMo Flash…");
+        const baseUrl = _settings.baseUrl;
+        const apiKey = activeApiKey(_settings);
+        const model = dictationModelName();
+        const context = _input !is null ? _input.textUtf8().strip : "";
+        capture.requestStop();
+        auto worker = new Thread({
+            demoteBackgroundThread();
+            string transcript;
+            string error;
+            bool failed;
+            try
+            {
+                capture.shutdown();
+                const wav = capture.toWav();
+                if (wav.length == 0)
+                {
+                    failed = true;
+                    error = "No audio was captured. Check the microphone.";
+                }
+                else
+                    transcript = transcribeAudio(baseUrl, apiKey, model, wav,
+                        context);
+            }
+            catch (Exception e)
+            {
+                failed = true;
+                error = e.msg;
+            }
+            synchronized (this)
+            {
+                _dictationDone = true;
+                _dictationFailed = failed;
+                _dictationTranscript = transcript;
+                _dictationError = error;
+            }
+        });
+        worker.isDaemon = true;
+        worker.start();
+    }
+
+    /// Insert a finished dictation transcript into the prompt input. Called
+    /// every tick; the worker thread hands its result over under this lock.
+    private void drainDictation()
+    {
+        if (_dictationRecording && _dictationCapture !is null &&
+            _dictationCapture.durationExceeded())
+        {
+            stopDictationAndTranscribe();
+            return;
+        }
+        bool done, failed;
+        string transcript, error;
+        synchronized (this)
+        {
+            if (!_dictationDone) return;
+            _dictationDone = false;
+            done = true;
+            failed = _dictationFailed;
+            transcript = _dictationTranscript;
+            error = _dictationError;
+            _dictationTranscript = "";
+            _dictationError = "";
+            _dictationFailed = false;
+        }
+        if (!done) return;
+        _dictationTranscribing = false;
+        if (_dictationButton !is null) _dictationButton.setState(0);
+        if (failed)
+        {
+            updateStatus("Dictation failed: " ~ error);
+            return;
+        }
+        if (transcript.length == 0)
+        {
+            updateStatus("Dictation heard no speech.");
+            return;
+        }
+        if (_input !is null)
+        {
+            _input.insertTextAtCursor(toUTF32(transcript));
+            _input.requestFocus();
+            syncComposerDraft();
+            updateSendButton();
+        }
+        markDirty();
+        updateStatus("Dictation inserted into the prompt.");
+    }
+
     protected override void onTick(double deltaSeconds)
     {
         if (pollExitCheckpoint()) return;
@@ -37478,6 +37750,7 @@ private void pollButtonSuggestionRequest()
         drainDeveloperPush();
         drainDeveloperUpstreamCheck();
         drainRebuildSourceCheck();
+        drainDictation();
         drainKeyUsageResults();
         // Detect maintainer pushes without changing files beneath active tools.
         if (_settings.developerMode && !_developerSyncRunning &&
