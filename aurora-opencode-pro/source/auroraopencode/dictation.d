@@ -17,7 +17,7 @@ import core.time : MonoTime;
 import std.base64 : Base64;
 import std.conv : to;
 import std.json : JSONType, JSONValue, parseJSON;
-import std.string : indexOf, lastIndexOf, strip;
+import std.string : indexOf, lastIndexOf, strip, toLower;
 import auroraopencode.core : isLoopbackApiBaseUrl, isOpenCodeApiBaseUrl;
 import auroraopencode.httptransport : AsyncHttpRequest;
 
@@ -251,8 +251,11 @@ public string dictationRequestBody(string model, const(ubyte)[] wavData,
     JSONValue systemMessage;
     systemMessage["role"] = "system";
     systemMessage["content"] =
-        "You transcribe speech. Return only the exact spoken words as plain " ~
-        "text, with ordinary punctuation and no commentary, labels, or quotes.";
+        "You transcribe microphone audio attached to this message as an " ~
+        "input_audio part. Return only the exact spoken words as plain text, " ~
+        "with ordinary punctuation. Never answer the user, never apologize " ~
+        "or explain, and never mention audio files, attachments, or your " ~
+        "abilities. If the clip contains no recognizable speech, return nothing.";
     messages.array ~= systemMessage;
 
     JSONValue userMessage;
@@ -262,9 +265,9 @@ public string dictationRequestBody(string model, const(ubyte)[] wavData,
     JSONValue textPart;
     textPart["type"] = "text";
     textPart["text"] = context.length > 0
-        ? "Transcribe the attached microphone recording. Text already typed " ~
-            "in the input: " ~ context
-        : "Transcribe the attached microphone recording.";
+        ? "Transcribe the attached input_audio recording verbatim. Text " ~
+            "already typed in the input: " ~ context
+        : "Transcribe the attached input_audio recording verbatim.";
     parts.array ~= textPart;
 
     JSONValue audioPart;
@@ -281,8 +284,52 @@ public string dictationRequestBody(string model, const(ubyte)[] wavData,
     return root.toString();
 }
 
+private bool containsAny(string haystack, const(string)[] needles) pure nothrow @safe
+{
+    foreach (needle; needles)
+        if (haystack.indexOf(needle) >= 0) return true;
+    return false;
+}
+
+/// True when the model's text talks *about* the audio (a refusal, a request
+/// to upload a file, or an explanation that it cannot hear it) instead of
+/// being a transcript. Such prose must never be inserted into the prompt.
+public bool looksLikeDictationRefusal(string text) @safe
+{
+    const lower = toLower(text.strip);
+    if (lower.length == 0) return false;
+    // Refusals are short prose; a long dictated passage is a transcript.
+    if (lower.length > 600) return false;
+    if (containsAny(lower, ["text-based question", "text based question"]))
+        return true;
+    const asksForUpload = containsAny(lower, [
+        "please upload", "please attach", "upload the audio",
+        "upload an audio", "attach the audio", "attach an audio"]);
+    const offersTranscription = containsAny(lower, [
+        "transcrib", "for you", "i'll try", "i will try"]);
+    if (asksForUpload && offersTranscription) return true;
+    if (containsAny(lower, ["no audio", "no recording", "no speech"]) &&
+        containsAny(lower, ["attach", "upload", "message", "provide",
+            "transcrib"]))
+        return true;
+    const unable = containsAny(lower, [
+        "i can't", "i cannot", "i can’t", "i can not", "i'm unable",
+        "i am unable", "i'm not able", "i am not able", "unable to",
+        "i don't see", "i do not see", "i don't have", "i do not have",
+        "i didn't receive", "i did not receive", "didn't receive",
+        "did not receive"]);
+    if (!unable) return false;
+    return containsAny(lower, ["transcrib", "audio", "recording",
+        "voice message", "sound file", "the clip", "speech"]);
+}
+
 /// Extract the transcript from a chat-completions response body.
-public string parseDictationResponse(string responseJson)
+///
+/// `requireAudioUsage` demands positive `usage.prompt_tokens_details.audio_tokens`
+/// when the provider reports that object (OpenCode Go does), so a text-only
+/// model that received no audio is rejected even if it replies with prose.
+public string parseDictationResponse(string responseJson,
+    bool requireAudioUsage = false)
 {
     JSONValue root;
     try root = parseJSON(responseJson);
@@ -302,6 +349,29 @@ public string parseDictationResponse(string responseJson)
         }
         throw new Exception("Transcription failed.");
     }
+    bool hasAudioDetails;
+    bool audioProcessed;
+    if (auto usage = "usage" in obj)
+    {
+        if (usage.type == JSONType.object)
+        {
+            auto usageObj = usage.object;
+            if (auto details = "prompt_tokens_details" in usageObj)
+            {
+                if (details.type == JSONType.object)
+                {
+                    hasAudioDetails = true;
+                    if (auto audio = "audio_tokens" in details.object)
+                    {
+                        if (audio.type == JSONType.integer)
+                            audioProcessed = audio.integer > 0;
+                        else if (audio.type == JSONType.uinteger)
+                            audioProcessed = audio.uinteger > 0;
+                    }
+                }
+            }
+        }
+    }
     if (auto choices = "choices" in obj)
     {
         if (choices.type == JSONType.array && choices.array.length > 0)
@@ -315,11 +385,11 @@ public string parseDictationResponse(string responseJson)
                     if (message.type == JSONType.object)
                     {
                         auto messageObj = message.object;
-                        string text;
+                        string contentText;
                         if (auto content = "content" in messageObj)
                         {
                             if (content.type == JSONType.string)
-                                text = content.str.strip();
+                                contentText = content.str.strip();
                             else if (content.type == JSONType.array)
                             {
                                 string combined;
@@ -331,26 +401,43 @@ public string parseDictationResponse(string responseJson)
                                         if (partText.type == JSONType.string)
                                             combined ~= partText.str;
                                 }
-                                text = combined.strip();
+                                contentText = combined.strip();
                             }
                         }
                         // MiMo-V2.6-Flash is a reasoning model: with a strict
                         // transcription prompt it can leave `content` null and
                         // return the transcript in the reasoning channel.
-                        if (text.length == 0)
+                        string reasoningText;
+                        foreach (key; ["reasoning_content", "reasoning"])
                         {
-                            foreach (key; ["reasoning_content", "reasoning"])
+                            auto reasoning = key in messageObj;
+                            if (reasoning !is null &&
+                                reasoning.type == JSONType.string)
                             {
-                                auto reasoning = key in messageObj;
-                                if (reasoning !is null &&
-                                    reasoning.type == JSONType.string)
-                                {
-                                    text = reasoning.str.strip();
-                                    if (text.length > 0) break;
-                                }
+                                reasoningText = reasoning.str.strip();
+                                if (reasoningText.length > 0) break;
                             }
                         }
-                        if (text.length > 0) return text;
+                        // Prose about not being able to hear or transcribe the
+                        // audio is a refusal, never a transcript to insert.
+                        string text;
+                        if (contentText.length > 0 &&
+                            !looksLikeDictationRefusal(contentText))
+                            text = contentText;
+                        else if (reasoningText.length > 0 &&
+                            !looksLikeDictationRefusal(reasoningText))
+                            text = reasoningText;
+                        else if (contentText.length > 0 ||
+                            reasoningText.length > 0)
+                            throw new Exception("The model answered instead " ~
+                                "of transcribing the audio; nothing was inserted.");
+                        if (text.length == 0)
+                            throw new Exception("The transcription response contained no text.");
+                        if (requireAudioUsage && hasAudioDetails &&
+                            !audioProcessed)
+                            throw new Exception("The audio clip did not reach " ~
+                                "the model at the configured endpoint; nothing was inserted.");
+                        return text;
                     }
                 }
             }
@@ -404,7 +491,7 @@ public string transcribeAudio(string baseUrl, string apiKey, string model,
             throw new Exception("The transcription request failed (HTTP " ~
                 to!string(status) ~ ")" ~ (detail.length ? ": " ~ detail : "."));
         }
-        return parseDictationResponse(text);
+        return parseDictationResponse(text, isOpenCodeApiBaseUrl(baseUrl));
     }
     finally
     {
@@ -860,4 +947,37 @@ unittest
     try parseDictationResponse(`{"error":{"message":"bad key"}}`);
     catch (Exception e) { threw = e.msg.canFind("bad key"); }
     assert(threw);
+
+    // Refusals / meta replies about the audio are never transcripts.
+    assert(looksLikeDictationRefusal(
+        "I'm sorry, but I can't transcribe audio files. If you have a text-based question or need help with something else, feel free to ask!"));
+    assert(looksLikeDictationRefusal(
+        "I don't see an audio recording attached to your message. Please upload the audio file, and I'll transcribe it for you."));
+    assert(looksLikeDictationRefusal("I can't access the attached audio."));
+    assert(!looksLikeDictationRefusal(
+        "The quick brown fox jumps over the lazy dog."));
+    assert(!looksLikeDictationRefusal(
+        "Remind me to upload the audio file tomorrow."));
+    assert(!looksLikeDictationRefusal("I can't make it to the meeting tomorrow."));
+
+    bool refusalThrew;
+    try parseDictationResponse(
+        `{"choices":[{"message":{"content":"I'm sorry, but I can't transcribe audio files."}}]}`);
+    catch (Exception e) { refusalThrew = e.msg.canFind("answered instead"); }
+    assert(refusalThrew);
+
+    // A clean transcript in the reasoning channel is still accepted when
+    // content carries a prose refusal.
+    assert(parseDictationResponse(
+        `{"choices":[{"message":{"content":"I can't access the attached audio.","reasoning_content":"Hello there."}}]}`) == "Hello there.");
+
+    // OpenCode Go reports audio_tokens; a missing/zero count means the clip
+    // never reached the model even if some text came back.
+    bool audioThrew;
+    try parseDictationResponse(
+        `{"usage":{"prompt_tokens_details":{"cached_tokens":0}},"choices":[{"message":{"content":null,"reasoning_content":"hello"}}]}`, true);
+    catch (Exception e) { audioThrew = e.msg.canFind("did not reach"); }
+    assert(audioThrew);
+    assert(parseDictationResponse(
+        `{"usage":{"prompt_tokens_details":{"audio_tokens":9}},"choices":[{"message":{"content":null,"reasoning_content":"hello"}}]}`, true) == "hello");
 }

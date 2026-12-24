@@ -37582,6 +37582,39 @@ private void pollButtonSuggestionRequest()
         return "mimo-v2.6-flash";
     }
 
+    /// Endpoint and credential dictation should use. MiMo Flash's audio input
+    /// is served by OpenCode Go, so prefer the stored OpenCode connection even
+    /// when the chat itself is pointed at another provider; sending
+    /// `mimo-v2.6-flash` to a non-audio endpoint comes back as a prose refusal
+    /// that must never reach the prompt input.
+    private bool dictationConnection(out string baseUrl, out string apiKey)
+    {
+        baseUrl = "";
+        apiKey = "";
+        if (isOpenCodeApiBaseUrl(_settings.baseUrl))
+        {
+            const key = activeApiKey(_settings);
+            if (key.length > 0)
+            {
+                baseUrl = _settings.baseUrl;
+                apiKey = key;
+                return true;
+            }
+        }
+        if (auto keys = findProviderApiKeys(_settings, opencodeGoBaseUrl))
+        {
+            const key = activeKeyOf(*keys);
+            if (key.length > 0)
+            {
+                baseUrl = keys.baseUrl.length > 0
+                    ? keys.baseUrl : opencodeGoBaseUrl;
+                apiKey = key;
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void toggleDictation()
     {
         if (_dictationTranscribing)
@@ -37592,6 +37625,12 @@ private void pollButtonSuggestionRequest()
         if (_dictationRecording)
         {
             stopDictationAndTranscribe();
+            return;
+        }
+        string baseUrl, apiKey;
+        if (!dictationConnection(baseUrl, apiKey))
+        {
+            updateStatus("Dictation needs OpenCode Go connected (MiMo Flash audio model). Connect OpenCode in Settings.");
             return;
         }
         auto capture = new MicrophoneCapture();
@@ -37623,8 +37662,16 @@ private void pollButtonSuggestionRequest()
         _dictationTranscribing = true;
         if (_dictationButton !is null) _dictationButton.setState(2);
         updateStatus("Transcribing with MiMo Flash…");
-        const baseUrl = _settings.baseUrl;
-        const apiKey = activeApiKey(_settings);
+        string baseUrl, apiKey;
+        if (!dictationConnection(baseUrl, apiKey))
+        {
+            _dictationTranscribing = false;
+            if (_dictationButton !is null) _dictationButton.setState(0);
+            capture.requestStop();
+            capture.shutdown();
+            updateStatus("Dictation needs OpenCode Go connected (MiMo Flash audio model). Connect OpenCode in Settings.");
+            return;
+        }
         const model = dictationModelName();
         const context = _input !is null ? _input.textUtf8().strip : "";
         capture.requestStop();
