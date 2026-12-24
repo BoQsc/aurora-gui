@@ -23,9 +23,11 @@ so it has to live in the repository.
 
 ## Operating rules for this kind of session
 
-- **Only read coordinates from native-resolution frames.** Captures can come
-  back downscaled (e.g. ~1066 px wide for a 1920 px desktop); aiming with
-  downscaled readings is off by ~1.8x and looks exactly like "wrong coordinates".
+- **Read coordinates in the delivered frame's pixel space.** Main frames are
+  downscaled for delivery to the vision budget, and the tool maps input from
+  that delivered image's pixels back to native desktop pixels. A native detail
+  `region` crop reports its desktop origin; use one for small UI text or when
+  the main frame is too dense to read.
 - **A fullscreen game pauses when it loses foreground**, and it keeps a pause
   menu open after focus returns. Act in one batch — `focus`, resume if the menu
   is up, then the input, then a screenshot — so the game is never de-focused

@@ -58,6 +58,20 @@ def close(actual, expected, tolerance=4):
     return all(abs(a - e) <= tolerance for a, e in zip(actual, expected))
 
 
+# Mirrors screenshotimage.inlineImageMaxEdge: delivered main frames (and the
+# images sent to the model) never exceed this longest edge, and the tool maps
+# input coordinates from this delivered pixel space back to native pixels.
+INLINE_IMAGE_EDGE = 1400
+
+
+def delivered_size(width, height):
+    max_edge = max(width, height)
+    if max_edge <= INLINE_IMAGE_EDGE:
+        return width, height
+    scale = INLINE_IMAGE_EDGE / max_edge
+    return int(width * scale + 0.5), int(height * scale + 0.5)
+
+
 with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
     directory = Path(temporary)
     driver = directory / 'capture-test.exe'
@@ -90,6 +104,11 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
         frame_x, frame_y = button_x - ax, button_y - ay
         screen_w = user32.GetSystemMetrics(0)
         screen_h = user32.GetSystemMetrics(1)
+        desktop_w, desktop_h = delivered_size(screen_w, screen_h)
+        # The same button point expressed in the delivered full-desktop frame's
+        # pixel space; clicking it must scale back to the desktop point.
+        scaled_button_x = round(button_x * desktop_w / screen_w)
+        scaled_button_y = round(button_y * desktop_h / screen_h)
         cases = [
             {'action': 'focus', 'title': a_title, 'screenshot': False},
             {'action': 'screen'},
@@ -102,6 +121,8 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
             {'action': 'screen', 'list_windows': True, 'app': 'python'},
             {'action': 'screen', 'list_windows': True, 'app': 'zz-no-such-app'},
             {'action': 'screen', 'app': 'python'},
+            {'action': 'screen', 'full_screen': True},
+            {'action': 'click', 'x': scaled_button_x, 'y': scaled_button_y},
         ]
         scenario = directory / 'cases.json'
         scenario.write_text(json.dumps(cases), encoding='utf-8')
@@ -128,8 +149,11 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
         assert frame(rows[2]) == (aw, ah), (frame(rows[2]), (aw, ah))
         assert not rows[3]['failed'] and frame(rows[3]) == (aw, ah), rows[3]
 
-        assert not rows[4]['failed'] and frame(rows[4]) == (screen_w, screen_h), rows[4]
+        assert not rows[4]['failed'] and frame(rows[4]) == (desktop_w, desktop_h), rows[4]
         assert 'desktop' in rows[4]['output'], rows[4]
+        if (desktop_w, desktop_h) != (screen_w, screen_h):
+            assert 'downscaled from %dx%d' % (screen_w, screen_h) in rows[4]['output'], \
+                'the delivered desktop frame must report its native size: %r' % rows[4]['output']
         assert rows[4]['foreground_unchanged'], 'A desktop screenshot stole focus'
 
         assert not rows[5]['failed'], rows[5]
@@ -150,6 +174,14 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
         assert not rows[9]['failed'], rows[9]
         assert a_title in rows[9]['output'], rows[9]
         assert frame(rows[9]) == (aw, ah), (frame(rows[9]), (aw, ah))
+
+        # Full-desktop frames are delivered within the vision budget; a click
+        # read off that frame in its own pixel space must reach the control.
+        assert not rows[10]['failed'], rows[10]
+        assert frame(rows[10]) == (desktop_w, desktop_h), \
+            (frame(rows[10]), (desktop_w, desktop_h))
+        assert not rows[11]['failed'], rows[11]
+        assert 'in window' in rows[11]['output'] and a_title in rows[11]['output'], rows[11]
 
         # A minimized window has no picture and the agent cannot click its
         # taskbar button from a window-scoped route, so a named capture must
@@ -271,13 +303,14 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
 
         state = json.loads((directory / 'state.json').read_text(encoding='utf-8'))
         deadline = time.monotonic() + 3
-        while state['A']['clicks'] != 1 and time.monotonic() < deadline:
+        while state['A']['clicks'] != 2 and time.monotonic() < deadline:
             time.sleep(0.05)
             state = json.loads((directory / 'state.json').read_text(encoding='utf-8'))
-        assert state['A']['clicks'] == 1, state
+        assert state['A']['clicks'] == 2, state
         print('PASS: default screen is the target window, full_screen is opt-in, '
               'named window capture works, the window list lets the agent choose, '
-              'app names filter the list, a frame-relative click lands, a '
+              'app names filter the list, frame-relative clicks land on both a '
+              'window frame and the scaled full-desktop frame, a '
               'minimized window is restored for capture without stealing focus, '
               'focus accepts `window`, zero-width title characters are ignored, '
               'focus/input target an app by name, and a batch keeps its window '

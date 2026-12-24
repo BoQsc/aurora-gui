@@ -47,19 +47,42 @@ with tempfile.TemporaryDirectory(prefix='aurora-input-test-') as temporary:
                        {'action': 'type', 'text': 'MUST-NOT-BE-SENT'}]},
             click('B'), {'action': 'screen', 'full_screen': True}]
         x, y = positions['A']['entry']
-        blank = {'action': 'click', 'input_mode': 'native', 'x': x,
-                 'y': y + 95, 'screenshot': False}
+        # A full-desktop capture is delivered within the inline image budget
+        # (screenshotimage.inlineImageMaxEdge), so click coordinates after one
+        # are read in that delivered image's pixel space, not raw desktop pixels.
+        screen_w = ctypes.windll.user32.GetSystemMetrics(0)
+        screen_h = ctypes.windll.user32.GetSystemMetrics(1)
+        inline_edge = 1400
+        max_edge = max(screen_w, screen_h)
+        if max_edge > inline_edge:
+            scale = inline_edge / max_edge
+            desktop_frame_w = int(screen_w * scale + 0.5)
+            desktop_frame_h = int(screen_h * scale + 0.5)
+        else:
+            desktop_frame_w, desktop_frame_h = screen_w, screen_h
+        blank_y = y + 95
+
+        def blank(desktop_x):
+            return {'action': 'click', 'input_mode': 'native',
+                    'x': round(desktop_x * desktop_frame_w / screen_w),
+                    'y': round(blank_y * desktop_frame_h / screen_h),
+                    'screenshot': False}
+
         # Focus/typing starts a new approach, then all three inert clicks execute.
         cases.append({'action': 'focus', 'title': positions['A']['title'], 'screenshot': False})
-        cases.extend([dict(blank, x=x + i * 2) for i in range(3)])
-        cases.append(dict(blank, x=x + 7))
+        cases.extend([blank(x + i * 2) for i in range(3)])
+        cases.append(blank(x + 7))
         cases.append({'action': 'screen', 'full_screen': True})
-        cases.append(dict(blank, x=x + 9))
+        cases.append(blank(x + 9))
         cases.append({'action': 'screen', 'region': {'x': x - 10, 'y': y + 75, 'w': 80, 'h': 40}})
-        cases.append(dict(blank, x=x + 11))
+        cases.append(blank(x + 11))
         cases.append({'input_mode': 'native',
-                      'steps': [dict(blank, x=x + i * 2) for i in range(5)]})
-        cases.extend([dict(blank, x=x + i) for i in range(3)])
+                      'steps': [blank(x + i * 2) for i in range(5)]})
+        # The batch's focused-refusal evidence switches the frame space to
+        # native desktop pixels (crop pixel + desktop origin), so these raw
+        # desktop points are read 1:1 again.
+        cases.extend([{'action': 'click', 'input_mode': 'native', 'x': x + i,
+                       'y': blank_y, 'screenshot': False} for i in range(3)])
         scenario = directory / 'cases.json'
         scenario.write_text(json.dumps(cases), encoding='utf-8')
         result = subprocess.run([str(driver), str(scenario), str(directory)], capture_output=True,

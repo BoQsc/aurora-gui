@@ -36,7 +36,7 @@ module auroraopencode.computeruse;
 // ===========================================================================
 
 import auroraopencode.core : ChatImageAttachment, OpenCodeToolCall, OpenCodeToolDef;
-import auroraopencode.screenshotimage : encodeScreenshotJpeg;
+import auroraopencode.screenshotimage : encodeScreenshotJpeg, inlineImageMaxEdge;
 import aurora.platform.gdi : ScreenCapture;
 import auroraopencode.computerprogress : DesktopClickProgress, DesktopDragProgress,
     observeDesktop, desktopVisiblyChanged, cropDesktop;
@@ -611,6 +611,7 @@ public ComputerUseResult experimentalComputerUseExecute(string args,
                 computerUseTargetSource = null;
                 computerUseFrameOriginX = computerUseFrameOriginY = 0;
                 computerUseFrameWidth = computerUseFrameHeight = 0;
+                computerUseFrameNativeWidth = computerUseFrameNativeHeight = 0;
                 computerUseHasLastFrame = false;
             }
             desktopClickProgress.reset();
@@ -2062,6 +2063,10 @@ version (Windows)
         int width;
         int height;
         ubyte[] rgb;
+        /// Native pixel dimensions of the captured area before the delivery
+        /// downscale; 0 when the frame is delivered at native size.
+        int nativeWidth;
+        int nativeHeight;
         /// Desktop pixel the image's (0,0) pixel maps to. A window-scoped
         /// frame starts at that window's own origin, so input read off the
         /// image is shifted by this before it reaches the real desktop.
@@ -2082,46 +2087,48 @@ version (Windows)
     /// (the screen origin, i.e. whatever window happens to be there).
     private __gshared int computerUseFrameWidth;
     private __gshared int computerUseFrameHeight;
+    /// Native pixel size of that frame before its delivery downscale. Input
+    /// coordinates are read in the delivered image's space and scaled back to
+    /// native pixels by this ratio.
+    private __gshared int computerUseFrameNativeWidth;
+    private __gshared int computerUseFrameNativeHeight;
 
-    /// Longest edge of a capture. Keeping the frame near 1280px matches the
-    /// ~1300px budget vision models resize to anyway, and keeps the PNG under
-    /// the attachment size cap without compressing.
-    ///
-    /// Kept at the screen's native size. A downscaled capture made the model's
-    /// pixel readings ambiguous: the screenshot was halved but click
-    /// coordinates were multiplied by the same factor, so a click aimed at a
-    /// control landed on a different one (a "Thinking" click opened the model
-    /// menu). Reporting native pixels removes that class of mis-targeting
-    /// entirely - one image pixel is one screen pixel for every action.
-    private enum int captureMaxEdge = 0;
-
-    /// Integer downscale factor applied to screenshots (1 = native pixels).
-    /// Input coordinates arrive in the screenshot's pixel space, so input
-    /// handlers multiply by this to reach real screen pixels. Always 1 now that
-    /// captures are native, so one image pixel is one screen pixel for every
-    /// action and a coordinate read off a frame lands on the control the model
-    /// aimed at.
-    private int screenDownscale()
-    {
-        if (captureMaxEdge <= 0) return 1;
-        const width = GetSystemMetrics(SM_CXSCREEN);
-        const height = GetSystemMetrics(SM_CYSCREEN);
-        const maxEdge = width > height ? width : height;
-        if (maxEdge <= captureMaxEdge) return 1;
-        return (maxEdge + captureMaxEdge - 1) / captureMaxEdge;
-    }
+    /// Longest edge of a frame delivered to the model. The attached image is
+    /// what the model reads coordinates from, and the vision pipeline resizes
+    /// anything above its inline budget (screenshotimage.d `inlineImageMaxEdge`).
+    /// Capturing at the desktop's native 1920px+ size let that resize happen in
+    /// transit: the model aimed in the resized image's pixel grid while clicks
+    /// were interpreted as native pixels, landing on a neighbouring tab (the
+    /// missed Legacy-tab clicks). Downscale here to the same budget and map
+    /// input through the exact native/delivered ratio instead, so the frame the
+    /// model reads is the frame its coordinates are read in.
+    private enum int captureMaxEdge = inlineImageMaxEdge;
 
     /// Translate a point read off the delivered frame into a real desktop
-    /// point: image pixels plus the frame's own origin, clamped to the screen.
-    /// This is the one mapping every pointer, click and window lookup uses, so
-    /// the ghost cursor and the click it stands for can never disagree.
+    /// point: the image pixel scaled by the frame's native/delivered ratio plus
+    /// the frame's own origin, clamped to the screen. This is the one mapping
+    /// every pointer, click and window lookup uses, so the ghost cursor and the
+    /// click it stands for can never disagree.
     private int[2] screenPointFor(int x, int y)
     {
-        const step = screenDownscale();
         const width = GetSystemMetrics(SM_CXSCREEN);
         const height = GetSystemMetrics(SM_CYSCREEN);
-        long realX = cast(long) computerUseFrameOriginX + cast(long) x * step;
-        long realY = cast(long) computerUseFrameOriginY + cast(long) y * step;
+        const frameW = computerUseFrameWidth;
+        const frameH = computerUseFrameHeight;
+        const nativeW = computerUseFrameNativeWidth > 0
+            ? computerUseFrameNativeWidth : frameW;
+        const nativeH = computerUseFrameNativeHeight > 0
+            ? computerUseFrameNativeHeight : frameH;
+        long realX = cast(long) computerUseFrameOriginX;
+        long realY = cast(long) computerUseFrameOriginY;
+        if (frameW > 0 && nativeW > 0 && nativeW != frameW)
+            realX += (cast(long) x * nativeW + frameW / 2) / frameW;
+        else
+            realX += x;
+        if (frameH > 0 && nativeH > 0 && nativeH != frameH)
+            realY += (cast(long) y * nativeH + frameH / 2) / frameH;
+        else
+            realY += y;
         if (realX < 0) realX = 0;
         else if (realX > width - 1) realX = width - 1;
         if (realY < 0) realY = 0;
@@ -2159,10 +2166,10 @@ version (Windows)
             "and aim inside it.";
     }
 
-    /// Capture the screen. With a positive region (screenshot-space x,y,w,h)
-    /// only that sub-rectangle is returned, sampled from the *native* pixels, so
-    /// the result is a magnified crop - the way to read small UI text a
-    /// half-scale full screenshot would blur away.
+    /// Capture the screen at native pixels. With a positive region (desktop
+    /// pixels x,y,w,h) only that sub-rectangle is returned at native resolution,
+    /// a magnified detail crop. Main frames are downscaled for delivery by
+    /// `fitCaptureForDelivery`.
     private Capture captureScreen(int rx = -1, int ry = -1, int rw = 0,
         int rh = 0)
     {
@@ -2191,54 +2198,106 @@ version (Windows)
             return capture;
         }
 
-        // Resolve the source rectangle in native pixels. A region is given in
-        // screenshot pixels and stays in that space: the crop is sampled with
-        // the screen's own downscale, so one region image pixel equals one click
-        // coordinate - the model can read a coordinate off a crop and use it
-        // directly.
-        const step = screenDownscale();
         int srcX = 0;
         int srcY = 0;
         int srcW = width;
         int srcH = height;
         if (rw > 0 && rh > 0)
         {
-            srcX = rx * step;
-            srcY = ry * step;
-            srcW = rw * step;
-            srcH = rh * step;
+            srcX = rx;
+            srcY = ry;
+            srcW = rw;
+            srcH = rh;
             if (srcX < 0) srcX = 0;
             if (srcY < 0) srcY = 0;
             if (srcX > width - 1) srcX = width - 1;
             if (srcY > height - 1) srcY = height - 1;
             if (srcX + srcW > width) srcW = width - srcX;
             if (srcY + srcH > height) srcH = height - srcY;
-            if (srcW < step) srcW = step;
-            if (srcH < step) srcH = step;
+            if (srcW < 1) srcW = 1;
+            if (srcH < 1) srcH = 1;
         }
 
-        const outWidth = (srcW + step - 1) / step;
-        const outHeight = (srcH + step - 1) / step;
-        auto rgb = new ubyte[cast(size_t) outWidth * outHeight * 3];
-        foreach (oy; 0 .. outHeight)
+        auto rgb = new ubyte[cast(size_t) srcW * srcH * 3];
+        foreach (oy; 0 .. srcH)
         {
-            const sy = min(srcY + oy * step, height - 1);
-            foreach (ox; 0 .. outWidth)
+            const sy = srcY + oy;
+            foreach (ox; 0 .. srcW)
             {
-                const sx = min(srcX + ox * step, width - 1);
+                const sx = srcX + ox;
                 const src = (cast(size_t) sy * width + sx) * 4;
-                const dst = (cast(size_t) oy * outWidth + ox) * 3;
+                const dst = (cast(size_t) oy * srcW + ox) * 3;
                 rgb[dst] = pixels[src];         // R
                 rgb[dst + 1] = pixels[src + 1]; // G
                 rgb[dst + 2] = pixels[src + 2]; // B
             }
         }
         capture.ok = true;
-        capture.width = outWidth;
-        capture.height = outHeight;
+        capture.width = srcW;
+        capture.height = srcH;
         capture.rgb = rgb;
         capture.originX = srcX;
         capture.originY = srcY;
+        return capture;
+    }
+
+    /// Downscale a captured frame so the attached image fits the model's inline
+    /// vision budget, keeping the native size so input coordinates read off the
+    /// delivered image map back exactly. `width`/`height` become the delivered
+    /// image's pixel space - the space the model reads and names coordinates in.
+    private Capture fitCaptureForDelivery(Capture capture)
+    {
+        capture.nativeWidth = capture.width;
+        capture.nativeHeight = capture.height;
+        if (!capture.ok || captureMaxEdge <= 0 || capture.width <= 1 ||
+            capture.height <= 1)
+            return capture;
+        const maxEdge = capture.width > capture.height
+            ? capture.width : capture.height;
+        if (maxEdge <= captureMaxEdge) return capture;
+        const scale = cast(double) captureMaxEdge / maxEdge;
+        int outW = cast(int) (capture.width * scale + 0.5);
+        int outH = cast(int) (capture.height * scale + 0.5);
+        if (outW < 1) outW = 1;
+        if (outH < 1) outH = 1;
+        if (outW > capture.width) outW = capture.width;
+        if (outH > capture.height) outH = capture.height;
+        auto rgb = new ubyte[cast(size_t) outW * outH * 3];
+        // Area-average each native block so dense UI text stays readable.
+        foreach (oy; 0 .. outH)
+        {
+            const sy0 = cast(int) ((cast(long) oy * capture.height) / outH);
+            int sy1 = cast(int) ((cast(long) (oy + 1) * capture.height) / outH);
+            if (sy1 <= sy0) sy1 = sy0 + 1;
+            if (sy1 > capture.height) sy1 = capture.height;
+            foreach (ox; 0 .. outW)
+            {
+                const sx0 = cast(int) ((cast(long) ox * capture.width) / outW);
+                int sx1 = cast(int) ((cast(long) (ox + 1) * capture.width) / outW);
+                if (sx1 <= sx0) sx1 = sx0 + 1;
+                if (sx1 > capture.width) sx1 = capture.width;
+                long r, g, b;
+                foreach (sy; sy0 .. sy1)
+                {
+                    const row = cast(size_t) sy * capture.width;
+                    foreach (sx; sx0 .. sx1)
+                    {
+                        const src = (row + sx) * 3;
+                        r += capture.rgb[src];
+                        g += capture.rgb[src + 1];
+                        b += capture.rgb[src + 2];
+                    }
+                }
+                const count = cast(long) (sy1 - sy0) * (sx1 - sx0);
+                const dst = (cast(size_t) oy * outW + ox) * 3;
+                rgb[dst] = cast(ubyte) (r / count);
+                rgb[dst + 1] = cast(ubyte) (g / count);
+                rgb[dst + 2] = cast(ubyte) (b / count);
+            }
+        }
+        capture.width = outW;
+        capture.height = outH;
+        capture.rgb = rgb;
         return capture;
     }
 
@@ -2630,8 +2689,6 @@ version (Windows)
                 {
                     area.window = view.window;
                     area.windowLabel = view.windowLabel;
-                    area.originX = x;
-                    area.originY = y;
                     return area;
                 }
             }
@@ -2712,21 +2769,27 @@ version (Windows)
         if (!capture.ok) return failedResult(capture.error);
         if (!experimentalScreenCaptureEnabled() || computerUseAbortActive() || computerUseCancelled())
             return failedResult("Error: screen capture was disabled or stopped during capture.");
-        if (rw > 0 && rh > 0 && capture.width >= 32 && capture.height >= 32)
+        const region = rw > 0 && rh > 0;
+        if (region && capture.width >= 32 && capture.height >= 32)
         {
             desktopClickProgress.reset();
             desktopDragProgress.reset();
         }
         // A delivered main frame defines the pixel space the next input is read
-        // in: the point the model names is an image pixel plus this origin. A
-        // region is a detail view of the current frame (not a new frame), so it
-        // reports an origin relative to that frame instead of moving it.
-        if (!(rw > 0 && rh > 0))
+        // in: the point the model names is a pixel of the attached image, scaled
+        // back to native pixels by the frame's ratio and shifted by its origin.
+        // A region is a native-resolution detail view of the current frame (not
+        // a new frame), so it reports an origin relative to that frame instead
+        // of moving it.
+        if (!region)
         {
+            capture = fitCaptureForDelivery(capture);
             computerUseFrameOriginX = capture.originX;
             computerUseFrameOriginY = capture.originY;
             computerUseFrameWidth = capture.width;
             computerUseFrameHeight = capture.height;
+            computerUseFrameNativeWidth = capture.nativeWidth;
+            computerUseFrameNativeHeight = capture.nativeHeight;
         }
         return screenshotCaptureResult(prefix, capture, rx, ry, rw, rh);
     }
@@ -2736,9 +2799,10 @@ version (Windows)
     {
         auto jpeg = encodeScreenshotJpeg(capture.width, capture.height,
             capture.rgb);
-        const step = screenDownscale();
         const screenW = GetSystemMetrics(SM_CXSCREEN);
         const screenH = GetSystemMetrics(SM_CYSCREEN);
+        const nativeW = capture.nativeWidth > 0 ? capture.nativeWidth : capture.width;
+        const nativeH = capture.nativeHeight > 0 ? capture.nativeHeight : capture.height;
         string note;
         const scopeText = capture.window is null
             ? "the " ~ to!string(screenW) ~ "x" ~ to!string(screenH) ~ " desktop"
@@ -2754,7 +2818,10 @@ version (Windows)
         else
             note = scopeText ~ " at desktop " ~ to!string(capture.originX) ~ "," ~
                 to!string(capture.originY) ~
-                (step > 1 ? ", 1/" ~ to!string(step) ~ " of native pixels" : "");
+                (nativeW != capture.width || nativeH != capture.height
+                    ? ", downscaled from " ~ to!string(nativeW) ~ "x" ~
+                        to!string(nativeH) ~ " to this frame's pixel space"
+                    : "");
         const active = foregroundWindowTitle();
         const coordinateText = rw > 0 && rh > 0
             ? "read points here, add the frame offset, and pass main-frame pixels"
@@ -4023,6 +4090,8 @@ version (Windows)
             computerUseFrameOriginY = 0;
             computerUseFrameWidth = before.width;
             computerUseFrameHeight = before.height;
+            computerUseFrameNativeWidth = before.width;
+            computerUseFrameNativeHeight = before.height;
             refusal.output ~= retry
                 ? "One retry grounded in these crops is permitted; first verify the control, button and coordinates."
                 : "The focused retry did not establish progress. Further " ~ actionLabel ~ " are withheld; choose a different action or report the blocker.";
@@ -5694,18 +5763,24 @@ version (Windows)
                                     const savedOriginY = computerUseFrameOriginY;
                                     const savedWidth = computerUseFrameWidth;
                                     const savedHeight = computerUseFrameHeight;
+                                    const savedNativeWidth = computerUseFrameNativeWidth;
+                                    const savedNativeHeight = computerUseFrameNativeHeight;
                                     computerUseFrameOriginX = 0;
                                     computerUseFrameOriginY = 0;
                                     // Zero means "the desktop" for the bounds
                                     // check, which is the space these args use.
                                     computerUseFrameWidth = 0;
                                     computerUseFrameHeight = 0;
+                                    computerUseFrameNativeWidth = 0;
+                                    computerUseFrameNativeHeight = 0;
                                     result = experimentalComputerUseExecute(
                                         scaledArgs, workspace);
                                     computerUseFrameOriginX = savedOriginX;
                                     computerUseFrameOriginY = savedOriginY;
                                     computerUseFrameWidth = savedWidth;
                                     computerUseFrameHeight = savedHeight;
+                                    computerUseFrameNativeWidth = savedNativeWidth;
+                                    computerUseFrameNativeHeight = savedNativeHeight;
                                     if (!result.failed && aims)
                                     {
                                         lastActionX = clickedX;
