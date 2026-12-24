@@ -146,6 +146,10 @@ int main()
     policy.baseSystemPrompt = "base prompt";
     policy.toolsEnabled = false;
     policy.contextLimit = 0;
+    // Reminders are opt-in: a default policy must not attach them.
+    require(!containsReminder(prepareAgentRequest(requestSession, policy).messages,
+        "scoped"), "request reminders were attached while disabled by default");
+    policy.requestReminders = true;
     auto prepared = prepareAgentRequest(requestSession, policy);
     require(containsReminder(prepared.messages, "scoped"),
         "prepareAgentRequest did not append the active generic reminder");

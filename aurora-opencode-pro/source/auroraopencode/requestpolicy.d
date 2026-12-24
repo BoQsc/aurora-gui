@@ -63,6 +63,7 @@ struct RequestPolicy
     bool toolsEnabled, finalAnswer, summaryOnly, diagnosticReview;
     bool nestedPlans, orchestratorEnabled, orchestratorRouter;
     bool compactionEnabled, forceCompact;
+    bool requestReminders;
     int contextLimit;
     size_t imageLimit = 2;
     string baseSystemPrompt, identityBlock, planPrompt, reviewPrompt, verbosity;
@@ -167,8 +168,10 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     const stateInSystem = currentStateText.length > 0 && systemText.canFind(currentStateText);
     const stateBytes = currentStateText.length && !stateInSystem
         ? currentStateText.length + "system".length + 16 : 0;
-    auto reminderMessages = requestReminderMessages(session,
-        session.contract.workspace);
+    ChatRequestMessage[] reminderMessages;
+    if (policy.requestReminders)
+        reminderMessages = requestReminderMessages(session,
+            session.contract.workspace);
     auto fixedBytes = requestMessageBytes(result.messages) +
         requestToolDefinitionBytesFallback(result.tools) + 64 + stateBytes;
     if (reminderMessages.length)

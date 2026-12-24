@@ -2,7 +2,8 @@ module reminder_ui_probe;
 
 import aurora;
 import auroraopencode.appui : OpenCodeRoot;
-import auroraopencode.core : opencodeTheme, setOpencodeStateDirectoryForTesting;
+import auroraopencode.core : loadSettings, opencodeTheme, saveSettings,
+    setOpencodeStateDirectoryForTesting;
 import auroraopencode.hostreminder : registerAuroraHostReminderProfile;
 import core.thread : Thread;
 import core.time : MonoTime, msecs, seconds;
@@ -10,6 +11,14 @@ import std.file : exists, mkdirRecurse, tempDir;
 import std.path : buildPath;
 import std.stdio : writeln;
 import std.string : indexOf;
+
+Widget find(Widget widget, string id)
+{
+    if (widget.id() == id) return widget;
+    foreach (child; widget.children())
+        if (auto found = find(child, id)) return found;
+    return null;
+}
 
 int main()
 {
@@ -19,6 +28,9 @@ int main()
     mkdirRecurse(state);
     mkdirRecurse(workspace);
     setOpencodeStateDirectoryForTesting(state);
+    auto settings = loadSettings();
+    settings.requestReminders = true;
+    saveSettings(settings);
     registerAuroraHostReminderProfile();
 
     WindowOptions options;
@@ -42,6 +54,23 @@ int main()
     assert(app.remindersButtonPresentForTesting(),
         "Reminders button is missing from the composer controls");
     auto driver = new UiTestDriver(window);
+
+    assert(app.toggleSettingsSectionForTesting("oc-settings-options"),
+        "Settings Options section is missing");
+    auto remindersCheck = cast(CheckBox) find(app, "oc-requestreminders");
+    assert(remindersCheck !is null,
+        "Request reminders checkbox is missing from Settings");
+    assert(remindersCheck.checked(),
+        "Request reminders checkbox did not reflect the saved opt-in");
+    remindersCheck.setChecked(false, true);
+    app.flushRepositoryForTesting();
+    assert(!loadSettings().requestReminders,
+        "toggling Request reminders off did not persist");
+    remindersCheck.setChecked(true, true);
+    app.flushRepositoryForTesting();
+    assert(loadSettings().requestReminders,
+        "toggling Request reminders on did not persist");
+
     const summary = app.remindersDialogSummaryForTesting();
     writeln("tracked summary: ", summary);
     assert(summary.indexOf("aurora-host") >= 0,

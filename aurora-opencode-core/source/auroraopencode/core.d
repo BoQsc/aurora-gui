@@ -1902,6 +1902,10 @@ public struct Settings
     bool toolsEnabled = true;  // native D tools (run/read/write/remove/glob/grep/dshell); main, on by default
     bool legacyTools;          // additionally expose the bash/cmd/powershell shell tool; off by default
     bool showWorkedFor;        // show the "Worked for …" completion separator; off by default
+    // Request reminders (data-driven hidden system messages attached to a
+    // request when their match rules pass). Off by default; the Settings dialog
+    // owns this master switch.
+    bool requestReminders;
     // Show the durable plan as a floating panel in the transcript's top-right
     // corner, detached from the message flow; on by default.
     bool detachedPlan = true;
@@ -2406,6 +2410,9 @@ public Settings loadSettings()
                 if (auto found = "showWorkedFor" in value.object)
                     if (found.type == JSONType.true_ || found.type == JSONType.false_)
                         settings.showWorkedFor = found.type == JSONType.true_;
+                if (auto found = "requestReminders" in value.object)
+                    if (found.type == JSONType.true_ || found.type == JSONType.false_)
+                        settings.requestReminders = found.type == JSONType.true_;
                 if (auto found = "quickTitle" in value.object)
                     if (found.type == JSONType.true_ || found.type == JSONType.false_)
                         settings.quickTitle = found.type == JSONType.true_;
@@ -2739,6 +2746,12 @@ public Settings loadSettings()
                 // stays on.
                 if (settingsVersion < 7)
                     settings.experimentalChatRedesign = false;
+                // Version 8 makes request reminders opt-in. Earlier builds
+                // always attached matching reminder definitions and never
+                // persisted a switch, so start every existing installation
+                // with reminders off until the user enables them in Settings.
+                if (settingsVersion < 8)
+                    settings.requestReminders = false;
             }
         }
         catch (Exception error)
@@ -2802,7 +2815,7 @@ public void saveSettings(const ref Settings settings, bool strictIO = false)
 {
     ensureStateDirectory();
     JSONValue root;
-    root["settingsVersion"] = 7;
+    root["settingsVersion"] = 8;
     root["baseUrl"] = settings.baseUrl;
     root["apiKey"] = settings.apiKey;
     JSONValue providerKeys = JSONValue(string[].init);
@@ -2826,6 +2839,7 @@ public void saveSettings(const ref Settings settings, bool strictIO = false)
     root["toolsEnabled"] = settings.toolsEnabled;
     root["legacyTools"] = settings.legacyTools;
     root["showWorkedFor"] = settings.showWorkedFor;
+    root["requestReminders"] = settings.requestReminders;
     root["quickTitle"] = settings.quickTitle;
     root["autoGoalFromFirstMessage"] = settings.autoGoalFromFirstMessage;
     root["autoRetireImages"] = settings.autoRetireImages;
@@ -3145,6 +3159,41 @@ unittest
     assert(loadSettings().experimentalChatRedesign);
     assert(!Settings.init.experimentalChatRedesign,
         "a fresh settings value must default to the classic non-compact transcript");
+}
+
+unittest
+{
+    // Request reminders are opt-in: a fresh value and settings files from
+    // earlier versions (which never stored the switch) start disabled; an
+    // explicit opt-in saved by this version survives a restart.
+    assert(!Settings.init.requestReminders,
+        "request reminders must default to off");
+    const dir = buildPath(tempDir(), "aurora-opencode-request-reminders-test");
+    if (exists(dir)) rmdirRecurse(dir);
+    mkdirRecurse(dir);
+    scope (exit)
+    {
+        setOpencodeStateDirectoryForTesting("");
+        if (exists(dir)) rmdirRecurse(dir);
+    }
+    setOpencodeStateDirectoryForTesting(dir);
+    const path = buildPath(dir, "settings.json");
+
+    write(path, `{"settingsVersion":7,"baseUrl":"http://127.0.0.1:1/v1"}`);
+    assert(!loadSettings().requestReminders,
+        "pre-switch settings did not default request reminders to off");
+
+    write(path, `{"settingsVersion":8,"baseUrl":"http://127.0.0.1:1/v1",` ~
+        `"requestReminders":true}`);
+    assert(loadSettings().requestReminders,
+        "an explicit request-reminder opt-in did not load");
+
+    Settings saved;
+    saved.baseUrl = "http://127.0.0.1:1/v1";
+    saved.requestReminders = true;
+    saveSettings(saved);
+    assert(loadSettings().requestReminders,
+        "request-reminder opt-in did not survive a save/load round trip");
 }
 
 // ---------------------------------------------------------------------------

@@ -29083,6 +29083,7 @@ private void pollButtonSuggestionRequest()
         _execution.diagnosticActive = false;
         RequestPolicy policy;
         policy.toolsEnabled = toolsEnabled;
+        policy.requestReminders = _settings.requestReminders;
         policy.finalAnswer = false;
         policy.summaryOnly = false;
         policy.diagnosticReview = false;
@@ -31735,6 +31736,23 @@ private void pollButtonSuggestionRequest()
         };
         workedRow.add(workedCheck);
         optionsBody.add(workedRow);
+
+        // Request reminders: data-driven hidden system messages attached to a
+        // request when their match rules pass. Off by default; this master
+        // switch enables the feature. Individual reminders can then be
+        // toggled in the Reminders dialog.
+        auto remindersRow = new HBox(8);
+        remindersRow.layoutHints().preferredHeight = 32;
+        auto remindersCheck = new CheckBox("Request reminders");
+        remindersCheck.setId("oc-requestreminders");
+        remindersCheck.setChecked(_settings.requestReminders, false);
+        remindersCheck.onChanged = delegate(bool value)
+        {
+            _settings.requestReminders = value;
+            saveSettingsNow();
+        };
+        remindersRow.add(remindersCheck);
+        optionsBody.add(remindersRow);
 
         // Composer suggestion: a dimmed guess at the user's next message inside
         // the empty input after a reply settles. Tab accepts it. On by default.
