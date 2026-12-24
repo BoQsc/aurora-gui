@@ -4444,6 +4444,11 @@ int main(string[] args)
     auto pickerList = requireWidget!ListView(root, "oc-model-picker");
     assert(pickerList.items().length > 1,
         "Model picker needs at least two models for this test");
+    bool sawAstra;
+    foreach (item; pickerList.items())
+        if (item.text == "gpt-6.3-astra") sawAstra = true;
+    assert(!sawAstra,
+        "OpenCode Go picker must not offer gpt-6.3-astra");
     const pickerSelected = pickerList.selectedIndex();
     assert(pickerSelected >= 0 &&
         pickerSelected * pickerList.rowHeight() >= pickerList.scrollOffset() &&
@@ -4493,12 +4498,21 @@ int main(string[] args)
     assert(paintProjection(root, driver),
         "Model picker did not settle its scroll for the restore row click");
     pickerList = requireWidget!ListView(root, "oc-model-picker");
-    const restoreOrigin = pickerList.localToGlobal(Point(0, 0));
     const restoreRowHeight = pickerList.rowHeight();
-    // Opening the picker reveals the current model, so map the row through the
-    // live scroll offset rather than assuming the list is at the top.
+    // The fetched catalog can arrive while the picker is open, shifting rows.
+    // Resolve the original model in the current list, then scroll its row into
+    // view without changing the current selection before clicking it.
+    int restoreRow = -1;
+    foreach (index, item; pickerList.items())
+        if (item.text == pickerModelBefore) restoreRow = cast(int) index;
+    assert(restoreRow >= 0,
+        "The original model disappeared from the refreshed model picker");
+    pickerList.verticalScrollbar().setValue(restoreRow * restoreRowHeight, true);
+    assert(paintProjection(root, driver),
+        "Model picker did not repaint after scrolling the restore row into view");
+    const restoreOrigin = pickerList.localToGlobal(Point(0, 0));
     const restoreX = restoreOrigin.x + pickerList.bounds().width / 2;
-    const restoreY = restoreOrigin.y + pickerOrigRow * restoreRowHeight +
+    const restoreY = restoreOrigin.y + restoreRow * restoreRowHeight +
         restoreRowHeight / 2 - pickerList.scrollOffset();
     driver.click(Point(restoreX, restoreY));
     root.tickTree(0.02);
@@ -8466,6 +8480,30 @@ int main(string[] args)
             "an empty console default must fall back to the saved model: " ~
             root.activeSessionModelForTesting());
         writeln("Console sessions default to fast 4.1 without touching Settings");
+    }
+
+    // Astra is served by CommandCode, not OpenCode Go. A conversation using it
+    // must route to the stored CommandCode credential instead of sending the
+    // unsupported id to OpenCode Go.
+    {
+        root.configureProviderKeysForTesting(0, "sk-open-main",
+            "sk-open-spare", false);
+        root.configureProviderKeysForTesting(1, "sk-cc-main",
+            "sk-cc-spare", true);
+        root.configureProviderKeysForTesting(0, "sk-open-main",
+            "sk-open-spare", false);
+        root.newChatForTesting();
+        const astraIndex = cast(int) root.sessionCountForTesting() - 1;
+        root.setSessionModelForTesting(astraIndex, "gpt-6.3-astra");
+        root.selectSessionForTesting(astraIndex);
+        assert(root.activeProviderForTesting() ==
+            "https://api.commandcode.ai/provider/v1",
+            "gpt-6.3-astra did not route to CommandCode: " ~
+            root.activeProviderForTesting());
+        assert(root.activeSessionModelForTesting() == "gpt-6.3-astra",
+            "Astra provider routing changed the selected model: " ~
+            root.activeSessionModelForTesting());
+        writeln("gpt-6.3-astra routes to CommandCode without changing the model");
     }
 
     root.shutdownClient();

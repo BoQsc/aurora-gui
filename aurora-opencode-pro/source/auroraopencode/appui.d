@@ -15796,7 +15796,11 @@ private string _suggestExcludeId;
         if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length)
             return _settings.baseUrl;
         const own = _sessions[sessionIndex].providerBaseUrl;
-        return own.length > 0 ? own : _settings.baseUrl;
+        const preferred = own.length > 0 ? own : _settings.baseUrl;
+        const required = providerBaseUrlForModel(_sessions[sessionIndex].model);
+        if (required.length > 0 && credentialForProvider(required).length > 0)
+            return required;
+        return preferred;
     }
 
     private string providerForThread(string threadId)
@@ -15823,6 +15827,9 @@ private string _suggestExcludeId;
     private void adoptSessionProvider(int sessionIndex)
     {
         if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length) return;
+        const required = providerBaseUrlForModel(_sessions[sessionIndex].model);
+        if (required.length > 0 && credentialForProvider(required).length > 0)
+            _sessions[sessionIndex].providerBaseUrl = required;
         const endpoint = providerForSession(sessionIndex);
         if (endpoint != _settings.baseUrl)
         {
@@ -15834,7 +15841,7 @@ private string _suggestExcludeId;
             if (_client !is null)
                 _client.setCredentials(endpoint, _settings.apiKey);
             // The cached catalog belongs to the previous endpoint.
-            _models = defaultModels.dup;
+            _models = fallbackModelsForBaseUrl(endpoint);
             _modelsFetched = false;
             if (_client !is null) _client.fetchModels();
         }
@@ -16166,6 +16173,19 @@ private string _suggestExcludeId;
         (cast(RepositoryRuntime) _runtime).setWake(_window.serviceWake());
         phase("journal runtime");
         _settings = loadSettings();
+        // A saved model with a dedicated provider route follows that provider
+        // instead of sending an unsupported id to the last endpoint.
+        const requiredModelProvider = providerBaseUrlForModel(_settings.model);
+        if (requiredModelProvider.length > 0)
+        {
+            const requiredKey = credentialForProvider(requiredModelProvider);
+            if (requiredKey.length > 0)
+            {
+                _settings.baseUrl = requiredModelProvider;
+                _settings.apiKey = requiredKey;
+            }
+        }
+        _models = fallbackModelsForBaseUrl(_settings.baseUrl);
         const recoveredSource = developerSourceDirectory();
         if (recoveredSource.length > 0 && recoveredSource != _settings.developerSourceDir)
         {
@@ -20792,6 +20812,7 @@ private string _suggestExcludeId;
         _sessions ~= session;
         _current = cast(int) _sessions.length - 1;
         loadRuntime(_current);
+        adoptSessionProvider(_current);
         // A new conversation starts with an empty chip row; the outgoing
         // conversation keeps its own attachments.
         showComposerAttachments(null);
@@ -28873,6 +28894,21 @@ private void pollButtonSuggestionRequest()
             _execution.diagnosticUsed = false;
         }
         auto session = &_sessions[sessionIndex];
+        if (sessionIndex == _current)
+        {
+            adoptSessionProvider(sessionIndex);
+            const endpoint = providerForSession(sessionIndex);
+            if (_client.baseUrl() != endpoint)
+                _client.setCredentials(endpoint, credentialForProvider(endpoint));
+        }
+        const requiredProvider = providerBaseUrlForModel(session.model);
+        if (requiredProvider.length > 0 &&
+            credentialForProvider(requiredProvider).length == 0)
+        {
+            updateStatus("Add a CommandCode API key in Settings to use " ~
+                session.model ~ ".");
+            return;
+        }
         if (_pendingDeveloperNote.length > 0 &&
             isSelfProjectWorkspace(workspaceForSession(sessionIndex)))
         {
@@ -29687,7 +29723,11 @@ private void pollButtonSuggestionRequest()
             if (index >= 0 && index < cast(int) _models.length)
             {
                 _settings.model = _models[cast(size_t) index];
-                if (_current >= 0) _sessions[_current].model = _settings.model;
+                if (_current >= 0)
+                {
+                    _sessions[_current].model = _settings.model;
+                    adoptSessionProvider(_current);
+                }
                 _modelButton.setText(_settings.model);
                 // The Thinking record is keyed by route, so a model pick can
                 // change the selected mode. Push it now instead of waiting for
@@ -32400,6 +32440,7 @@ private void pollButtonSuggestionRequest()
             {
                 _settings.model = model;
                 if (_current >= 0) _sessions[_current].model = _settings.model;
+                if (_current >= 0) adoptSessionProvider(_current);
                 updateModelButton();
                 refreshUsageBadge();
             }
@@ -32417,6 +32458,7 @@ private void pollButtonSuggestionRequest()
                 }
             }
 
+            saveSettingsNow();
             _client.fetchModels();
             updateStatus("Settings saved.");
             dismissPopup();
@@ -32668,7 +32710,6 @@ private void pollButtonSuggestionRequest()
     /// badge.
     private void applyApiKeyToClient()
     {
-        const key = activeApiKey(_settings);
         // Each conversation keeps its own endpoint and credential; only a
         // conversation with no stored provider follows the saved Settings.
         foreach (id, rt; _conversationRuntimes)
@@ -32680,7 +32721,12 @@ private void pollButtonSuggestionRequest()
                 client.setCredentials(endpoint, endpointKey);
         }
         if (_client !is null)
-            _client.setCredentials(_settings.baseUrl, key);
+        {
+            const activeEndpoint = _loadedRuntimeId.length > 0
+                ? providerForThread(_loadedRuntimeId) : _settings.baseUrl;
+            _client.setCredentials(activeEndpoint,
+                credentialForProvider(activeEndpoint));
+        }
         saveSettingsNow();
         updateKeyBadge();
     }
@@ -33045,7 +33091,8 @@ private void pollButtonSuggestionRequest()
                     chatModels ~= model;
             if (chatModels.length > 0) _models = chatModels;
         }
-        if (_models.length == 0) _models = defaultModels.dup;
+        if (_models.length == 0)
+            _models = fallbackModelsForBaseUrl(_client.baseUrl());
         bool found;
         foreach (model; _models)
             if (model == _settings.model) found = true;
@@ -38003,6 +38050,11 @@ private void pollButtonSuggestionRequest()
     public string settingsModelForTesting() const
     {
         return _settings.model;
+    }
+
+    public string activeProviderForTesting()
+    {
+        return _current >= 0 ? providerForSession(_current) : _settings.baseUrl;
     }
 
     public string lastMessageContentInSessionForTesting(int index) const

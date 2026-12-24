@@ -35,6 +35,8 @@ version (Windows)
 }
 
 private dchar[] processClipboard;
+version (Windows)
+private bool processClipboardFallback;
 
 version (Windows)
 private dchar[] readSystemClipboardText()
@@ -87,7 +89,8 @@ private void writeClipboardText(const(dchar)[] value)
 {
     processClipboard = value.dup;
     version (AuroraHeadless) {}
-    else version (Windows) writeSystemClipboardText(value);
+    else version (Windows)
+        processClipboardFallback = !writeSystemClipboardText(value);
 }
 
 private dchar[] readClipboardText()
@@ -95,8 +98,12 @@ private dchar[] readClipboardText()
     version (AuroraHeadless) {}
     else version (Windows)
     {
-        auto systemText = readSystemClipboardText();
-        if (systemText.length > 0) return systemText;
+        if (!processClipboardFallback)
+        {
+            auto systemText = readSystemClipboardText();
+            if (systemText.length > 0) return systemText;
+        }
+        processClipboardFallback = false;
     }
     return processClipboard.dup;
 }

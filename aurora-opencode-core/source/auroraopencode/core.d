@@ -72,6 +72,19 @@ public immutable string[] defaultModels = [
     "hy3"
 ];
 
+/// Fallback chat-completions models served by CommandCode but not OpenCode Go.
+public immutable string[] commandCodeFallbackModels = [
+    "gpt-6.3-astra"
+];
+
+/// Fallback catalog for one provider endpoint.
+public string[] fallbackModelsForBaseUrl(string baseUrl)
+{
+    if (normalizedBaseUrl(baseUrl) == normalizedBaseUrl(commandcodeBaseUrl))
+        return commandCodeFallbackModels.dup;
+    return defaultModels.dup;
+}
+
 /**
  * A selectable API provider preset.
  *
@@ -218,6 +231,15 @@ public string normalizedModelId(string model)
     return model;
 }
 
+/// Provider endpoint required for a model the default OpenCode Go gateway
+/// does not serve; empty when the model stays on the configured provider.
+public string providerBaseUrlForModel(string model)
+{
+    if (normalizedModelId(model) == "gpt-6.3-astra")
+        return commandcodeBaseUrl;
+    return "";
+}
+
 /// True for any base URL served by the OpenCode gateway (the Go/plan endpoint
 /// and the plain Zen endpoint share the request contract).
 public bool isOpenCodeApiBaseUrl(string value)
@@ -358,6 +380,8 @@ private int catalogContextLimitForModel(string model)
         case "claude-opus-4-8":                    return 1_000_000;
         case "claude-opus-4-7":                    return 1_000_000;
         case "claude-haiku-4-5-20251001":          return 200_000;
+        case "gpt-6.3-astra":                      return 1_050_000;
+        case "openai/gpt-6.3-astra":               return 1_050_000;
         case "gpt-5.6-sol":                        return 1_050_000;
         case "gpt-5.6-terra":                      return 1_050_000;
         case "gpt-5.6-luna":                       return 1_050_000;
@@ -502,6 +526,20 @@ unittest
     assert(contextLimitForModel("deepseek/deepseek-v4.1-flash-fast", true) == 500_000);
     assert(contextLimitForModel("deepseek/deepseek-v4-pro", true) == 1_000_000);
     assert(contextLimitForModel("gpt-5.5", true) == 400_000);
+}
+
+unittest
+{
+    import std.algorithm : canFind;
+    assert(!defaultModels.canFind("gpt-6.3-astra"));
+    assert(commandCodeFallbackModels.canFind("gpt-6.3-astra"));
+    assert(fallbackModelsForBaseUrl(commandcodeBaseUrl).canFind("gpt-6.3-astra"));
+    assert(!fallbackModelsForBaseUrl(opencodeGoBaseUrl).canFind("gpt-6.3-astra"));
+    assert(providerBaseUrlForModel("gpt-6.3-astra") == commandcodeBaseUrl);
+    assert(providerBaseUrlForModel("openai/gpt-6.3-astra") == commandcodeBaseUrl);
+    assert(providerBaseUrlForModel("deepseek-v4.1-flash") == "");
+    assert(contextLimitForModel("gpt-6.3-astra") == 1_050_000);
+    assert(contextLimitForModel("openai/gpt-6.3-astra") == 1_050_000);
 }
 
 unittest
