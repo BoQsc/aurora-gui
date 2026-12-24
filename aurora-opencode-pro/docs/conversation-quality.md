@@ -85,6 +85,10 @@ on the active branch after the latest user message. On startup, a completed
 false pause in the visible chat resumes the unfinished objective automatically.
 Opening a conversation retries that recovery after its lazy history loads, so a
 saved false pause cannot leave an active goal looking permanently idle.
+A recorded Plan-mode proposal waiting for approval is an explicit user-owned
+boundary, not a false pause: startup, rebuild, restart and conversation-opening
+recovery leave it stopped with the approval controls offered until the user
+approves, adjusts or rejects the plan.
 Genuine missing facts and an explicit Stop remain respected. Legacy plans gain
 a durable identity anchored before their first matching task snapshot, so a
 later question or short confirmation does not hide earlier task evidence.

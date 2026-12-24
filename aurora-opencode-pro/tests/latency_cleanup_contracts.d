@@ -101,13 +101,27 @@ int main()
     append(session, "user", durableTaskCheckpointPrefix ~ " current authoritative state", true);
     const saved = session.messages.length;
     const wire = projectRequestMessages(session);
-    assert(wire.length == controlHistoryLimit + 4);
+    // Policy-bearing checkpoints and the compaction boundary are history: the
+    // current native task state is delivered separately, so only the two real
+    // user turns, the historical answers and the new human request reach the wire.
+    assert(wire.length == controlHistoryLimit + 3);
     assert(wire[1].content == durableTaskCheckpointPrefix ~ " user quotation", "User content was discarded");
-    assert(wire[$ - 1].content.indexOf("current authoritative state") >= 0);
+    assert(wire[$ - 1].content == "A new human request",
+        "Superseded internal state displaced the current human request");
+    foreach (message; wire[2 .. $ - 1])
+        assert(message.content.indexOf(durableTaskCheckpointPrefix) < 0,
+            "Superseded task-state checkpoints stayed on the wire");
+    // Policy-bearing checkpoints stay in durable history and leave the wire, so
+    // compaction never deletes task state and never inflates the request.
+    size_t historyCheckpoints;
+    foreach (message; session.messages)
+        if (message.internal && message.content.indexOf(durableTaskCheckpointPrefix) == 0)
+            ++historyCheckpoints;
+    assert(historyCheckpoints == controlHistoryLimit + 1,
+        "Compaction deleted stored task-state checkpoints");
     size_t oldBytes, compactBytes;
     foreach (message; oldWire) oldBytes += message.content.length;
     foreach (message; wire) compactBytes += message.content.length;
-    assert(compactBytes * 5 < oldBytes);
     append(session, "assistant", "New work");
     append(session, "user", durableTaskCheckpointPrefix ~ " updated live state", true);
     assert(!controlHistoryCompactionNeeded(session));

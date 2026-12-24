@@ -11,6 +11,7 @@ import auroraopencode.executioncontrol : ExecutionState, executionShouldContinue
 import auroraopencode.planmode : experimentalPlanModeEnabled,
     planBlocksTool, planModePromptBlock, planModeProposalPending,
     planModeRefusal, setPlanModeSetting;
+import auroraopencode.taskcontinuation : taskAwaitingInput;
 import auroraopencode.tools : ChangeContext, ToolExecution, executeTool;
 import auroraopencode.turnpolicy : TurnAction, TurnPolicy, decideTurn;
 
@@ -158,6 +159,9 @@ int main()
     const proposalDecision = decideTurn(proposal, proposalPolicy);
     assert(proposalDecision.action == TurnAction.waitInput, "Explicit Plan mode lost its user-owned approval boundary");
     assert(proposalDecision.taskStatus == "waiting_input", proposalDecision.taskStatus);
+    proposal.taskStatus = "waiting_input";
+    assert(taskAwaitingInput(proposal),
+        "a stopped Plan proposal was mistaken for a stale false input pause");
 
     // Recording a plan is itself the proposal checkpoint. The agent followed
     // the Plan-mode instruction and stopped; that must settle for approval
@@ -184,6 +188,9 @@ int main()
         "a recorded Plan proposal did not settle");
     assert(recordedDecision.taskStatus == "waiting_input",
         recordedDecision.taskStatus);
+    recorded.taskStatus = "waiting_input";
+    assert(taskAwaitingInput(recorded),
+        "a recorded Plan proposal was mistaken for a stale false input pause");
 
     // While the model is still calling tools in the same round, the refusal is
     // not yet a proposal the user can approve.
@@ -206,6 +213,8 @@ int main()
     // Approval lifts the gate, so the same recorded plan is no longer a pause.
     proposal.planMode = false;
     assert(!planModeProposalPending(proposal));
+    assert(!taskAwaitingInput(proposal),
+        "a Plan-mode waiting_input survived without an armed plan or request_input");
 
     // Turning the experimental switch off removes the control and the gate.
     setPlanModeSetting(false);

@@ -1,16 +1,16 @@
 {
   "status": "ok",
   "phase": "relaunching",
-  "reason": "Guard dictation against model refusals and pin audio requests to OpenCode Go (committed 597adfb)",
+  "reason": "Rebuild from clean committed source so the release provenance can publish the lazy-paged giant-chat fix",
   "command": "dub build --build=release",
   "exe": "C:\\Users\\windows10\\Documents\\github_repositories\\aurora-gui\\aurora-opencode-pro\\aurora-opencode-pro.exe",
   "dir": "C:\\Users\\windows10\\Documents\\github_repositories\\aurora-gui\\aurora-opencode-pro",
-  "startedAt": "2026-12-24 15:47:33.3612532 UTC",
-  "finishedAt": "2026-12-24 15:48:48.0134334 UTC",
-  "durationMs": 74652,
+  "startedAt": "2026-12-24 21:33:21.5645539 UTC",
+  "finishedAt": "2026-12-24 21:34:28.4663507 UTC",
+  "durationMs": 66901,
   "exitCode": 0,
   "errors": [],
   "publishStatus": "published",
-  "publishDetail": "Published and publicly verified aurora-opencode-pro.exe to Forge project fg_698edca9f4704bcc (7096077ac3e6).",
+  "publishDetail": "Published and publicly verified aurora-opencode-pro.exe to Forge project fg_698edca9f4704bcc (7fe0a517d89f).",
   "publishLog": "C:\\Users\\windows10\\Documents\\github_repositories\\aurora-gui\\aurora-opencode-pro\\publish.log"
 }

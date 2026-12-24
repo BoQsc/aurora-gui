@@ -24,6 +24,7 @@ int main()
     Settings settings;
     settings.baseUrl = base; settings.apiKey = "fixture"; settings.model = "continuation-fixture";
     settings.workspace = workspace; settings.toolsEnabled = true; settings.quickTitle = false;
+    settings.composerSuggestion = false;
     settings.legacyTools = false;
     saveSettings(settings);
     WindowOptions options;
@@ -49,6 +50,32 @@ int main()
     }
     void send(string text) { root.setInputForTesting(text); root.sendForTesting(); }
     void settled() { until(delegate() { return !root.turnBusyForTesting(); }); }
+    // A final reply settles the turn; the explicit Continue action drives the
+    // remaining outcomes. It can be refused once while the previous turn is
+    // still winding down, so retry until the next round actually starts.
+    void continueToCompletion()
+    {
+        foreach (_; 0 .. 12)
+        {
+            settled();
+            if (root.taskStatusForTesting() == "completed") return;
+            assert(root.sessionCanContinueForTesting(),
+                "Unfinished task offered no Continue action");
+            const before = root.lastAssistantContentForTesting();
+            bool started;
+            foreach (attempt; 0 .. 20)
+            {
+                root.clickSendButtonForTesting();
+                pump();
+                if (root.turnBusyForTesting() ||
+                    root.taskStatusForTesting() == "completed" ||
+                    root.lastAssistantContentForTesting() != before)
+                { started = true; break; }
+            }
+            assert(started, "Continue did not start the next round");
+        }
+        settled();
+    }
     until(delegate() { return !root.startupPendingForTesting(); });
 
     root.newChatForTesting();
@@ -76,12 +103,18 @@ int main()
     const consistent = root.taskStateJsonForTesting();
     assert(consistent.indexOf("Plan change:") >= 0 && consistent.indexOf("compatibility outcome") >= 0);
     const orderedSteps = parseJSON(consistent)["taskSteps"].array;
-    foreach (i; 0 .. 3) assert(orderedSteps[i]["id"].str == "c" ~ to!string(i), "An inserted outcome changed the persisted order");
+    // Reopening c0 lifted the two completed rows above it, and later
+    // progress-only updates keep that live order instead of rewriting it.
+    string[] persistedIds;
+    foreach (step; orderedSteps) persistedIds ~= step["id"].str;
+    assert(persistedIds == ["c2", "c1", "c0"],
+        "Reopening the plan changed the persisted completed-first order: " ~
+        persistedIds.to!string);
     writeln("PASS invalid additions/jumps/reopening recover internally while real work continues; justified detours, return points, correction and completion persist");
 
     root.newChatForTesting();
     send("Finish all six fixture steps.");
-    settled();
+    continueToCompletion();
     assert(root.taskStatusForTesting() == "completed",
         "six-step task remained " ~ root.taskStatusForTesting() ~
         " error=" ~ root.lastAssistantErrorForTesting() ~

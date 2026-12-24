@@ -44,6 +44,39 @@ int main()
     assert(root.taskStatusForTesting()=="completed"&&readText(buildPath(workspace,"resumed.md"))=="Recovered");
     writeln("PASS the visible saved false pause resumes without another user message");
 
+    // A Plan-mode proposal pause is waiting for the user's approval, not a
+    // stale request_input pause. Restore recovery must leave it stopped and
+    // keep the approval controls offered instead of resuming the turn behind
+    // the gate.
+    root.newChatForTesting();
+    root.addConversationForTesting(["user"], ["Add splitpane and progressbar."]);
+    root.appendToolRequestTurnForTesting("", "plan-proposal-call", "update_plan",
+        `{"plan":[{"id":"splitpane","step":"Add splitpane","status":"pending"}]}`);
+    root.appendToolMessageForTesting("update_plan", "Plan updated",
+        `{"plan":[{"id":"splitpane","step":"Add splitpane","status":"pending"}]}`, 0, 0, "");
+    root.applyPlanForTesting(`{"plan":[{"id":"splitpane","step":"Add splitpane","status":"pending"}]}`);
+    root.addConversationForTesting(["assistant"], ["The plan is recorded; approve it to continue."]);
+    root.setTaskStateForTesting("Add splitpane and progressbar.", "waiting_input", "not_required");
+    root.setSessionTurnStatusForTesting(root.currentSessionForTesting(), "completed");
+    root.setPlanModeForTesting(true);
+    root.rebuildForTesting();
+    assert(root.planApprovalControlsForTesting() == "AdR", root.planApprovalControlsForTesting());
+    root.prepareResumeForTesting();
+    foreach (_; 0 .. 20) pump();
+    assert(root.taskStatusForTesting() == "waiting_input" && !root.turnBusyForTesting(),
+        "A Plan-mode proposal pause was auto-resumed instead of waiting for approval");
+    assert(root.planModeForTesting() && root.planApprovalControlsForTesting() == "AdR",
+        "The plan approval controls disappeared after restore recovery");
+    assert(root.lastAssistantErrorForTesting().length == 0, root.lastAssistantErrorForTesting());
+    root.rejectPlanModeForTesting();
+    assert(!root.planModeForTesting() && root.taskStatusForTesting() == "completed",
+        "Rejecting the plan left a stale waiting_input pause behind");
+    root.prepareResumeForTesting();
+    foreach (_; 0 .. 20) pump();
+    assert(root.taskStatusForTesting() == "completed" && !root.turnBusyForTesting(),
+        "A rejected plan was auto-resumed");
+    writeln("PASS a Plan proposal pause stays stopped for approval and rejection across restore recovery");
+
     const deliveryPermission = `{"blocked_steps":["publish"],"checked":["publish log","git status"],"independent_work_complete":true,"question":"The fix is live locally. To publish the update the whole source tree must be committed, and this worktree also contains unrelated changes. Should I commit and publish those unrelated changes together with this fix, or leave the release local-only for now?","reason":"The release upload is rejected while the source tree is dirty.","required_fact":"Whether the unrelated uncommitted changes may be committed and pushed to the maintainer branch when publishing this fix"}`;
     root.newChatForTesting();
     root.addConversationForTesting(["user"],["Resume the goal fixture."]);
@@ -74,9 +107,17 @@ int main()
     root.injectToolCallsForTesting([OpenCodeToolCall("required-fact","request_input",`{"reason":"No deployment destination in local configuration","required_fact":"Deployment destination","question":"Which deployment server should I use?","checked":["Local deployment configuration"],"independent_work_complete":true}`)]);
     until(delegate(){return root.pendingToolResultsForTesting()==0&&root.toolMessageCountForTesting()==1;});
     assert(root.taskStatusForTesting()=="waiting_input",root.lastToolResultForTesting());
+    // The model's final reply settles the synthetic tool round before the
+    // reload simulates a process restart.
+    root.addConversationForTesting(["assistant"], ["Which deployment server should I use?"]);
+    root.settleTaskAfterDoneForTesting();
+    assert(root.taskStatusForTesting()=="waiting_input"&&!root.turnBusyForTesting(),
+        "The genuine essential-fact pause left a running turn");
     root.persistForTesting();root.reloadSessionsForTesting();root.prepareResumeForTesting();
     foreach(_;0..20)pump();
-    assert(root.taskStatusForTesting()=="waiting_input"&&!root.turnBusyForTesting());
+    assert(root.taskStatusForTesting()=="waiting_input"&&!root.turnBusyForTesting(),
+        root.taskStatusForTesting()~"/"~root.turnStatusForTesting()~" busy="~
+        (root.turnBusyForTesting()?"1":"0")~" tool="~root.lastToolResultForTesting());
     root.newChatForTesting(); root.addConversationForTesting(["user"],["Resume the paused fixture."]);
     root.setTaskStateForTesting("Write the stopped document","waiting_input","not_required");
     root.setSessionTurnStatusForTesting(root.currentSessionForTesting(),"interrupted");
