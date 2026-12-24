@@ -62,11 +62,37 @@ with tempfile.TemporaryDirectory(prefix='aurora-input-test-') as temporary:
             desktop_frame_w, desktop_frame_h = screen_w, screen_h
         blank_y = y + 95
 
+        def to_frame(desktop_x, desktop_y):
+            return (int(desktop_x * desktop_frame_w / screen_w + 0.5),
+                    int(desktop_y * desktop_frame_h / screen_h + 0.5))
+
         def blank(desktop_x):
+            fx, fy = to_frame(desktop_x, blank_y)
             return {'action': 'click', 'input_mode': 'native',
-                    'x': round(desktop_x * desktop_frame_w / screen_w),
-                    'y': round(blank_y * desktop_frame_h / screen_h),
-                    'screenshot': False}
+                    'x': fx, 'y': fy, 'screenshot': False}
+
+        # A region crop is requested in the current frame's pixels and becomes
+        # the current frame at native resolution, so a point read in the crop
+        # maps directly to the desktop.
+        target_frame_x, target_frame_y = to_frame(x + 11, blank_y)
+        region_x = max(0, target_frame_x - 20)
+        region_y = max(0, target_frame_y - 10)
+        region_w, region_h = 60, 40
+
+        def frame_region_to_desktop(fx, fy, fw, fh):
+            dx = (fx * screen_w + desktop_frame_w // 2) // desktop_frame_w
+            dy = (fy * screen_h + desktop_frame_h // 2) // desktop_frame_h
+            dw = (fw * screen_w + desktop_frame_w // 2) // desktop_frame_w
+            dh = (fh * screen_h + desktop_frame_h // 2) // desktop_frame_h
+            dx = min(max(dx, 0), screen_w - 1)
+            dy = min(max(dy, 0), screen_h - 1)
+            return dx, dy, max(1, min(dw, screen_w - dx)), max(1, min(dh, screen_h - dy))
+
+        region_dx, region_dy, _, _ = frame_region_to_desktop(
+            region_x, region_y, region_w, region_h)
+        crop_click = {'action': 'click', 'input_mode': 'native',
+                      'x': x + 11 - region_dx, 'y': blank_y - region_dy,
+                      'screenshot': False}
 
         # Focus/typing starts a new approach, then all three inert clicks execute.
         cases.append({'action': 'focus', 'title': positions['A']['title'], 'screenshot': False})
@@ -74,8 +100,13 @@ with tempfile.TemporaryDirectory(prefix='aurora-input-test-') as temporary:
         cases.append(blank(x + 7))
         cases.append({'action': 'screen', 'full_screen': True})
         cases.append(blank(x + 9))
-        cases.append({'action': 'screen', 'region': {'x': x - 10, 'y': y + 75, 'w': 80, 'h': 40}})
-        cases.append(blank(x + 11))
+        cases.append({'action': 'screen', 'region': {'x': region_x, 'y': region_y,
+                                                     'w': region_w, 'h': region_h}})
+        cases.append(crop_click)
+        # The crop became the current frame; restore the delivered desktop frame
+        # before the progress-guard batch, whose clicks are desktop points
+        # expressed in that frame's pixel space.
+        cases.append({'action': 'screen', 'full_screen': True})
         cases.append({'input_mode': 'native',
                       'steps': [blank(x + i * 2) for i in range(5)]})
         # The batch's focused-refusal evidence switches the frame space to
@@ -108,11 +139,13 @@ with tempfile.TemporaryDirectory(prefix='aurora-input-test-') as temporary:
         assert 'desktop origin' in outputs[21]['output'] and 'One retry' in outputs[21]['output']
         assert not outputs[23]['failed'], 'Focused evidence did not permit one retry'
         assert not outputs[24]['failed'] and not outputs[25]['failed'], 'A crop did not permit re-grounding'
-        assert outputs[26]['failed'] and 'little visible change' in outputs[26]['output'], 'Batch bypassed guard'
-        assert outputs[26]['images'] == 2, 'Batch overwrote focused recovery with a full frame'
-        assert not outputs[27]['failed'], 'Batch recovery did not permit a retry'
-        assert outputs[28]['failed'] and outputs[29]['failed'], outputs[26:30]
-        assert 'Further nearby clicks are withheld' in outputs[28]['output']
+        assert 'native-detail region' in outputs[24]['output'], outputs[24]
+        assert not outputs[26]['failed'], outputs[26]
+        assert outputs[27]['failed'] and 'little visible change' in outputs[27]['output'], 'Batch bypassed guard'
+        assert outputs[27]['images'] == 2, 'Batch overwrote focused recovery with a full frame'
+        assert not outputs[28]['failed'], 'Batch recovery did not permit a retry'
+        assert outputs[29]['failed'] and outputs[30]['failed'], outputs[27:31]
+        assert 'Further nearby clicks are withheld' in outputs[29]['output']
         time.sleep(0.2)
         state = json.loads((directory / 'state.json').read_text(encoding='utf-8'))
         assert state['A']['text'] == 'aA', state
@@ -121,7 +154,7 @@ with tempfile.TemporaryDirectory(prefix='aurora-input-test-') as temporary:
         # selected native mode, and the later case has no mode override), so
         # each real press must run its command exactly once.
         assert state['A']['clicks'] == 2, state
-        print('PASS: 30 calls; real input, target checks, focused JPEG/origins, batch recovery, one retry, exhausted retry refusal')
+        print('PASS: 31 calls; real input, target checks, crop-relative click, focused JPEG/origins, batch recovery, one retry, exhausted retry refusal')
     finally:
         (directory / 'stop').touch()
         try:

@@ -477,8 +477,11 @@ public OpenCodeToolDef[] experimentalComputerUseTools()
             "`type` text may " ~
             "contain a literal newline for Enter " ~
             "and a tab character. `screen` accepts a `region` {x,y,w,h} in " ~
-             "desktop pixels for a " ~
-             "zoomed-in crop of one area. Every plain action costs a full model " ~
+             "the current frame's pixels for a magnified native-resolution " ~
+             "crop; the crop becomes the current frame, so a point read in it " ~
+             "can be clicked directly. For small dense controls (browser tabs, " ~
+             "toolbar icons) take a region crop first instead of guessing on a " ~
+             "downscaled main frame. Every plain action costs a full model " ~
              "turn, so drive any multi-step desktop task with the `loop` action " ~
              "(`subagent`) rather than issuing one click per call: a single call " ~
              "covers the whole sequence and streams a sentence per frame. Plain " ~
@@ -2671,9 +2674,31 @@ version (Windows)
     private Capture captureFrameView(FrameView view, bool fullScreen,
         int rx = -1, int ry = -1, int rw = 0, int rh = 0)
     {
-        // A region is a desktop-space detail crop: keeping that contract means
-        // an old region argument still means the same area.
-        if (rw > 0 && rh > 0) return captureScreen(rx, ry, rw, rh);
+        // A region is given in the current frame's pixel space - the image the
+        // model just read - and is sampled from native pixels at 1:1. The crop
+        // becomes the current frame (screenshotResult records it), so a point
+        // read in the magnified crop can be clicked directly.
+        if (rw > 0 && rh > 0)
+        {
+            int dx = rx, dy = ry, dw = rw, dh = rh;
+            if (computerUseFrameWidth > 0 && computerUseFrameNativeWidth > 0 &&
+                computerUseFrameHeight > 0 && computerUseFrameNativeHeight > 0)
+            {
+                const fw = computerUseFrameWidth;
+                const fh = computerUseFrameHeight;
+                const nw = computerUseFrameNativeWidth;
+                const nh = computerUseFrameNativeHeight;
+                dx = computerUseFrameOriginX +
+                    cast(int) ((cast(long) rx * nw + fw / 2) / fw);
+                dy = computerUseFrameOriginY +
+                    cast(int) ((cast(long) ry * nh + fh / 2) / fh);
+                dw = cast(int) ((cast(long) rw * nw + fw / 2) / fw);
+                dh = cast(int) ((cast(long) rh * nh + fh / 2) / fh);
+                if (dw < 1) dw = 1;
+                if (dh < 1) dh = 1;
+            }
+            return captureScreen(dx, dy, dw, dh);
+        }
         if (!fullScreen && view.window !is null)
         {
             auto window = captureWindowContent(view.window);
@@ -2775,13 +2800,22 @@ version (Windows)
             desktopClickProgress.reset();
             desktopDragProgress.reset();
         }
-        // A delivered main frame defines the pixel space the next input is read
-        // in: the point the model names is a pixel of the attached image, scaled
-        // back to native pixels by the frame's ratio and shifted by its origin.
-        // A region is a native-resolution detail view of the current frame (not
-        // a new frame), so it reports an origin relative to that frame instead
-        // of moving it.
-        if (!region)
+        // Every delivered frame defines the pixel space the next input is read
+        // in: the point the model names is a pixel of the attached image. Main
+        // frames are delivered at the vision budget and mapped back through
+        // their native/delivered ratio. A region crop is native resolution and
+        // becomes the frame itself, so points read in the magnified crop are
+        // already 1:1 desktop pixels.
+        if (region)
+        {
+            computerUseFrameOriginX = capture.originX;
+            computerUseFrameOriginY = capture.originY;
+            computerUseFrameWidth = capture.width;
+            computerUseFrameHeight = capture.height;
+            computerUseFrameNativeWidth = capture.width;
+            computerUseFrameNativeHeight = capture.height;
+        }
+        else
         {
             capture = fitCaptureForDelivery(capture);
             computerUseFrameOriginX = capture.originX;
@@ -2809,23 +2843,22 @@ version (Windows)
             : "window \"" ~ capture.windowLabel ~ "\"";
         if (rw > 0 && rh > 0)
             note = "a " ~ to!string(capture.width) ~ "x" ~
-                to!string(capture.height) ~ " region at desktop " ~
+                to!string(capture.height) ~ " native-detail region at desktop " ~
                 to!string(capture.originX) ~ "," ~ to!string(capture.originY) ~
-                " (frame " ~
-                to!string(capture.originX - computerUseFrameOriginX) ~ "," ~
-                to!string(capture.originY - computerUseFrameOriginY) ~
-                "), so add the frame offset to a point read in this crop";
+                " (now the current frame; it is a magnified crop of the previous frame)";
         else
             note = scopeText ~ " at desktop " ~ to!string(capture.originX) ~ "," ~
                 to!string(capture.originY) ~
                 (nativeW != capture.width || nativeH != capture.height
                     ? ", downscaled from " ~ to!string(nativeW) ~ "x" ~
-                        to!string(nativeH) ~ " to this frame's pixel space"
+                        to!string(nativeH) ~ " to this frame's pixel space; " ~
+                        "for small dense controls take a `screen` region crop " ~
+                        "around them - the crop becomes the frame and its pixels " ~
+                        "click directly"
                     : "");
         const active = foregroundWindowTitle();
-        const coordinateText = rw > 0 && rh > 0
-            ? "read points here, add the frame offset, and pass main-frame pixels"
-            : "click in these image pixels, they are translated to the desktop";
+        const coordinateText =
+            "click in these image pixels, they are translated to the desktop";
         ComputerUseResult result;
         result.output = prefix ~ " (" ~ to!string(capture.width) ~ "x" ~
             to!string(capture.height) ~ ", " ~ to!string(jpeg.length) ~
@@ -4008,12 +4041,15 @@ version (Windows)
                     "\". Nothing was clicked; take a fresh `screen` and retry.");
         }
         const target = WindowFromPoint2(x, y);
+        // Progress tracking and refusal crops live in native desktop pixels;
+        // x,y are pixels of the current frame, so map them once.
+        const mapped = screenPointFor(x, y);
         auto before = captureScreen();
         const observation = observeDesktop(before.width, before.height, before.rgb);
         if (target !is null && desktopClickProgress.refuses(cast(size_t) target,
-            virtualPointerActive, x, y, observation, down))
+            virtualPointerActive, mapped[0], mapped[1], observation, down))
         {
-            return focusedRecoveryResult(before, x, y,
+            return focusedRecoveryResult(before, mapped[0], mapped[1],
                 "Error: repeated nearby clicks produced little visible change. Nothing was clicked. " ~
                 "Inspect the focused evidence, current instructions/buttons and mouse button. " ~
                 "Changing coordinates slightly is not a new approach.", "nearby clicks",
@@ -4038,7 +4074,7 @@ version (Windows)
         // comparison is bounded and the post-action capture is reused for JPEG.
         Thread.sleep(msecs(100));
         auto current = captureScreen();
-        desktopClickProgress.record(cast(size_t) target, virtualPointerActive, x, y,
+        desktopClickProgress.record(cast(size_t) target, virtualPointerActive, mapped[0], mapped[1],
             observation, observeDesktop(current.width, current.height, current.rgb), down);
         if (!screenshot) return succeededResult(output);
         if (!current.ok) return failedResult(current.error);
@@ -4123,11 +4159,13 @@ version (Windows)
             return failedResult("Error: drag start does not match the target window. Nothing was dragged.");
         const mouseButton = button == "right" ? MOUSEEVENTF_RIGHTDOWN :
             button == "middle" ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_LEFTDOWN;
+        const mappedStart = screenPointFor(x, y);
+        const mappedEnd = screenPointFor(x2, y2);
         if (desktopDragProgress.refuses(cast(size_t) target, virtualPointerActive,
-            x, y, x2, y2, mouseButton))
+            mappedStart[0], mappedStart[1], mappedEnd[0], mappedEnd[1], mouseButton))
         {
             auto before = captureScreen();
-            return focusedRecoveryResult(before, x, y,
+            return focusedRecoveryResult(before, mappedStart[0], mappedStart[1],
                 "Error: three same-direction drags require progress verification. Nothing was dragged. " ~
                 "Scene motion does not prove the objective advanced; dragging the map can move the " ~
                 "camera in the opposite direction. Inspect the instruction and calibrate the direction.",
@@ -4136,7 +4174,7 @@ version (Windows)
         dragMouse(x, y, x2, y2, durationMs, button);
         if (computerUseInputError.length) return failedResult(computerUseInputError);
         desktopDragProgress.record(cast(size_t) target, virtualPointerActive,
-            x, y, x2, y2, mouseButton);
+            mappedStart[0], mappedStart[1], mappedEnd[0], mappedEnd[1], mouseButton);
         return withOptionalScreenshot(withActiveWindow(
             (virtualPointerActive ? "Queued virtual drag " : "Sent native drag ") ~
             (button.length ? button : "left") ~ " from " ~ to!string(x) ~ "," ~ to!string(y) ~

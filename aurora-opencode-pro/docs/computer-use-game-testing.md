@@ -25,9 +25,10 @@ so it has to live in the repository.
 
 - **Read coordinates in the delivered frame's pixel space.** Main frames are
   downscaled for delivery to the vision budget, and the tool maps input from
-  that delivered image's pixels back to native desktop pixels. A native detail
-  `region` crop reports its desktop origin; use one for small UI text or when
-  the main frame is too dense to read.
+  that delivered image's pixels back to native desktop pixels. For small dense
+  controls (browser tabs, toolbar icons) request a `screen` `region` crop in
+  that frame's pixels: the crop is native resolution and becomes the current
+  frame, so points read in the magnified crop click directly.
 - **A fullscreen game pauses when it loses foreground**, and it keeps a pause
   menu open after focus returns. Act in one batch — `focus`, resume if the menu
   is up, then the input, then a screenshot — so the game is never de-focused

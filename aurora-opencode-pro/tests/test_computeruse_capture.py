@@ -107,8 +107,30 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
         desktop_w, desktop_h = delivered_size(screen_w, screen_h)
         # The same button point expressed in the delivered full-desktop frame's
         # pixel space; clicking it must scale back to the desktop point.
-        scaled_button_x = round(button_x * desktop_w / screen_w)
-        scaled_button_y = round(button_y * desktop_h / screen_h)
+        scaled_button_x = int(button_x * desktop_w / screen_w + 0.5)
+        scaled_button_y = int(button_y * desktop_h / screen_h + 0.5)
+        # A magnified native-detail crop requested in the delivered desktop
+        # frame's pixels. Its desktop rectangle comes from the same mapping the
+        # tool uses, so a click at the button's offset inside the crop must land
+        # on the button.
+        zoom_fx = max(0, scaled_button_x - 20)
+        zoom_fy = max(0, scaled_button_y - 10)
+        zoom_fw, zoom_fh = 60, 40
+
+        def frame_region_to_desktop(fx, fy, fw, fh):
+            dx = (fx * screen_w + desktop_w // 2) // desktop_w
+            dy = (fy * screen_h + desktop_h // 2) // desktop_h
+            dw = (fw * screen_w + desktop_w // 2) // desktop_w
+            dh = (fh * screen_h + desktop_h // 2) // desktop_h
+            dx = min(max(dx, 0), screen_w - 1)
+            dy = min(max(dy, 0), screen_h - 1)
+            return (dx, dy, max(1, min(dw, screen_w - dx)),
+                    max(1, min(dh, screen_h - dy)))
+
+        zoom_dx, zoom_dy, zoom_dw, zoom_dh = frame_region_to_desktop(
+            zoom_fx, zoom_fy, zoom_fw, zoom_fh)
+        zoom_click_x = button_x - zoom_dx
+        zoom_click_y = button_y - zoom_dy
         cases = [
             {'action': 'focus', 'title': a_title, 'screenshot': False},
             {'action': 'screen'},
@@ -123,6 +145,10 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
             {'action': 'screen', 'app': 'python'},
             {'action': 'screen', 'full_screen': True},
             {'action': 'click', 'x': scaled_button_x, 'y': scaled_button_y},
+            {'action': 'screen', 'full_screen': True},
+            {'action': 'screen', 'region': {'x': zoom_fx, 'y': zoom_fy,
+                                            'w': zoom_fw, 'h': zoom_fh}},
+            {'action': 'click', 'x': zoom_click_x, 'y': zoom_click_y},
         ]
         scenario = directory / 'cases.json'
         scenario.write_text(json.dumps(cases), encoding='utf-8')
@@ -182,6 +208,18 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
             (frame(rows[10]), (desktop_w, desktop_h))
         assert not rows[11]['failed'], rows[11]
         assert 'in window' in rows[11]['output'] and a_title in rows[11]['output'], rows[11]
+
+        # A region requested in the delivered frame becomes the current frame at
+        # native resolution; a point read in the magnified crop clicks directly
+        # onto the control.
+        assert not rows[12]['failed'], rows[12]
+        assert frame(rows[12]) == (desktop_w, desktop_h), \
+            (frame(rows[12]), (desktop_w, desktop_h))
+        assert not rows[13]['failed'], rows[13]
+        assert frame(rows[13]) == (zoom_dw, zoom_dh), (frame(rows[13]), (zoom_dw, zoom_dh))
+        assert 'native-detail region' in rows[13]['output'], rows[13]
+        assert not rows[14]['failed'], rows[14]
+        assert 'in window' in rows[14]['output'] and a_title in rows[14]['output'], rows[14]
 
         # A minimized window has no picture and the agent cannot click its
         # taskbar button from a window-scoped route, so a named capture must
@@ -303,14 +341,15 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
 
         state = json.loads((directory / 'state.json').read_text(encoding='utf-8'))
         deadline = time.monotonic() + 3
-        while state['A']['clicks'] != 2 and time.monotonic() < deadline:
+        while state['A']['clicks'] != 3 and time.monotonic() < deadline:
             time.sleep(0.05)
             state = json.loads((directory / 'state.json').read_text(encoding='utf-8'))
-        assert state['A']['clicks'] == 2, state
+        assert state['A']['clicks'] == 3, state
         print('PASS: default screen is the target window, full_screen is opt-in, '
               'named window capture works, the window list lets the agent choose, '
               'app names filter the list, frame-relative clicks land on both a '
-              'window frame and the scaled full-desktop frame, a '
+              'window frame and the scaled full-desktop frame, a region crop is '
+              'a native detail frame whose pixels click directly, a '
               'minimized window is restored for capture without stealing focus, '
               'focus accepts `window`, zero-width title characters are ignored, '
               'focus/input target an app by name, and a batch keeps its window '
