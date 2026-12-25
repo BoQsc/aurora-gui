@@ -117,6 +117,9 @@ int main()
     const rebuildsBeforeQueued = root.messageColumnRebuildCountForTesting();
     root.queueContentInSessionForTesting(backgroundA, " via service loop");
     root.tickTree(0.02);
+    assert(root.firstServicedRuntimeIdForTesting() ==
+            root.sessionIdForTesting(visible),
+        "the viewed conversation was not serviced before background chats");
     assert(root.messageColumnRebuildCountForTesting() == rebuildsBeforeQueued,
         "queued background event rebuilt the visible transcript");
     assert(root.lastMessageContentInSessionForTesting(backgroundA) ==

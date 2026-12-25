@@ -7,7 +7,8 @@ module transcript_rebuild_responsiveness_contracts;
 
 import aurora;
 import auroraopencode.appui : OpenCodeRoot;
-import auroraopencode.core : setOpencodeStateDirectoryForTesting, opencodeTheme;
+import auroraopencode.core : OpenCodeToolCall, setOpencodeStateDirectoryForTesting, opencodeTheme;
+import core.memory : GC;
 import core.thread : Thread;
 import core.time : MonoTime, msecs, seconds;
 import std.array : replicate;
@@ -95,6 +96,55 @@ int main()
             assert(value < 60_000, "warm transcript rebuild stalled a frame");
         assert(paintUs < 300_000, "first transcript paint stalled a frame");
     }
+
+    // Tool-heavy round histories used to force a full-page rebuild to
+    // deep-compare every retained message payload (large tool results included)
+    // on each foreground update, stalling 120-row chats for ~150-200 ms.
+    root.newChatForTesting();
+    root.addConversationForTesting(["user"],
+        ["Investigate a long tool-round transcript without dropping frames."]);
+    const toolOutput =
+        "Detailed tool result line with source context and verification detail.\n"
+            .replicate(12_000);
+    const roundReasoning =
+        "Checking each source region carefully before the next edit. ".replicate(12);
+    enum toolRounds = 59;
+    foreach (i; 0 .. toolRounds)
+    {
+        const callId = "read-" ~ to!string(i);
+        const args = `{"filePath":"source-` ~ to!string(i) ~ `.d"}`;
+        root.appendToolRequestBatchForTesting(
+            [OpenCodeToolCall(callId, "read", args)],
+            roundReasoning, "", false);
+        root.appendToolMessageForTesting("read", toolOutput, args, 0, 0, "",
+            12, callId, false);
+    }
+    const toolCold = MonoTime.currTime;
+    root.addConversationForTesting(["assistant"],
+        ["All tool rounds are complete and verified."]);
+    const toolColdUs = micros(toolCold);
+    assert(root.messageCountForTesting() == 120,
+        "tool-round fixture did not create the measured 120-message page");
+    long[] toolWarm;
+    ulong[] toolAllocated;
+    foreach (_; 0 .. 5)
+    {
+        const allocatedBefore = GC.allocatedInCurrentThread();
+        const started = MonoTime.currTime;
+        root.rebuildForTesting();
+        toolWarm ~= micros(started);
+        toolAllocated ~= GC.allocatedInCurrentThread() - allocatedBefore;
+    }
+    assert(driver.paint(), "tool-round transcript paint failed");
+    writeln("tool_rounds cold_us=", toolColdUs, " warm=", toolWarm,
+        " allocated_bytes=", toolAllocated,
+        " messages=", root.messageCountForTesting(),
+        " visuals=", root.messageColumnVisualCountForTesting());
+    assert(toolColdUs < 80_000,
+        "cold tool-heavy transcript rebuild stalled the foreground");
+    foreach (value; toolWarm)
+        assert(value < 60_000,
+            "tool-heavy transcript rebuild stalled a foreground frame");
 
     // A large cold conversation stays off the UI thread. Its click must paint
     // an immediate loading row, then replace it with the real history.
