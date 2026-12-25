@@ -3,8 +3,9 @@ module auroraopencode.transcriptpresenter;
 import aurora : VBox, Widget, ScrollView, Size, Rect, Insets, maxInt;
 
 // Shared with the projection so deferred construction and viewport measurement
-// start together, including ordinary medium-sized conversations.
-public enum size_t transcriptVirtualThreshold = 80;
+// start together. Medium conversations already benefit: concrete bubble
+// construction made startup/switching slower as the visible page grew.
+public enum size_t transcriptVirtualThreshold = 32;
 
 /// A cheap transcript descriptor. Expensive text/markdown widgets are created
 /// only when this row enters the measured viewport, and retained while visible.

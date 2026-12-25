@@ -15214,6 +15214,10 @@ public final class OpenCodeRoot : VBox
     // violations. Keep the full graph in storage, but materialize it in pages.
     private size_t _visibleMessageLimit = messageHistoryPageSize;
     private static immutable size_t messageHistoryPageSize = 120;
+    // A cold chat switch can render a bounded tail synchronously only for
+    // small thread files. Larger files stay off the UI thread and show the
+    // loading row until their preview/full history arrives from the worker.
+    private static immutable size_t syncThreadPreviewBytes = 512 * 1024;
     private string[] _models = defaultModels.dup;
     // True once `/models` returned a real catalog (not the local default list),
     // so a saved model id can be validated against what the endpoint actually
@@ -21890,6 +21894,7 @@ private string _suggestExcludeId;
     private void rebuildMessageColumnNow()
     {
         ++_messageColumnRebuildCount;
+        const rebuildStarted = MonoTime.currTime;
         _messageDayHeadings = null;
         // The transcript only ever renders the current conversation, so make
         // sure its messages are in memory before rebuilding.
@@ -22205,6 +22210,8 @@ private string _suggestExcludeId;
                 break;
             }
         bool liveRowsAdded = false;
+        const rebuildPrepared = MonoTime.currTime;
+        long deferredBuildUs, bubbleBuildUs, toolRoundBuildUs;
         size_t slot = 0;
         while (slot < path.length)
         {
@@ -22278,8 +22285,11 @@ private string _suggestExcludeId;
                     (message.content.length || message.reasoning.length) &&
                     (_streamBubble is null || _streamBubble.messageIndex() != cast(int) index))
                 {
-                    _messageColumn.add(buildDeferredMessage(index, message,
-                        latestAssistantIndex, siblingVersions, thinkingText[slot]));
+                    const buildStarted = MonoTime.currTime;
+                    auto deferredRow = buildDeferredMessage(index, message,
+                        latestAssistantIndex, siblingVersions, thinkingText[slot]);
+                    deferredBuildUs += (MonoTime.currTime - buildStarted).total!"usecs";
+                    _messageColumn.add(deferredRow);
                     addPlanAfter(slot);
                     if (message.contextCompacted) _messageColumn.add(new ContextCompactionNoticeRow());
                     ++slot;
@@ -22304,8 +22314,10 @@ private string _suggestExcludeId;
                 }
                 else
                 {
+                    const buildStarted = MonoTime.currTime;
                     replyBubble = buildMessageBubble(index, message,
                         latestAssistantIndex, siblingVersions, thinkingText[slot]);
+                    bubbleBuildUs += (MonoTime.currTime - buildStarted).total!"usecs";
                 }
                 _messageColumn.add(replyBubble);
                 // This round's own tool results, in the order the model
@@ -22346,9 +22358,11 @@ private string _suggestExcludeId;
                     if (nest is null)
                     {
                         nest = new TurnNest(nestPad);
+                        const buildStarted = MonoTime.currTime;
                         addRoundToolRows(nest, message, childMessages, childIndices,
                             slot == liveHostSlot, *session, latestAssistantIndex,
                             siblingVersions);
+                        toolRoundBuildUs += (MonoTime.currTime - buildStarted).total!"usecs";
                         if (slot != liveHostSlot)
                             _settledNests.remember(message.id, nestVersion, nest);
                     }
@@ -22408,9 +22422,11 @@ private string _suggestExcludeId;
                     Widget[] parts;
                     foreach (member; run .. runEnd)
                     {
+                        const buildStarted = MonoTime.currTime;
                         auto row = buildMessageBubble(path[member],
                             session.messages[path[member]],
                             latestAssistantIndex, siblingVersions);
+                        bubbleBuildUs += (MonoTime.currTime - buildStarted).total!"usecs";
                         // A `tool` result is persisted without its call's name,
                         // so hand the resolved name to the row itself: the
                         // group then summarizes as "Explored a file" instead of
@@ -22436,15 +22452,37 @@ private string _suggestExcludeId;
                 continue;
             }
             if (path.length >= transcriptVirtualThreshold && message.role == "user")
-                _messageColumn.add(buildDeferredMessage(index,
-                    session.messages[index], latestAssistantIndex, siblingVersions));
+            {
+                const buildStarted = MonoTime.currTime;
+                auto deferredRow = buildDeferredMessage(index,
+                    session.messages[index], latestAssistantIndex, siblingVersions);
+                deferredBuildUs += (MonoTime.currTime - buildStarted).total!"usecs";
+                _messageColumn.add(deferredRow);
+            }
             else
-                _messageColumn.add(buildMessageBubble(index,
-                    session.messages[index], latestAssistantIndex, siblingVersions));
+            {
+                const buildStarted = MonoTime.currTime;
+                auto bubbleRow = buildMessageBubble(index,
+                    session.messages[index], latestAssistantIndex, siblingVersions);
+                bubbleBuildUs += (MonoTime.currTime - buildStarted).total!"usecs";
+                _messageColumn.add(bubbleRow);
+            }
             addPlanAfter(slot);
             if (message.contextCompacted)
                 _messageColumn.add(new ContextCompactionNoticeRow());
             ++slot;
+        }
+        const rebuildRows = MonoTime.currTime;
+        // A cold click on an unloaded chat must never show a blank transcript
+        // while its history is being read on the snapshot worker.
+        if (path.length == 0 && session.id.length > 0 &&
+            ((session.id in _threadLoadsPending) !is null ||
+             (session.id in _threadPreviewPending) !is null))
+        {
+            auto loading = new Label("Loading conversation…");
+            loading.setId("oc-history-loading");
+            loading.setColor(opencodeMuted);
+            _messageColumn.add(loading);
         }
         // A plan-only recovered snapshot can have no visible message to host
         // the card. Keep it discoverable without perturbing normal ordering.
@@ -22546,6 +22584,22 @@ private string _suggestExcludeId;
         // otherwise be an inline card; keep it in step with the rebuild.
         updatePlanPanel();
         refreshBubbleActions(fullPath);
+        const rebuildFinished = MonoTime.currTime;
+        const rebuildUsecs = (rebuildFinished - rebuildStarted).total!"usecs";
+        if (rebuildUsecs >= 100_000)
+            logInfo("slow transcript rebuild: total=" ~
+                to!string(rebuildUsecs / 1000.0) ~ " ms prepare=" ~
+                to!string((rebuildPrepared - rebuildStarted).total!"usecs" / 1000.0) ~
+                " ms rows=" ~
+                to!string((rebuildRows - rebuildPrepared).total!"usecs" / 1000.0) ~
+                " ms finish=" ~
+                to!string((rebuildFinished - rebuildRows).total!"usecs" / 1000.0) ~
+                " ms path=" ~ to!string(path.length) ~
+                " messages=" ~ to!string(session.messages.length) ~
+                " virtual=" ~ to!string(_messageColumn.forceVirtual) ~
+                " deferred=" ~ to!string(deferredBuildUs / 1000.0) ~ " ms" ~
+                " bubble=" ~ to!string(bubbleBuildUs / 1000.0) ~ " ms" ~
+                " rounds=" ~ to!string(toolRoundBuildUs / 1000.0) ~ " ms");
     }
 
     // Regeneration rewinds the request context before contacting the provider.
@@ -36829,7 +36883,8 @@ private void pollButtonSuggestionRequest()
         const directory = opencodeStateDirectory();
         const wake = _window.serviceWake();
         const leafId = _sessions[index].activeLeafId;
-        const giant = threadFileSize(directory, id) >= lazyHistoryFileThreshold;
+        const fileSize = threadFileSize(directory, id);
+        const giant = fileSize >= lazyHistoryFileThreshold;
         _threadLoadErrors.remove(id);
         bool lazyPaged = (id in _threadLazyPaged) !is null;
         if (giant && !fullHistory && !_sessions[index].messages.length)
@@ -36857,10 +36912,30 @@ private void pollButtonSuggestionRequest()
         }
         // The preview tail read used to happen synchronously right here on the
         // window thread for every non-giant conversation. That stalled window
-        // activation and chat switching while the file was parsed. The full
-        // read below runs on the snapshot worker, so nothing touches disk on
-        // the UI thread.
+        // activation and chat switching while the file was parsed. Keep that
+        // off the UI thread for large files, but a small thread's bounded tail
+        // is cheap enough to render immediately on a cold click; larger files
+        // show the loading row while the snapshot worker reads them.
         if (giant && !fullHistory && lazyPaged) return;
+        if (!fullHistory && !lazyPaged && !_sessions[index].messages.length &&
+            fileSize > 0 && fileSize <= syncThreadPreviewBytes &&
+            (id in _threadPreviewPending) is null)
+        {
+            auto preview = readThreadHistoryPreview(directory, id, leafId,
+                messageHistoryPageSize);
+            if (preview.messages.length)
+            {
+                auto session = &_sessions[index];
+                session.messages = preview.messages;
+                ensureMessageGraph(*session);
+                invalidateGraphCache();
+                _visibleMessageLimit = messageHistoryPageSize;
+                _threadPreviewLoaded[id] = true;
+                _threadLazyPaged[id] = true;
+                _threadLazyHasOlder.remove(id);
+                if (preview.hasOlder) _threadLazyHasOlder[id] = true;
+            }
+        }
         _threadLoadsPending[id] = true;
         // Large reads share the snapshot owner, never the intent/effect queue.
         if (!_snapshotRepository.submit(delegate() {
