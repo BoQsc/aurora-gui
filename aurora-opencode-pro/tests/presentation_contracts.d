@@ -90,6 +90,52 @@ int main()
     foreach (_; 0 .. 3) assert(driver.paint());
     assert((cast(DeferredTranscriptRow) presenter.children()[$ - 1]).materialized() !is null,
         "Final transcript row was not materialized at the bottom");
+    // Switching conversations projects another thread's rows and later reuses
+    // the retained rows from the first thread. A row hidden only for
+    // virtualization must not return invisible and collapse to zero height.
+    {
+        auto switching = new TranscriptPresenter(6);
+        auto switchView = new ScrollView(switching);
+        auto switchWindow = new GuiWindow(options);
+        switchWindow.setRoot(switchView);
+        auto switchDriver = new UiTestDriver(switchWindow);
+        auto firstCounters = new Counters();
+        auto firstFactories = new Factory[60];
+        Widget[] firstRows;
+        foreach (i; 0 .. 60)
+        {
+            firstFactories[i] = new Factory(firstCounters, i);
+            auto row = new DeferredTranscriptRow(&firstFactories[i].create);
+            firstRows ~= row;
+            switching.add(row);
+        }
+        foreach (_; 0 .. 3) assert(switchDriver.paint());
+        switchView.setScrollY(switchView.maxScroll());
+        foreach (_; 0 .. 3) assert(switchDriver.paint());
+        assert(!firstRows[0].visible(), "Top row was not virtual-hidden at the bottom");
+        auto otherCounters = new Counters();
+        auto otherFactories = new Factory[40];
+        switching.beginProjection();
+        switching.clearChildren();
+        Widget baseSwitching = switching;
+        foreach (i; 0 .. 40)
+        {
+            otherFactories[i] = new Factory(otherCounters, i);
+            baseSwitching.add(new DeferredTranscriptRow(&otherFactories[i].create));
+        }
+        switching.endProjection();
+        foreach (_; 0 .. 3) assert(switchDriver.paint());
+        // Return to the first conversation by reusing its retained rows.
+        switching.beginProjection();
+        switching.clearChildren();
+        foreach (row; firstRows) baseSwitching.add(row);
+        switching.endProjection();
+        switchView.setScrollY(0);
+        foreach (_; 0 .. 3) assert(switchDriver.paint());
+        assert(firstRows[0].visible() && firstRows[0].bounds().height > 0,
+            "A retained row reused after a conversation switch stayed hidden and collapsed");
+        switchWindow.close();
+    }
     window.close();
     return 0;
 }

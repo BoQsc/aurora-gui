@@ -360,6 +360,48 @@ int main()
         to!string(screenY(root, view, classicRow)));
     writeln("A height change above a scrolled-up reader keeps their row fixed");
 
+    // Switching between two long conversations must not hide the first prompt:
+    // a virtualized row parked off-screen at the bottom is retained in the row
+    // cache, and returning to the chat must restore its visibility and height.
+    root.setExperimentalChatRedesignForTesting(true);
+    root.newChatForTesting();
+    const firstChat = root.currentSessionForTesting();
+    string[] switchRoles, switchBodies;
+    foreach (i; 0 .. 45)
+    {
+        switchRoles ~= "user";
+        switchBodies ~= "First prompt " ~ to!string(i);
+        switchRoles ~= "assistant";
+        switchBodies ~= "Reply " ~ to!string(i) ~
+            " with enough text to wrap across the transcript column.";
+    }
+    root.addConversationForTesting(switchRoles, switchBodies);
+    root.newChatForTesting();
+    const secondChat = root.currentSessionForTesting();
+    root.addConversationForTesting(switchRoles, switchBodies);
+    root.tickTree(0.02);
+    assert(driver.paint(), "the second long chat did not paint");
+    root.selectSessionForTesting(firstChat);
+    root.tickTree(0.02);
+    assert(driver.paint(), "switching to the first long chat did not paint");
+    root.scrollToForTesting(int.max);
+    root.tickTree(0.02);
+    assert(driver.paint(), "the bottom of the first long chat did not paint");
+    assert(root.messageColumnVisualCountForTesting() >= 32,
+        "the switch fixture did not exercise the virtualized transcript path");
+    root.selectSessionForTesting(secondChat);
+    root.tickTree(0.02);
+    assert(driver.paint(), "switching back to the second long chat did not paint");
+    root.selectSessionForTesting(firstChat);
+    root.tickTree(0.02);
+    assert(driver.paint(), "returning to the first long chat did not paint");
+    root.scrollToForTesting(0);
+    root.tickTree(0.02);
+    assert(driver.paint(), "the top of the returned long chat did not paint");
+    assert(root.bubbleVisibleForTesting(0) && root.bubbleHeightForTesting(0) > 0,
+        "the first prompt stayed hidden after switching conversations");
+    writeln("Switching conversations keeps the first prompt visible");
+
     root.shutdownClient();
     return 0;
 }

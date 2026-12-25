@@ -193,17 +193,29 @@ public final class TranscriptPresenter : VBox
         // revisions are checked during measurement; rebuilding both indexes
         // here only allocates and hashes the unchanged history again.
         if (!changed) return;
+        const virtualUi = forceVirtual || children().length >= virtualThreshold;
         Height[Widget] kept;
         bool[Widget] hidden;
+        bool[Widget] projected;
         foreach (row; children())
         {
+            projected[row] = true;
             if (auto height = row in _heights) kept[row] = *height;
             if (row in _virtualHidden)
             {
-                if (children().length < virtualThreshold) row.setVisible(true);
-                else hidden[row] = true;
+                // Keep presenter-hidden rows hidden only while this column
+                // still virtualizes them; otherwise hand visibility back.
+                if (virtualUi) hidden[row] = true;
+                else row.setVisible(true);
             }
         }
+        // Detached rows (`reconcileChildren`) keep their own visibility. A row
+        // this presenter hid for virtualization must become visible again
+        // before it is detached: retained-row caches reuse it in another
+        // projection or conversation, where an invisible row not tracked in
+        // `_virtualHidden` reads as intrinsically hidden and measures to zero.
+        foreach (row, hiddenRow; _virtualHidden)
+            if (row !in projected) row.setVisible(true);
         _heights = kept;
         _virtualHidden = hidden;
     }
