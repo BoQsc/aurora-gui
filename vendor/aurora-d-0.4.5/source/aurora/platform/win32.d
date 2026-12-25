@@ -182,6 +182,7 @@ else version (Windows)
     private enum DWORD dwmwaBorderColor = 34;
     private enum DWORD dwmwaCaptionColor = 35;
     private enum DWORD dwmwaTextColor = 36;
+    private enum DWORD dwmwaTransitionsForcedDisabled = 3;
     private enum DWORD darkBorderColor = 0x00141414;
     private enum DWORD darkCaptionColor = 0x0020242a;
     private enum DWORD darkCaptionTextColor = 0x00ffffff;
@@ -296,6 +297,18 @@ else version (Windows)
         margins.cyTopHeight = 1;
         margins.cyBottomHeight = 1;
         dwmExtendFrameIntoClientArea(hwnd, &margins);
+    }
+
+    /// Ask DWM to skip minimize/restore transitions for this window so its
+    /// existing content is visible the moment it returns from minimized.
+    private void applyWindowTransitions(HWND hwnd, bool disabled) nothrow
+    {
+        if (hwnd is null) return;
+        loadDwmFunctions();
+        if (dwmSetWindowAttribute is null) return;
+        BOOL value = disabled ? TRUE : FALSE;
+        dwmSetWindowAttribute(hwnd, dwmwaTransitionsForcedDisabled, &value,
+            cast(DWORD) value.sizeof);
     }
 
     private uint querySystemDpi() nothrow
@@ -1032,6 +1045,7 @@ else version (Windows)
         private bool _liveResizeMoveOnly;
         private bool _fullscreen;
         private bool _minimized;
+        private bool _restorePreparing;
         private bool _preventMinimize;
         private bool _restoringFromMinimize;
         private bool _hasWindowedPlacement;
@@ -1159,6 +1173,8 @@ else version (Windows)
                 applyFrameStyle(_hwnd, options.darkTitleBar);
             if (!options.decorated)
                 applyFramelessFrame(_hwnd);
+            if (options.disableWindowTransitions)
+                applyWindowTransitions(_hwnd, true);
 
             const creationDpi = _dpi;
             _dpi = queryWindowDpi(_hwnd, creationDpi);
@@ -2092,6 +2108,21 @@ else version (Windows)
                         return 0;
                     }
                     break;
+                case WM_QUERYOPEN:
+                    // Restoring a minimized window sends WM_QUERYOPEN before
+                    // Windows finishes the restore and sends WM_SIZE. The
+                    // full-size frame is still valid because minimization never
+                    // shrank the surface, so render it now; the window then has
+                    // content ready during the restore transition instead of
+                    // waiting for the post-WM_SIZE paint.
+                    if (!_closed && _visible && _shown && _minimized)
+                    {
+                        _needsPaint = true;
+                        _restorePreparing = true;
+                        paintNow();
+                        _restorePreparing = false;
+                    }
+                    break;
                 case WM_NCCALCSIZE:
                     if (!options.decorated)
                         return 0;
@@ -2486,7 +2517,8 @@ else version (Windows)
 
         private void paintNow()
         {
-            if (!_visible || _minimized || !_needsPaint || _closed || _painting) return;
+            if (!_visible || (_minimized && !_restorePreparing) ||
+                !_needsPaint || _closed || _painting) return;
             _needsPaint = false;
             _painting = true;
             scope (exit) _painting = false;

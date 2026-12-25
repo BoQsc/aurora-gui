@@ -684,6 +684,7 @@ private int runApp(string[] args)
     options.renderer = requestedRenderer;
     options.decorated = false;
     options.darkTitleBar = true;
+    options.disableWindowTransitions = true;
     options.iconPath = applicationIconPath();
     // The custom titlebar owns window moves; keep the native pointer during
     // those drags (Aurora's synchronized drawn cursor is for compositor drags).

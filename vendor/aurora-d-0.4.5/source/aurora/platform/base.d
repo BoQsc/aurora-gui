@@ -46,6 +46,10 @@ struct WindowOptions
     bool noActivate;
     /** Request a dark native titlebar where the host OS supports it. */
     bool darkTitleBar;
+    /** Skip native minimize/restore transitions so returning from minimized
+        shows the existing content immediately instead of animating a stale or
+        empty frame first. */
+    bool disableWindowTransitions;
     /** Start in native monitor fullscreen. Takes precedence over maximized. */
     bool startFullscreen;
     /** Let GuiWindow consume F11, Alt+Enter, and fullscreen Escape. */
