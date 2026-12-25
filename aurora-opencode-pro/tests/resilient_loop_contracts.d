@@ -35,6 +35,14 @@ int main()
     assert(rejectedContextBudget("context_length_exceeded", 32000) == 24000);
     assert(rejectedContextBudget("context_length_exceeded", 24000) == 18000);
     assert(rejectedContextBudget("HTTP 503 busy", 32000) == 0);
+    assert(!nonContextClientFailure("Maximum context length is 64,000 tokens"));
+    assert(!nonContextClientFailure("context_length_exceeded"));
+    assert(!nonContextClientFailure("prompt is too long: 210000 tokens > 200000 maximum"));
+    assert(nonContextClientFailure(
+        "Upstream returned HTTP 400: Model \"deepseek-v4.1-flash\" is not " ~
+        "supported on this endpoint."));
+    assert(nonContextClientFailure("HTTP 401: invalid API key"));
+    assert(nonContextClientFailure("HTTP 400: quota exceeded for this account"));
 
     ChatSession s;
     add(s, "user", "Implement and verify the requested behavior");

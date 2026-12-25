@@ -25,6 +25,24 @@ int providerContextLimit(string failure)
     catch (Exception) return 0;
 }
 
+/// HTTP 400 also covers unsupported models, rejected credentials and exhausted
+/// quotas. None of those is context pressure: treating one as an overflow
+/// tightened the learned compaction budget on every automatic retry until it
+/// reached a single token and compacted every message.
+bool nonContextClientFailure(string failure)
+{
+    const lower = failure.toLower();
+    foreach (phrase; [
+        "not supported", "unsupported", "unknown model", "invalid model",
+        "model_not_found", "model not found", "no such model", "does not exist",
+        "invalid api key", "incorrect api key", "invalid_api_key",
+        "unauthorized", "authentication", "forbidden", "permission denied",
+        "rate limit", "rate_limit", "quota", "insufficient", "billing",
+    ])
+        if (lower.indexOf(phrase) >= 0) return true;
+    return false;
+}
+
 int rejectedContextBudget(string failure, int current)
 {
     const lower = failure.toLower();

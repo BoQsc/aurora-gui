@@ -287,6 +287,11 @@ bool initializeLegacyTask(ref ChatSession session,
     session.contract.intent = requestIntentName(intent);
     if (!session.contract.currentIntent.length || session.contract.currentIntent == "conversation")
         session.contract.currentIntent = session.contract.intent;
+    // A contract created from an existing chat is already current-format. Run
+    // the migration now so a later load does not change the saved task state
+    // (scope ids and contextRevision) on its own.
+    import auroraopencode.taskstate : reconcileTaskContext;
+    reconcileTaskContext(session, knownPath);
     return true;
 }
 

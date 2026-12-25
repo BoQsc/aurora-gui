@@ -36635,7 +36635,9 @@ private void pollButtonSuggestionRequest()
     private bool scheduleContextOverflowRetry(string failureText)
     {
         if (_receivedFirstDelta) return false;
-        int available = availableContextFromError(failureText);
+        import auroraopencode.agentloop : nonContextClientFailure;
+        const reportedLimit = availableContextFromError(failureText);
+        int available = reportedLimit;
         const sessionIndex = turnOwnerSessionIndex();
         if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length)
             return false;
@@ -36649,13 +36651,16 @@ private void pollButtonSuggestionRequest()
         // is an overflow, a small one is some other client error. Without this
         // the chat can never be sent again - the identical bytes are refused
         // every time, so neither an automatic replay nor the Retry button helps.
+        // An explicit unsupported-model, credential or quota error is never a
+        // size overflow; treating one as overflow compacted every message.
         if (available <= 0)
         {
-            if (!failureText.canFind("HTTP 400")) return false;
-            const sentTokens = cast(int)(
-                requestMessageBytes(buildRequestMessages(*session)) / 4);
+            if (!failureText.canFind("HTTP 400") ||
+                nonContextClientFailure(failureText)) return false;
+            const sentTokens = requestMessageBytes(buildRequestMessages(*session)) / 4;
             if (sentTokens < opaqueOverflowTokenFloor) return false;
-            available = sentTokens;
+            available = sentTokens > cast(size_t) int.max
+                ? int.max : cast(int) sentTokens;
         }
         // The server may report a larger window than the selected target. An
         // overflow still means our local byte estimate was too optimistic.
@@ -36677,11 +36682,22 @@ private void pollButtonSuggestionRequest()
         }
         // An actual tokenizer overflow is stronger evidence than the byte
         // estimate. Keep the tighter target for subsequent turns as well.
-        const tighterBudget = cast(int)(
-            (cast(long)(currentBudget < available ? currentBudget : available)
-                * 3) / 4);
+        // A window the provider explicitly reported tightens to 3/4 once;
+        // repeated identical reports must not compound the learned target to
+        // a single token and compact every message. An opaque rejection only
+        // exposes the attempted size, so it tightens incrementally until the
+        // retry fits.
+        long tighterBudget;
+        if (reportedLimit > 0)
+            tighterBudget = cast(long) reportedLimit * 3 / 4;
+        else
+            tighterBudget = cast(long)(currentBudget < available ? currentBudget : available)
+                * 3 / 4;
+        if (currentBudget < tighterBudget) tighterBudget = currentBudget;
+        if (tighterBudget < 1024 && available >= 1024) tighterBudget = 1024;
         if (tighterBudget <= 0) return false;
-        _learnedCompactionBudgets[session.model] = tighterBudget;
+        if (tighterBudget > int.max) tighterBudget = int.max;
+        _learnedCompactionBudgets[session.model] = cast(int) tighterBudget;
         _forceCompactNextRequest = true;
         _contextOverflowRetryUsed = true;
         refreshUsageBadge();
