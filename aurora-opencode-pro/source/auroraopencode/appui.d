@@ -16630,7 +16630,17 @@ private string _suggestExcludeId;
         if (id.length == 0) return false;
         if (ensureThreadLoaded(index))
             return _sessions[cast(size_t) index].messages.length > 0;
+        if ((id in _threadLoadErrors) !is null)
+        {
+            logInfo("restart resume could not load conversation history: " ~ id ~
+                ": " ~ _threadLoadErrors[id]);
+            return _sessions[cast(size_t) index].messages.length > 0;
+        }
+        const readStarted = MonoTime.currTime;
         auto history = readThreadHistory(opencodeStateDirectory(), id);
+        logInfo("restart resume read conversation history on UI thread: " ~ id ~
+            " in " ~ to!string((MonoTime.currTime - readStarted).total!"msecs") ~
+            " ms");
         if (history.error.length)
         {
             _threadLoadErrors[id] = history.error;
@@ -16846,7 +16856,7 @@ private string _suggestExcludeId;
                 rebuildReport = rebuildOutcome.report.length > 0
                     ? rebuildOutcome.report : incompleteRebuildReport(rebuildOutcome);
             else
-                buildStamp = rebuildSuccessStamp() ~ rebuildPublicationStamp(rebuildOutcome);
+                buildStamp = requestRebuildStamp(rebuildOutcome);
         }
         if (target >= 0 && noteSession.length && _sessions[target].id == noteSession &&
             cause == "rebuild" && rebuildReport.length == 0 &&
@@ -16963,6 +16973,75 @@ private string _suggestExcludeId;
     /// True while the restart decision is waiting for cold thread reads
     /// queued on the snapshot worker.
     private bool _resumeRecoveryPending;
+    /// The rebuild acknowledgement hashes the whole executable, so it is
+    /// computed on a worker and folded into the resume prompt before the
+    /// countdown fires instead of blocking the restored window.
+    private enum string resumeStampToken = "\x01aurora-resume-stamp\x01";
+    private bool _resumeStampPending;
+    private bool _resumePromptHasStamp;
+    private string _resumeStampValue;
+    private uint _resumeStampGeneration;
+    private bool _resumeStampSynchronousForTesting;
+
+    private string requestRebuildStamp(in RebuildOutcome outcome)
+    {
+        if (_resumeStampSynchronousForTesting)
+            return rebuildSuccessStamp() ~ rebuildPublicationStamp(outcome);
+        const generation = ++_resumeStampGeneration;
+        _resumeStampPending = true;
+        _resumePromptHasStamp = true;
+        _resumeStampValue = "";
+        const captured = outcome;
+        const exe = thisExePath();
+        const packageDir = developerSourceDirectory();
+        auto wake = _window.serviceWake();
+        auto worker = new Thread({
+            demoteBackgroundThread();
+            string stamp;
+            try stamp = rebuildSuccessStampFor(exe, packageDir) ~
+                rebuildPublicationStamp(captured);
+            catch (Throwable) {}
+            synchronized (this)
+            {
+                if (generation != _resumeStampGeneration) return;
+                _resumeStampValue = stamp;
+                _resumeStampPending = false;
+            }
+            if (wake !is null) wake();
+        });
+        worker.isDaemon = true;
+        try
+        {
+            worker.start();
+        }
+        catch (Throwable error)
+        {
+            _resumeStampPending = false;
+            _resumePromptHasStamp = false;
+            logInfo("resume recovery: could not verify the rebuild stamp: " ~
+                error.msg);
+            return "";
+        }
+        return resumeStampToken;
+    }
+    /// Set after the first restored frame is scheduled, so the restart
+    /// decision runs on the following tick instead of the restored tick.
+    private bool _resumeRecoveryDeferred;
+    /// Thread ids the restart decision is still waiting to read fully.
+    private string[] _resumeLoadIds;
+
+    private bool resumeHistoryPending() const
+    {
+        foreach (id; _resumeLoadIds)
+        {
+            if ((id in _threadLoadErrors) !is null) continue;
+            if (auto loaded = id in _threadLoaded)
+                if (*loaded) continue;
+            if ((id in _threadLoadsPending) !is null ||
+                (id in _threadPreviewPending) !is null) return true;
+        }
+        return false;
+    }
 
     /// Queue the cold conversation reads the restart decision needs, then run
     /// the decision once they land. Never reads a whole conversation file on
@@ -16970,18 +17049,30 @@ private string _suggestExcludeId;
     /// to the foreground for every running or goal-active chat.
     private void scheduleResumeRecovery()
     {
+        const scanStarted = MonoTime.currTime;
         bool waiting;
+        string[] pendingIds;
         void need(int index)
         {
             if (index < 0 || index >= cast(int) _sessions.length) return;
             const id = _sessions[index].id;
-            if (!id.length || _sessions[index].messages.length > 0) return;
+            if (!id.length || !_threadStoreActive) return;
+            // Wait for the full transcript, not just a lazy preview: a preview
+            // still makes the restart decision load the whole file on the UI
+            // thread through loadThreadHistoryNow.
+            auto loaded = id in _threadLoaded;
+            if (loaded is null || *loaded) return;
             if ((id in _threadLoadErrors) !is null) return;
             if (ensureThreadLoaded(index)) return;
+            loaded = id in _threadLoaded;
+            if (loaded is null || *loaded) return;
             requestThreadLoad(index, true);
             if ((id in _threadLoadsPending) !is null ||
                 (id in _threadPreviewPending) !is null)
+            {
+                if (!pendingIds.canFind(id)) pendingIds ~= id;
                 waiting = true;
+            }
         }
         foreach (i, ref session; _sessions)
             if (session.turnStatus == "running" || goalActive(session))
@@ -17022,14 +17113,33 @@ private string _suggestExcludeId;
             }
         }
         catch (Exception) {}
+        const scanMs = (MonoTime.currTime - scanStarted).total!"msecs";
+        _resumeLoadIds = waiting ? pendingIds : null;
         if (waiting)
         {
             _resumeRecoveryPending = true;
+            logInfo("resume recovery: queued history reads in " ~
+                to!string(scanMs) ~ " ms");
             return;
         }
+        if (!_resumeRecoveryDeferred)
+        {
+            // Let the restored transcript paint once before the resume
+            // decision runs; the first restored tick stays free of it.
+            _resumeRecoveryDeferred = true;
+            _resumeRecoveryPending = true;
+            logInfo("resume recovery: deferred past the first restored frame; " ~
+                to!string(scanMs) ~ " ms scan");
+            return;
+        }
+        _resumeRecoveryDeferred = false;
         _resumeRecoveryPending = false;
+        const applyStarted = MonoTime.currTime;
         prepareResumeAfterCrash();
         recoverInvalidInputPause();
+        logInfo("resume recovery: " ~ to!string(scanMs) ~ " ms scan, " ~
+            to!string((MonoTime.currTime - applyStarted).total!"msecs") ~
+            " ms apply");
     }
 
     /// Whether the rebuild ledger still names work the helper owns. A launch
@@ -17160,6 +17270,7 @@ private string _suggestExcludeId;
     private void adoptResumeSession(int index)
     {
         if (index < 0 || index >= cast(int) _sessions.length) return;
+        const started = MonoTime.currTime;
         if (index != _current)
         {
             // Change the visible conversation exactly as `selectSession` does:
@@ -17178,6 +17289,8 @@ private string _suggestExcludeId;
         rebuildMessageColumn();
         updateGoalBar();
         markDirty();
+        logInfo("resume phase: adopt conversation " ~
+            to!string((MonoTime.currTime - started).total!"msecs") ~ " ms");
     }
 
     /// Build the resume prompt from a recorded cause and, for a rebuild, the
@@ -17238,14 +17351,17 @@ private string _suggestExcludeId;
     /// taking it on faith.
     private string rebuildSuccessStamp()
     {
+        return rebuildSuccessStampFor(thisExePath(), developerSourceDirectory());
+    }
+
+    private static string rebuildSuccessStampFor(string exe, string packageDir)
+    {
         import std.file : dirEntries, SpanMode;
-        const exe = thisExePath();
         if (exe.length == 0 || !exists(exe)) return "";
         SysTime builtTime;
         try builtTime = timeLastModified(exe);
         catch (Exception) return "";
         const built = formatStamp(builtTime);
-        const packageDir = developerSourceDirectory();
         const provenance = buildPath(packageDir, "build-source-aurora-opencode-pro.exe.json");
         if (packageDir.length && exists(provenance))
         {
@@ -17789,6 +17905,9 @@ private string _suggestExcludeId;
     /// as a relaunch does, so a test can prove which conversation is opened.
     public void prepareResumeForTesting()
     {
+        const previous = _resumeStampSynchronousForTesting;
+        _resumeStampSynchronousForTesting = true;
+        scope (exit) _resumeStampSynchronousForTesting = previous;
         prepareResumeAfterCrash();
         recoverInvalidInputPause();
     }
@@ -17812,6 +17931,12 @@ private string _suggestExcludeId;
         _resumeNoteAlreadyHandled = false;
         _resumeTarget = -1;
         _resumeTargets = null;
+        _resumeRecoveryPending = false;
+        _resumeRecoveryDeferred = false;
+        _resumeLoadIds = null;
+        ++_resumeStampGeneration;
+        _resumeStampPending = false;
+        _resumePromptHasStamp = false;
     }
 
     /// Test-only: the stored id of a conversation.
@@ -28283,6 +28408,7 @@ private void pollButtonSuggestionRequest()
     private void recoverQuickTitles()
     {
         if (!_settings.quickTitle) return;
+        const started = MonoTime.currTime;
         int recovered;
         foreach (i, session; _sessions)
         {
@@ -28292,6 +28418,10 @@ private void pollButtonSuggestionRequest()
             ++recovered;
             recoverQuickTitle(cast(int) i);
         }
+        if (recovered > 0)
+            logInfo("resume phase: quick title recovery " ~ to!string(recovered) ~
+                " candidates in " ~
+                to!string((MonoTime.currTime - started).total!"msecs") ~ " ms");
     }
 
     private void recoverQuickTitle(int index)
@@ -38620,8 +38750,7 @@ private void pollButtonSuggestionRequest()
         // A deferred restart decision runs once the cold history it reads has
         // landed on the snapshot worker, never by blocking the window thread.
         if (_resumeRecoveryPending && !_startupLoadPending &&
-            _threadLoadsPending.length == 0 &&
-            _threadPreviewPending.length == 0)
+            !resumeHistoryPending())
             scheduleResumeRecovery();
         // Apply a parent-link repair whose journal read landed after the
         // conversation was loaded. The read runs on the snapshot owner, so the
@@ -38681,7 +38810,15 @@ private void pollButtonSuggestionRequest()
         // Resume after an unexpected shutdown, once the restored transcript has
         // been laid out. Sending earlier would extend a conversation whose
         // widgets are not built yet.
-        if (_resumeCountdown > 0 && --_resumeCountdown == 0 &&
+        if (_resumePromptHasStamp && !_resumeStampPending &&
+            _resumePrompt.length > 0)
+        {
+            _resumePrompt = _resumePrompt.replace(resumeStampToken,
+                _resumeStampValue);
+            _resumePromptHasStamp = false;
+        }
+        if (_resumeCountdown > 0 && !_resumeStampPending &&
+            --_resumeCountdown == 0 &&
             _resumePrompt.length > 0)
         {
             const prompt = _resumePrompt;
