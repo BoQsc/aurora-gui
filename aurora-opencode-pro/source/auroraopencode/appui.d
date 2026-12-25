@@ -15176,6 +15176,66 @@ public StartupRestorePreload startStartupRestorePreload()
     return new StartupRestorePreload(opencodeStateDirectory());
 }
 
+/// Retained-row keys hold references to immutable message slices. Comparing
+/// slice addresses and lengths is O(1), while value equality rescanned every
+/// large tool result and reasoning block on every transcript rebuild. The
+/// cache entry keeps the old slice alive, so a new value cannot reuse its
+/// address; differing values therefore always miss and rebuild the row.
+private static bool samePresentationSlice(const(char)[] a, const(char)[] b) nothrow @nogc
+{
+    if (a.length != b.length) return false;
+    return a.length == 0 || a.ptr is b.ptr;
+}
+
+private static bool samePresentationArray(T)(const(T)[] a, const(T)[] b) nothrow @nogc
+{
+    if (a.length != b.length) return false;
+    return a.length == 0 || a.ptr is b.ptr;
+}
+
+private static bool sameChatMessageIdentity(ref const ChatMessage a,
+    ref const ChatMessage b) nothrow @nogc
+{
+    return samePresentationSlice(a.role, b.role) &&
+        samePresentationSlice(a.content, b.content) &&
+        samePresentationSlice(a.reasoning, b.reasoning) &&
+        samePresentationSlice(a.providerContent, b.providerContent) &&
+        samePresentationSlice(a.time, b.time) &&
+        a.createdAt == b.createdAt &&
+        a.failed == b.failed &&
+        samePresentationSlice(a.error, b.error) &&
+        samePresentationSlice(a.finishReason, b.finishReason) &&
+        a.promptTokens == b.promptTokens &&
+        a.completionTokens == b.completionTokens &&
+        a.totalTokens == b.totalTokens &&
+        a.tokensPerSecondTenths == b.tokensPerSecondTenths &&
+        samePresentationArray(a.toolCalls, b.toolCalls) &&
+        samePresentationSlice(a.toolCallId, b.toolCallId) &&
+        samePresentationSlice(a.toolName, b.toolName) &&
+        samePresentationSlice(a.toolArgs, b.toolArgs) &&
+        a.diffAdditions == b.diffAdditions &&
+        a.diffDeletions == b.diffDeletions &&
+        samePresentationSlice(a.toolDiff, b.toolDiff) &&
+        a.toolElapsedMs == b.toolElapsedMs &&
+        a.workedSeconds == b.workedSeconds &&
+        samePresentationArray(a.images, b.images) &&
+        samePresentationSlice(a.attachmentsJson, b.attachmentsJson) &&
+        samePresentationArray(a.retiredImages, b.retiredImages) &&
+        samePresentationSlice(a.id, b.id) &&
+        samePresentationSlice(a.parentId, b.parentId) &&
+        a.internal == b.internal &&
+        a.contextCompacted == b.contextCompacted &&
+        samePresentationSlice(a.taskStateJson, b.taskStateJson) &&
+        a.workspaceChanged == b.workspaceChanged &&
+        samePresentationSlice(a.workspaceEffect, b.workspaceEffect) &&
+        samePresentationSlice(a.verificationCheck, b.verificationCheck) &&
+        samePresentationSlice(a.verificationScope, b.verificationScope) &&
+        samePresentationSlice(a.authorId, b.authorId) &&
+        a.toolState == b.toolState &&
+        samePresentationSlice(a.inputId, b.inputId) &&
+        a.inputCommitted == b.inputCommitted;
+}
+
 public final class OpenCodeRoot : VBox
 {
     private GuiWindow _window;
@@ -15284,10 +15344,9 @@ public final class OpenCodeRoot : VBox
     private bool _captureImagePreviewOpen;
     private ChatImageAttachment _lastOpenedImage;
     private string _lastOpenedImagePath;
-    // Rebuilding every bubble in a runaway transcript can allocate hundreds of
-    // megabytes and was the trigger shared by the recent layout/markdown access
-    // violations. Keep the full graph in storage, but materialize it in pages.
-    private size_t _visibleMessageLimit = messageHistoryPageSize;
+    // Disk-read width for a giant history streamed page by page from its saved
+    // thread file. In-memory transcripts render the complete active history;
+    // TranscriptPresenter virtualizes rows outside the viewport.
     private static immutable size_t messageHistoryPageSize = 120;
     // A cold chat switch can render a bounded tail synchronously only for
     // small thread files. Larger files stay off the UI thread and show the
@@ -15346,6 +15405,23 @@ public final class OpenCodeRoot : VBox
         // keeping bubbles cached in their old shape.
         bool continuation;
         string thinking, search, workspace, dayHeading;
+
+        bool opEquals(ref const BubbleVersion rhs) const nothrow @nogc
+        {
+            return index == rhs.index &&
+                position == rhs.position &&
+                total == rhs.total &&
+                sessionIndex == rhs.sessionIndex &&
+                latest == rhs.latest &&
+                hideHunkHeaders == rhs.hideHunkHeaders &&
+                groupSameAction == rhs.groupSameAction &&
+                continuation == rhs.continuation &&
+                samePresentationSlice(thinking, rhs.thinking) &&
+                search == rhs.search &&
+                workspace == rhs.workspace &&
+                dayHeading == rhs.dayHeading &&
+                sameChatMessageIdentity(message, rhs.message);
+        }
     }
     private StableRowCache!(MessageBubble, BubbleVersion) _bubbleCache;
     private StableRowCache!(DeferredTranscriptRow, BubbleVersion) _deferredRows;
@@ -18246,8 +18322,26 @@ private string _suggestExcludeId;
         flushDraftCheckpoints();
         flushSettings();
         _projectsWriter.save(_projectState);
-        auto sessions = snapshotChatSessions(_sessions);
-        auto loaded = _threadLoaded.dup;
+        // Preview/unloaded histories must never replace their complete saved
+        // thread files during a close/rebuild checkpoint. An unchanged loaded
+        // history already matches the file on disk, so only threads changed
+        // since their last durable write (and conversations created this run)
+        // are serialized; exit time stays bounded instead of rewriting the
+        // whole loaded history.
+        auto headers = _sessions.dup;
+        bool[string] loaded;
+        foreach (ref session; headers)
+        {
+            auto loadedFlag = session.id in _threadLoaded;
+            const newSession = loadedFlag is null;
+            const previewOnly = (session.id in _threadPreviewLoaded) !is null;
+            const dirty = (session.id in _dirtyThreads) !is null;
+            const include = !previewOnly && (dirty || newSession) &&
+                (newSession || *loadedFlag || session.messages.length > 0);
+            loaded[session.id] = include;
+            if (!include) session.messages = null;
+        }
+        auto sessions = snapshotChatSessions(headers);
         const current = _current;
         const resumeSession = resume && anyTurnIsBusy() ? resumeOwnerSessionId() : "";
         const stateDirectory = opencodeStateDirectory();
@@ -18264,7 +18358,7 @@ private string _suggestExcludeId;
         closeRuntimeClients();
         _exitCheckpoint.begin(_repository, _snapshotRepository,
             cast(RepositoryRuntime) _runtime, (ulong sequence, ulong bytes) {
-                writeThreadStore(sessions, current, loaded);
+                writeThreadStore(sessions, current, loaded, false);
                 // >>> filecontext:begin
                 if (writeFileContext !is null) writeFileContext();
                 // <<< filecontext:end
@@ -21396,7 +21490,6 @@ private string _suggestExcludeId;
         }
         publishRuntimeEvent(AgentEventKind.threadStarted, session,
             "", "", "", runtimeThreadPayload(session));
-        _visibleMessageLimit = messageHistoryPageSize;
         _editMessageIndex = -1;
         cancelInlineMessageEdit();
         _filterText = "";
@@ -21449,7 +21542,6 @@ private string _suggestExcludeId;
         // Opening a conversation is NOT activity: merely looking at a chat must
         // not move it in a recency-ordered list. Only real turn activity does.
         loadRuntime(index);
-        _visibleMessageLimit = messageHistoryPageSize;
         _editMessageIndex = -1;
         cancelInlineMessageEdit();
         if (_input !is null)
@@ -21908,48 +22000,25 @@ private string _suggestExcludeId;
     /// publish its measured size (see `TurnNest`).
     private static immutable int toolNestIndent = 0;
 
-    /// Load one more page of older history into the transcript. Drives both the
-    /// "Load N older messages" button and the auto-loader that fires when the
-    /// reader scrolls up to the collapsed older-message region. The newly
-    /// inserted messages are anchored so the row being read stays put.
+    /// Pull the next older page of a giant preview that is streamed from its
+    /// saved thread file. Complete in-memory histories render every message, so
+    /// only a disk-paged preview needs this. The reader's current top row is
+    /// anchored so inserting older rows above never moves what they are reading.
     private void loadOlderHistory()
     {
         if (_current < 0) return;
-        const count = cachedActivePath(_sessions[_current]).length;
-        if (count <= _visibleMessageLimit)
-        {
-            const id = _sessions[_current].id;
-            if ((id in _threadLazyPaged) !is null &&
-                (id in _threadLazyHasOlder) !is null)
-                requestOlderLazyPage(_current);
-            return;
-        }
-        const virtualHistory = _messageColumn.children().length >= transcriptVirtualThreshold;
-        if (virtualHistory)
-            foreach (row; _messageColumn.children())
-                if (cast(Button) row is null && row.bounds().bottom() > _messagesScroll.scrollY())
-                {
-                    _messageColumn.preserveTopInsertAnchor(row);
-                    break;
-                }
-        int before;
-        if (!virtualHistory) before = transcriptContentHeight();
-        _visibleMessageLimit += messageHistoryPageSize;
-        rebuildMessageColumn();
-        if (!virtualHistory)
-        {
-            const after = transcriptContentHeight();
-            if (after > before && _messagesScroll !is null)
-                _messagesScroll.anchorAfterTopInsert(after - before);
-        }
+        const id = _sessions[_current].id;
+        if ((id in _threadLazyPaged) is null ||
+            (id in _threadLazyHasOlder) is null) return;
         if (_messagesScroll !is null)
-        {
-            _messagesScroll.invalidate();
-            // A page that anchors in place (the virtualized path) can leave the
-            // reader inside the top zone; without re-arming, the near-top latch
-            // would block every later page and force a click on the loader.
-            _messagesScroll.rearmTopLoad();
-        }
+            foreach (row; _messageColumn.children())
+            {
+                if (row.bounds().height <= 0) continue;
+                if (row.bounds().bottom() <= _messagesScroll.scrollY()) continue;
+                _messageColumn.preserveTopInsertAnchor(row);
+                break;
+            }
+        requestOlderLazyPage(_current);
     }
 
     /// Measured height of the transcript's content at the viewport width,
@@ -22081,25 +22150,11 @@ private string _suggestExcludeId;
         }
         const session = &_sessions[_current];
         const fullPath = cachedActivePath(*session);
-        const hiddenCount = fullPath.length > _visibleMessageLimit
-            ? fullPath.length - _visibleMessageLimit : 0;
-        const path = hiddenCount > 0 ? fullPath[hiddenCount .. $] : fullPath;
+        // Every active-path message belongs to the transcript. Offscreen rows
+        // stay virtualized by TranscriptPresenter, so older messages are always
+        // reachable by scrolling instead of hidden behind a page limit.
+        const path = fullPath;
         _messageColumn.forceVirtual = path.length >= transcriptVirtualThreshold;
-        const lazyOlder = (session.id in _threadLazyPaged) !is null &&
-            (session.id in _threadLazyHasOlder) !is null;
-        if (hiddenCount > 0 || lazyOlder)
-        {
-            const nextPage = hiddenCount > 0 &&
-                hiddenCount < messageHistoryPageSize
-                ? hiddenCount : messageHistoryPageSize;
-            auto older = new Button("Load " ~ to!string(nextPage) ~
-                " older messages");
-            older.onClick = delegate()
-            {
-                loadOlderHistory();
-            };
-            _messageColumn.add(older);
-        }
         // Only the latest real assistant reply shows its token usage in the
         // footer. Tool-call wrappers (empty content + tool requests) never do.
         int latestAssistantIndex = -1;
@@ -23917,18 +23972,6 @@ private void pollButtonSuggestionRequest()
         _messagesScroll.follow = false;
         _pendingRevealMessage = messageIndex;
         auto bubble = bubbleForMessageIndex(messageIndex);
-        if (bubble is null && _current >= 0)
-        {
-            const path = cachedActivePath(_sessions[_current]);
-            foreach (position, index; path)
-                if (cast(int) index == messageIndex)
-                {
-                    _visibleMessageLimit = max(_visibleMessageLimit, path.length - position);
-                    rebuildMessageColumn();
-                    break;
-                }
-            return;
-        }
         if (bubble is null) return;
         if (_searchMatchInReasoning[slot])
             bubble.setThinkingCollapsed(false);
@@ -35440,7 +35483,6 @@ private void pollButtonSuggestionRequest()
         // Show the copy so the duplication is immediately visible.
         _current = insertAt;
         loadRuntime(_current);
-        _visibleMessageLimit = messageHistoryPageSize;
         _editMessageIndex = -1;
         _streamBubble = null;
         followNewestMessage();
@@ -35539,7 +35581,6 @@ private void pollButtonSuggestionRequest()
         // Show the new conversation so the copy is immediately visible.
         _current = insertAt;
         loadRuntime(_current);
-        _visibleMessageLimit = messageHistoryPageSize;
         _editMessageIndex = -1;
         _streamBubble = null;
         if (_input !is null)
@@ -36428,7 +36469,7 @@ private void pollButtonSuggestionRequest()
      * (a missing key means loaded).
      */
     private static void writeThreadStore(const ChatSession[] sessions,
-        int currentIndex, bool[string] loaded)
+        int currentIndex, bool[string] loaded, bool maintainAttachments = true)
     {
         ensureStateDirectory();
         try mkdirRecurse(threadsDirectory());
@@ -36446,10 +36487,10 @@ private void pollButtonSuggestionRequest()
         {
             if (session.id.length == 0) continue;
             auto flag = session.id in loaded;
-            // A conversation with messages is materialized even if its map
-            // entry says otherwise, so an append is never silently dropped.
-            const materialized = flag is null || *flag ||
-                session.messages.length > 0;
+            // Only an authoritative in-memory history may replace the saved
+            // thread file. A tail preview held for a lazy/giant conversation
+            // must never overwrite the complete file on disk.
+            const materialized = flag is null || *flag;
             if (!materialized) continue;
             JSONValue thread;
             thread["messages"] = messagesToJson(session.messages);
@@ -36458,7 +36499,11 @@ private void pollButtonSuggestionRequest()
             writeFileAtomically(threadFilePath(session.id), thread.toString());
         }
         writeFileAtomically(threadsIndexPath(), root.toString());
-        collectAttachmentGarbageIfDue(opencodeStateDirectory());
+        // Maintenance scans the state directory (journal and every thread
+        // file) against a time budget. Keep that off the exit checkpoint: the
+        // next ordinary autosave performs it.
+        if (maintainAttachments)
+            collectAttachmentGarbageIfDue(opencodeStateDirectory());
     }
 
     private void persistState()
@@ -36543,6 +36588,7 @@ private void pollButtonSuggestionRequest()
         }
         catch (Throwable error)
         {
+            cancelPendingSnapshotCopy();
             _pendingSnapshotCopy = PendingSnapshotCopy.init;
             _pendingSnapshotCopyActive = false;
             synchronized (this) { _persistWriteInFlight = false; _persistFailed = true; }
@@ -36570,8 +36616,7 @@ private void pollButtonSuggestionRequest()
             const dirty = (session.id in _dirtyThreads) !is null;
             auto flag = session.id in _threadLoaded;
             const previewOnly = (session.id in _threadPreviewLoaded) !is null;
-            const include = !previewOnly && dirty &&
-                (flag is null || *flag || session.messages.length > 0);
+            const include = !previewOnly && dirty && (flag is null || *flag);
             loaded[session.id] = include;
             sourceIds ~= session.id;
             includeMessages ~= include;
@@ -36584,7 +36629,10 @@ private void pollButtonSuggestionRequest()
         _pendingSnapshotCopy.includeMessages = includeMessages;
         _pendingSnapshotCopy.currentIndex = _current;
         _pendingSnapshotCopyActive = true;
-        _dirtyThreads = null;
+        // Only the captured threads leave the dirty set; an excluded thread
+        // (for example a preview-only history) stays dirty for a later save.
+        foreach (id, include; loaded)
+            if (include) _dirtyThreads.remove(id);
         _stateDirty = false;
     }
 
@@ -36715,6 +36763,11 @@ private void pollButtonSuggestionRequest()
     private void cancelPendingSnapshotCopy()
     {
         if (!_pendingSnapshotCopyActive) return;
+        // The captured threads already left `_dirtyThreads`; restore them so
+        // an exit or fallback save never drops changes the cancelled debounced
+        // copy never wrote.
+        foreach (id, include; _pendingSnapshotCopy.loaded)
+            if (include) _dirtyThreads[id] = true;
         _pendingSnapshotCopy = PendingSnapshotCopy.init;
         _pendingSnapshotCopyActive = false;
         synchronized (this) _persistWriteInFlight = false;
@@ -37054,7 +37107,6 @@ private void pollButtonSuggestionRequest()
                 session.messages = preview.messages;
                 ensureMessageGraph(*session);
                 invalidateGraphCache();
-                _visibleMessageLimit = messageHistoryPageSize;
                 _threadPreviewLoaded[id] = true;
                 _threadLazyPaged[id] = true;
                 _threadLazyHasOlder.remove(id);
@@ -37112,6 +37164,8 @@ private void pollButtonSuggestionRequest()
         }))
         {
             _threadLazyPagePending.remove(id);
+            if (index == _current && _messagesScroll !is null)
+                _messagesScroll.rearmTopLoad();
             updateStatus("History loader is busy; try loading older messages again.");
         }
     }
@@ -37195,7 +37249,6 @@ private void pollButtonSuggestionRequest()
                         }
                         session.messages = result.messages;
                         invalidateGraphCache();
-                        _visibleMessageLimit = messageHistoryPageSize;
                         _threadPreviewLoaded[result.id] = true;
                         _threadLazyPaged[result.id] = true;
                         _threadLazyHasOlder.remove(result.id);
@@ -37234,10 +37287,13 @@ private void pollButtonSuggestionRequest()
                             if (cast(int) i == _current) rebuildMessageColumn();
                             break;
                         }
+                        const previousCount = session.messages.length;
                         session.messages = result.messages;
-                        _visibleMessageLimit = result.messages.length;
                         _threadLazyHasOlder.remove(result.id);
-                        if (result.hasOlder) _threadLazyHasOlder[result.id] = true;
+                        // Keep paging armed only when this page actually grew;
+                        // a page that cannot move the window must not loop.
+                        if (result.hasOlder && result.messages.length > previousCount)
+                            _threadLazyHasOlder[result.id] = true;
                         _threadPreviewLoaded[result.id] = true;
                         bool graphPrepared = result.graphPrepared;
                         if (graphPrepared && session.activeLeafId != result.activeLeafId)
@@ -38077,8 +38133,14 @@ private void pollButtonSuggestionRequest()
     private bool _executionServicedSinceTick;
     private bool _servicingExecution;
     private size_t _executionServiceCursor;
+    private size_t[] _executionServiceOrder;
+    private string _firstServicedRuntimeId;
+    public string firstServicedRuntimeIdForTesting() const
+    {
+        return _firstServicedRuntimeId;
+    }
     private static immutable long serviceBudgetUsecs = 6_000;
-    private static immutable long streamRepaintIntervalMs = 33;
+    private static immutable long streamRepaintIntervalMs = 16;
     private MonoTime _serviceBudgetStarted;
     private bool _serviceBudgetActive;
     private bool _streamRepaintDirty;
@@ -38304,12 +38366,30 @@ private void pollButtonSuggestionRequest()
         // all of them on every UI tick, then restore the selected context.
 
         const selectedRuntimeSession = _current;
+        _executionServiceOrder.length = _sessions.length;
+        size_t orderedCount;
+        if (selectedRuntimeSession >= 0 &&
+            selectedRuntimeSession < cast(int) _sessions.length)
+            _executionServiceOrder[orderedCount++] =
+                cast(size_t) selectedRuntimeSession;
         const serviceStartIndex = _executionServiceCursor % _sessions.length;
         foreach (offset; 0 .. _sessions.length)
         {
-            if (serviceBudgetExceeded()) break;
             const runtimeIndex = (serviceStartIndex + offset) % _sessions.length;
-            _executionServiceCursor = (runtimeIndex + 1) % _sessions.length;
+            if (cast(int) runtimeIndex == selectedRuntimeSession) continue;
+            _executionServiceOrder[orderedCount++] = runtimeIndex;
+        }
+        foreach (orderIndex; 0 .. orderedCount)
+        {
+            const runtimeIndex = _executionServiceOrder[orderIndex];
+            const foreground = cast(int) runtimeIndex == selectedRuntimeSession;
+            if (!foreground)
+            {
+                if (serviceBudgetExceeded()) break;
+                _executionServiceCursor = (runtimeIndex + 1) % _sessions.length;
+            }
+            if (orderIndex == 0)
+                _firstServicedRuntimeId = _sessions[runtimeIndex].id;
             const runtimeId = _sessions[runtimeIndex].id;
             if (auto tracked = runtimeId in _conversationRuntimes)
                 if ((*tracked).verificationRecorded &&
@@ -38343,7 +38423,7 @@ private void pollButtonSuggestionRequest()
             }
             _processingRuntimeSession = cast(int) runtimeIndex;
             loadRuntime(cast(int) runtimeIndex);
-        if (serviceBudgetExceeded()) break;
+        if (!foreground && serviceBudgetExceeded()) break;
         pollModelCompaction(cast(int) runtimeIndex);
         pollQuickTitle(cast(int) runtimeIndex);
         retryQuickTitle(cast(int) runtimeIndex);
@@ -38356,7 +38436,7 @@ private void pollButtonSuggestionRequest()
         size_t eventIndex;
         while (eventIndex < _eventScratch.length)
         {
-            if (serviceBudgetExceeded()) break;
+            if (!foreground && serviceBudgetExceeded()) break;
             auto event = &_eventScratch[eventIndex];
             // Cancellation, navigation, and a subsequent request can all race
             // with a worker's final queue push. Never attach those stale bytes
@@ -43000,13 +43080,14 @@ private void pollButtonSuggestionRequest()
         return true;
     }
 
-    /// Test-only: messages retained in the graph but not materialized in the
-    /// current transcript page.
+    /// Test-only: active-history messages not yet loaded into a disk-paged
+    /// transcript preview. Complete histories render every message.
     public size_t hiddenHistoryCountForTesting()
     {
         if (_current < 0) return 0;
-        const count = cachedActivePath(_sessions[_current]).length;
-        return count > _visibleMessageLimit ? count - _visibleMessageLimit : 0;
+        const id = _sessions[_current].id;
+        return (id in _threadLazyPaged) !is null &&
+            (id in _threadLazyHasOlder) !is null ? messageHistoryPageSize : 0;
     }
 
     public void loadOlderHistoryForTesting()
@@ -43083,13 +43164,14 @@ private void pollButtonSuggestionRequest()
     /// simulating a restored/executed result without running a real tool.
     public void appendToolMessageForTesting(string toolName, string content,
         string args, int additions, int deletions, string diff,
-        long elapsedMs = 0)
+        long elapsedMs = 0, string toolCallId = "", bool rebuild = true)
     {
         if (_current < 0) newChat();
         auto session = &_sessions[_current];
         ChatMessage message;
         message.role = "tool";
         message.toolName = toolName;
+        message.toolCallId = toolCallId;
         message.content = content;
         message.toolArgs = args;
         message.diffAdditions = additions;
@@ -43098,7 +43180,7 @@ private void pollButtonSuggestionRequest()
         message.toolElapsedMs = elapsedMs;
         stampMessageNow(message);
         appendMessage(*session, message);
-        rebuildMessageColumn();
+        if (rebuild) rebuildMessageColumn();
     }
 
     /// Test-only: append an assistant turn that requested tools, optionally with
@@ -43111,7 +43193,7 @@ private void pollButtonSuggestionRequest()
     }
 
     public void appendToolRequestBatchForTesting(const(OpenCodeToolCall)[] calls,
-        string reasoning = "", string content = "")
+        string reasoning = "", string content = "", bool rebuild = true)
     {
         if (_current < 0) newChat();
         auto session = &_sessions[_current];
@@ -43122,7 +43204,7 @@ private void pollButtonSuggestionRequest()
         message.toolCalls = calls.dup;
         stampMessageNow(message);
         appendMessage(*session, message);
-        rebuildMessageColumn();
+        if (rebuild) rebuildMessageColumn();
     }
 
     /// Test-only: the number of visible reasoning headers in the transcript

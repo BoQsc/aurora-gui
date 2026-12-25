@@ -121,10 +121,11 @@ int main()
     }
     else
     {
-        const older = root.hiddenHistoryCountForTesting();
-        assert(older > 0);
-        root.loadOlderHistoryForTesting(); pump();
-        assert(root.hiddenHistoryCountForTesting() < older && root.messageCountForTesting() == expected);
+        assert(root.hiddenHistoryCountForTesting() == 0,
+            "a restored complete history still hid older messages");
+        root.scrollToForTesting(0); pump();
+        assert(root.bubbleVisibleForTesting(0) && root.bubbleHeightForTesting(0) > 0,
+            "the restored history's first message is not reachable by scrolling");
         window.saveScreenshot("build/restored-archived-chat.ppm");
     }
     writeln("PASS incremental journal restore keeps the full branch, Read result and inactive history after save/reload");

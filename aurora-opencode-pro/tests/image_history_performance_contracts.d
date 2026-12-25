@@ -131,7 +131,18 @@ int main()
     while (root.startupPendingForTesting() && MonoTime.currTime < ready)
     { window.onNativeTick(0.02); Thread.sleep(2.msecs); }
     assert(!root.startupPendingForTesting());
-    while (root.hiddenHistoryCountForTesting()) root.loadOlderHistoryForTesting();
+    const loadDeadline = MonoTime.currTime + 10.seconds;
+    while ((root.hiddenHistoryCountForTesting() || root.historyPendingForTesting()) &&
+        MonoTime.currTime < loadDeadline)
+    {
+        if (root.hiddenHistoryCountForTesting()) root.loadOlderHistoryForTesting();
+        window.onNativeTick(0.02);
+        root.projectTranscriptForTesting();
+        assert(driver.paint());
+        Thread.sleep(2.msecs);
+    }
+    assert(!root.hiddenHistoryCountForTesting() && !root.historyPendingForTesting(),
+        "image history did not load completely");
     began = MonoTime.currTime;
     root.projectTranscriptForTesting(); foreach (_; 0 .. 3) assert(driver.paint());
     writeln("image_chip_history_first_paints_us=", (MonoTime.currTime - began).total!"usecs");

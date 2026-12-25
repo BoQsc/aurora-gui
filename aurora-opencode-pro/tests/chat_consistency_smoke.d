@@ -178,19 +178,18 @@ int main()
     }
     root.addConversationForTesting(roles, bodies);
     root.tickTree(0.02); driver.paint();
+    assert(root.hiddenHistoryCountForTesting() == 0,
+        "a complete history still hid earlier messages");
+    assert(root.messageColumnVisualCountForTesting() == 250,
+        "every stored message should remain in the transcript column");
     root.scrollToForTesting(100);
     root.tickTree(0.02); driver.paint();
-    const beforeY = view.content().bounds().y + root.bubbleBoundsForTesting(1).y;
-    root.loadOlderHistoryForTesting();
-    root.tickTree(0.02); driver.paint();
-    const afterY = view.content().bounds().y + root.bubbleBoundsForTesting(121).y;
-    assert(beforeY == afterY, "Loading history moved the reader's original row");
-    assert(!root.followForTesting());
     root.scrollTranscriptUpForTesting(int.max);
     root.tickTree(0.02); driver.paint();
-    assert(root.hiddenHistoryCountForTesting() == 0,
-        "Returning to the top did not re-arm history loading");
-    writeln("History paging preserves the reader's position");
+    assert(root.bubbleVisibleForTesting(0) && root.bubbleHeightForTesting(0) > 0,
+        "scrolling to the top did not reveal the first message");
+    assert(!root.followForTesting());
+    writeln("Scrolling a long history reaches its first message");
     root.newChatForTesting();
     roles.length = bodies.length = 0;
     foreach (i; 0 .. 750)
@@ -203,25 +202,28 @@ int main()
     }
     root.addConversationForTesting(roles, bodies);
     root.tickTree(0.02); driver.paint();
+    assert(root.hiddenHistoryCountForTesting() == 0,
+        "variable-height history still hid older messages");
+    assert(root.messageColumnVisualCountForTesting() == 750,
+        "variable-height history dropped rows from the transcript column");
+    assert(root.materializedTranscriptRowsForTesting() < 100,
+        "long variable-height history materialized the entire transcript");
     foreach (_; 0 .. 3)
     {
-        root.scrollToForTesting(100);
+        root.scrollToForTesting(int.max);
         root.tickTree(0.02); driver.paint();
-        const anchorBefore = view.content().bounds().y + root.bubbleBoundsForTesting(1).y;
-        root.loadOlderHistoryForTesting();
+        root.scrollTranscriptUpForTesting(int.max);
         root.tickTree(0.02); driver.paint();
-        const anchorAfter = view.content().bounds().y + root.bubbleBoundsForTesting(121).y;
-        assert(anchorBefore == anchorAfter,
-            "Repeated virtual paging shifted a retained variable-height row");
+        assert(root.bubbleVisibleForTesting(0) && root.bubbleHeightForTesting(0) > 0,
+            "Scrolling variable-height history did not show the first message");
         assert(!root.followForTesting());
         assert(root.materializedTranscriptRowsForTesting() < 100,
-            "Paging materialized the entire history to preserve its anchor");
+            "Scrolling materialized the entire history");
     }
-    writeln("Repeated virtual paging anchors variable-height rows without constructing the full history");
+    writeln("Variable-height histories render completely while virtualizing offscreen rows");
 
-    // Regression: reaching the top by scrolling must keep pulling pages with no
-    // click, even when an inserted page anchors in place (the virtualized path
-    // leaves the reader inside the top zone). The near-top latch has to re-arm.
+    // Reaching the top by scrolling with the wheel must reach the first message
+    // without a click or a loader row.
     root.setExperimentalChatRedesignForTesting(false);
     root.newChatForTesting();
     roles.length = bodies.length = 0;
@@ -235,18 +237,27 @@ int main()
     }
     root.addConversationForTesting(roles, bodies);
     root.tickTree(0.02); driver.paint();
+    assert(root.hiddenHistoryCountForTesting() == 0,
+        "wheel-scrolled history still hid earlier messages");
     const scrollCenter = view.localToGlobal(Point(view.bounds().width / 2,
         view.bounds().height / 2));
     root.scrollToForTesting(int.max);
     root.tickTree(0.02); driver.paint();
+    bool reachedTop;
     foreach (_; 0 .. 4000)
     {
         driver.wheel(scrollCenter, 6);
         root.tickTree(0.005);
-        if (root.hiddenHistoryCountForTesting() == 0) break;
+        if (root.scrollYForTesting() == 0)
+        {
+            reachedTop = true;
+            break;
+        }
     }
-    assert(root.hiddenHistoryCountForTesting() == 0,
-        "scrolling to the top stopped auto-loading older history");
-    writeln("Scrolling to the top keeps pulling older pages without a click");
+    root.tickTree(0.02); driver.paint();
+    assert(reachedTop, "scrolling with the wheel never reached the first message");
+    assert(root.bubbleVisibleForTesting(0) && root.bubbleHeightForTesting(0) > 0,
+        "scrolling to the top with the wheel did not reveal the first message");
+    writeln("Wheel scrolling reaches the first message of a long history");
     return 0;
 }

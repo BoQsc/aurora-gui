@@ -367,7 +367,7 @@ int main()
     root.newChatForTesting();
     const firstChat = root.currentSessionForTesting();
     string[] switchRoles, switchBodies;
-    foreach (i; 0 .. 45)
+    foreach (i; 0 .. 70)
     {
         switchRoles ~= "user";
         switchBodies ~= "First prompt " ~ to!string(i);
@@ -387,8 +387,10 @@ int main()
     root.scrollToForTesting(int.max);
     root.tickTree(0.02);
     assert(driver.paint(), "the bottom of the first long chat did not paint");
-    assert(root.messageColumnVisualCountForTesting() >= 32,
-        "the switch fixture did not exercise the virtualized transcript path");
+    assert(root.hiddenHistoryCountForTesting() == 0,
+        "the first long chat hid messages older than a page");
+    assert(root.messageColumnVisualCountForTesting() >= 120,
+        "the switch fixture did not render its full long history");
     root.selectSessionForTesting(secondChat);
     root.tickTree(0.02);
     assert(driver.paint(), "switching back to the second long chat did not paint");

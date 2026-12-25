@@ -3465,9 +3465,9 @@ int main(string[] args)
         "a single oversized final tool result was not checkpointed");
     writeln("Rolling checkpoint survives tool rounds and restart");
 
-    // Long transcripts stay complete in the message graph but only the newest
-    // page is materialized. This prevents a pathological chat from allocating
-    // hundreds of MB during startup; older pages remain available on demand.
+    // Long transcripts keep every message in the transcript column so scrolling
+    // up reaches the first prompt, while TranscriptPresenter materializes only
+    // the viewport rows.
     root.newChatForTesting();
     string[] longRoles, longContents;
     foreach (i; 0 .. 250)
@@ -3476,29 +3476,26 @@ int main(string[] args)
         longContents ~= "history " ~ to!string(i);
     }
     root.addConversationForTesting(longRoles, longContents);
-    assert(root.hiddenHistoryCountForTesting() == 130,
-        "initial history page did not cap materialized messages");
-    assert(root.messageColumnVisualCountForTesting() == 121,
-        "history page should contain one loader plus 120 messages");
-    // Scrolling up to the top uncollapses the older messages on its own: the
-    // next page loads automatically instead of waiting for the loader click.
+    assert(root.hiddenHistoryCountForTesting() == 0,
+        "a complete history must not hide earlier messages");
+    assert(root.messageColumnVisualCountForTesting() == 250,
+        "every stored message must be part of the transcript column");
     root.tickTree(0.02);
-    assert(paintProjection(root, driver), "Paging transcript paint failed");
+    assert(paintProjection(root, driver), "Long transcript paint failed");
+    assert(root.materializedTranscriptRowsForTesting() < 100,
+        "long transcript materialized offscreen rows");
     root.scrollToForTesting(int.max);
     root.tickTree(0.02);
     assert(root.scrollYForTesting() > 0,
-        "paging transcript should be scrollable");
+        "long transcript should be scrollable");
     root.scrollTranscriptUpForTesting(1_000_000);
-    assert(root.hiddenHistoryCountForTesting() == 10,
-        "scrolling up to the top did not auto-load older history");
-    // The explicit loader still advances the following page.
-    root.loadOlderHistoryForTesting();
-    assert(root.hiddenHistoryCountForTesting() == 0,
-        "loading older history did not advance by one page");
     root.tickTree(0.02);
+    assert(paintProjection(root, driver), "Top of the long transcript did not paint");
+    assert(root.bubbleVisibleForTesting(0) && root.bubbleHeightForTesting(0) > 0,
+        "scrolling to the top did not show the first message");
     assert(root.requestMessagesForTesting().length == 250,
-        "UI paging incorrectly removed stored/request history");
-    writeln("Long transcripts render lazily without dropping history");
+        "rendering the full transcript removed stored/request history");
+    writeln("Long transcripts render every message while virtualizing the viewport");
 
     // Streaming progress: the client must announce a tool by name as soon as
     // the name appears (arguments still streaming), so the UI can show

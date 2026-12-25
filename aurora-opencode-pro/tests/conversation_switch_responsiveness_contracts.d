@@ -354,21 +354,13 @@ int main()
     assert(micros(coldStart) < 500_000,
         "cold chat switch did not settle promptly");
 
-    // Hidden full-history work: even though only one 120-message page is
-    // materialized, these paths walk the complete message graph or rebuild the
-    // visible page. Measure each separately so large chats stay instant.
-    long[] activePathSamples;
-    foreach (_; 0 .. 20)
-    {
-        const start = MonoTime.currTime;
-        const hidden = root.hiddenHistoryCountForTesting();
-        activePathSamples ~= micros(start);
-        assert(hidden > 0, "large history unexpectedly had no hidden messages");
-    }
-    activePathSamples.sort();
-    writeln("active_path_us median=",
-        activePathSamples[activePathSamples.length / 2],
-        " max=", activePathSamples[$ - 1]);
+    // Full-history rendering: complete histories keep every message in the
+    // transcript column while virtualization bounds materialized rows and
+    // scrolling to the top reveals the first prompt.
+    assert(root.hiddenHistoryCountForTesting() == 0,
+        "a complete large history still hid earlier messages");
+    assert(root.messageColumnVisualCountForTesting() >= countA,
+        "the complete large history was not preserved in the transcript");
 
     long[] rebuildSamples;
     foreach (_; 0 .. 8)
@@ -383,33 +375,16 @@ int main()
     writeln("large_rebuild_paint_us median=", rebuildSamples[rebuildSamples.length / 2],
         " max=", rebuildSamples[$ - 1]);
 
-    long[] olderClickSamples, olderFrameSamples, olderTotalSamples;
-    foreach (iteration; 0 .. 3)
-    {
-        const beforeHidden = root.hiddenHistoryCountForTesting();
-        assert(beforeHidden > 0, "large history had no older page to load");
-        const clickStart = MonoTime.currTime;
-        root.loadOlderHistoryForTesting();
-        const clickUs = micros(clickStart);
-        assert(root.hiddenHistoryCountForTesting() < beforeHidden,
-            "Load older messages did not reveal an older page");
-        const frameStart = MonoTime.currTime;
-        settleFrame();
-        const frameUs = micros(frameStart);
-        olderClickSamples ~= clickUs;
-        olderFrameSamples ~= frameUs;
-        olderTotalSamples ~= clickUs + frameUs;
-        writeln("load_older ", iteration, " click_us=", clickUs,
-            " frame_us=", frameUs, " total_us=", clickUs + frameUs);
-    }
-    olderClickSamples.sort();
-    olderFrameSamples.sort();
-    olderTotalSamples.sort();
-    writeln("load_older median click_us=",
-        olderClickSamples[olderClickSamples.length / 2],
-        " frame_us=", olderFrameSamples[olderFrameSamples.length / 2],
-        " total_us=", olderTotalSamples[olderTotalSamples.length / 2],
-        " max_total_us=", olderTotalSamples[$ - 1]);
+    const topStart = MonoTime.currTime;
+    root.scrollToForTesting(0);
+    settleFrame();
+    const topUs = micros(topStart);
+    assert(root.bubbleVisibleForTesting(0) && root.bubbleHeightForTesting(0) > 0,
+        "scrolling to the top of the large history did not show the first message");
+    assert(root.materializedTranscriptRowsForTesting() < 160,
+        "scrolling the large history materialized every row");
+    writeln("large_history_scroll_top_us=", topUs,
+        " rows=", root.messageColumnVisualCountForTesting());
     window.close();
     return 0;
 }

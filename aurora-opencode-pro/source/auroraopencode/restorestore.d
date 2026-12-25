@@ -1,7 +1,7 @@
 module auroraopencode.restorestore;
 
 import auroraopencode.core : ChatMessage, ChatSession;
-import auroraopencode.atomicfile : preserveBackupOnNextWrite;
+import auroraopencode.atomicfile : preserveBackupOnNextWrite, writeFileAtomically;
 import auroraopencode.runtime : AgentRuntime, AgentRuntimeEvent, AgentEventKind,
     projectAgentRuntimeEvents, deletedAgentRuntimeThreadIds;
 import auroraopencode.attachmentstore : AttachmentStore, AttachmentHydrationCache;
@@ -20,6 +20,7 @@ public struct RestoredHistory
     ChatMessage[] messages;
     string error;
     bool hasOlder;
+    bool recoveredFromBackup;
 }
 
 public struct LegacySnapshot
@@ -82,6 +83,65 @@ public size_t threadFileSize(string directory, string id)
 {
     try return getSize(historyFilePath(directory, id));
     catch (Exception) return 0;
+}
+
+private ChatMessage[] parseThreadMessages(string directory, string path)
+{
+    const data = readText(path);
+    size_t messagesPos;
+    if (!findMessagesArray(data, messagesPos))
+        throw new Exception("Conversation messages are missing or invalid");
+    auto attachments = AttachmentStore(buildPath(directory, "attachments"));
+    auto cache = new AttachmentHydrationCache();
+    ChatSession detached;
+    if (!decodeStreamedMessages(data, messagesPos, detached, attachments, cache))
+        throw new Exception("Conversation messages are missing or invalid");
+    return detached.messages;
+}
+
+private bool messageIdsSuffix(const(ChatMessage)[] tail, const(ChatMessage)[] full)
+{
+    if (!tail.length) return true;
+    if (full.length < tail.length) return false;
+    const offset = full.length - tail.length;
+    foreach (i, ref message; tail)
+        if (!message.id.length || message.id != full[offset + i].id)
+            return false;
+    return true;
+}
+
+private void repairThreadFileFromBackup(string path, string backupPath)
+{
+    try
+    {
+        const complete = readText(backupPath);
+        // Keep the verified complete backup copy while replacing the truncated
+        // live file with it.
+        preserveBackupOnNextWrite(path);
+        writeFileAtomically(path, complete);
+    }
+    catch (Exception) {}
+}
+
+/// A save interrupted by an app close could write only a bounded preview tail
+/// over the complete thread file. The atomic writer keeps the previous file as
+/// `.bak`, so when the live messages are a strict suffix of a longer backup the
+/// backup is the complete history and the live file is repaired from it.
+private void recoverTruncatedThread(string directory, string path,
+    ref RestoredHistory result)
+{
+    try
+    {
+        const backupPath = path ~ ".bak";
+        if (!exists(backupPath) || getSize(backupPath) <= getSize(path)) return;
+        auto backup = parseThreadMessages(directory, backupPath);
+        if (!backup.length || backup.length <= result.messages.length) return;
+        if (!messageIdsSuffix(result.messages, backup)) return;
+        repairThreadFileFromBackup(path, backupPath);
+        result.messages = backup;
+        result.recoveredFromBackup = true;
+    }
+    catch (Exception) {}
 }
 
 private bool usableIndex(ref JSONValue value)
@@ -223,17 +283,8 @@ public RestoredHistory readThreadHistory(string directory, string id)
     {
         const path = historyFilePath(directory, id);
         if (!exists(path)) throw new Exception("Conversation file is missing");
-        const data = readText(path);
-        size_t messagesPos;
-        if (!findMessagesArray(data, messagesPos))
-            throw new Exception("Conversation messages are missing or invalid");
-        auto attachments = AttachmentStore(buildPath(directory, "attachments"));
-        auto cache = new AttachmentHydrationCache();
-        ChatSession detached; detached.id = id;
-        if (!decodeStreamedMessages(data, messagesPos, detached, attachments,
-            cache))
-            throw new Exception("Conversation messages are missing or invalid");
-        result.messages = detached.messages;
+        result.messages = parseThreadMessages(directory, path);
+        recoverTruncatedThread(directory, path, result);
     }
     catch (Exception error) { result.error = error.msg; }
     return result;
@@ -345,6 +396,48 @@ public RestoredHistory readThreadHistoryPreview(string directory, string id,
     {
         const path = historyFilePath(directory, id);
         if (!exists(path)) return result;
+        result = readHistoryPreviewFile(directory, path, id, activeLeafId,
+            maxMessages);
+        const backupPath = path ~ ".bak";
+        if (!exists(backupPath) || getSize(backupPath) <= getSize(path))
+            return result;
+        auto backup = readHistoryPreviewFile(directory, backupPath, id,
+            activeLeafId, maxMessages);
+        if (!backup.messages.length) return result;
+        if (!backupPreviewCompletes(result.messages, backup)) return result;
+        if (!backup.hasOlder && backup.messages.length <= result.messages.length)
+            return result;
+        // The live file was a bounded preview tail of this complete backup.
+        repairThreadFileFromBackup(path, backupPath);
+        result = backup;
+        result.recoveredFromBackup = true;
+        return result;
+    }
+    catch (Exception) {}
+    return result;
+}
+
+private bool backupPreviewCompletes(const(ChatMessage)[] primary,
+    ref const(RestoredHistory) backup)
+{
+    if (!backup.messages.length) return false;
+    if (!primary.length) return true;
+    if (backup.messages.length < primary.length) return false;
+    if (primary[$ - 1].id != backup.messages[$ - 1].id) return false;
+    const offset = backup.messages.length - primary.length;
+    foreach (i, ref message; primary)
+        if (!message.id.length || message.id != backup.messages[offset + i].id)
+            return false;
+    return true;
+}
+
+private RestoredHistory readHistoryPreviewFile(string directory, string path,
+    string id, string activeLeafId, size_t maxMessages)
+{
+    RestoredHistory result;
+    if (maxMessages == 0) return result;
+    try
+    {
         const fileSize = getSize(path);
         enum size_t initialWindow = 1024 * 1024;
         enum size_t secondWindow = 4 * 1024 * 1024;

@@ -67,7 +67,17 @@ int main()
     while (root.startupPendingForTesting() && MonoTime.currTime < ready)
     { window.onNativeTick(0.01); Thread.sleep(2.msecs); }
     assert(!root.startupPendingForTesting());
-    while (root.hiddenHistoryCountForTesting()) root.loadOlderHistoryForTesting();
+    const loadDeadline = MonoTime.currTime + 10.seconds;
+    while ((root.hiddenHistoryCountForTesting() || root.historyPendingForTesting()) &&
+        MonoTime.currTime < loadDeadline)
+    {
+        if (root.hiddenHistoryCountForTesting()) root.loadOlderHistoryForTesting();
+        window.onNativeTick(0.02);
+        root.projectTranscriptForTesting();
+        Thread.sleep(2.msecs);
+    }
+    assert(!root.hiddenHistoryCountForTesting() && !root.historyPendingForTesting(),
+        "saved tool history did not load completely");
     root.projectTranscriptForTesting(); root.scrollToForTesting(0);
     assert(driver.paint());
     assert(root.toolDetailsForTesting(false) == 180);
