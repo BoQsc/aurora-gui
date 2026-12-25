@@ -83,6 +83,42 @@ int main()
     assert(root.taskStatusForTesting() == "completed" &&
         root.sendButtonTextForTesting() != "Continue",
         "A finished plan required Continue after the answer finished");
+    // A paused goal whose turn was interrupted still offers the explicit
+    // Continue control, and pressing it must resume the cut-short turn while
+    // leaving the goal paused (the rebuild-resume contract). Offering Continue
+    // that silently refuses the click was the reported "unable to press
+    // continue" in a paused-goal conversation.
+    root.newChatForTesting();
+    root.addConversationForTesting(["user", "assistant"],
+        ["Finish the cached investigation.", "Partial work is done."]);
+    const pausedIndex = root.currentSessionForTesting();
+    root.setGoalForTesting("Finish the cached investigation.", "paused");
+    root.setTaskStateForTesting("Finish the cached investigation.", "active",
+        "required");
+    root.applyPlanForTesting(
+        `{"plan":[{"step":"Finish the remaining checks","status":"in_progress"}]}`);
+    root.setSessionTurnStatusForTesting(pausedIndex, "interrupted");
+    // Rebuild the transcript after the state changed so the reply pill is
+    // recomputed from the same path the restored conversation uses.
+    root.setMessageTimeForTesting(1, "21:25");
+    window.onNativeTick(0.02);
+    assert(root.sessionCanContinueForTesting(),
+        "An interrupted turn with a paused goal lost its Continue affordance");
+    assert(root.sendButtonTextForTesting() == "Continue",
+        "The idle Send button did not offer Continue for the interrupted turn");
+    assert(root.lastAssistantBubbleSecondaryActionForTesting() == "Continue",
+        "The reply pill did not offer Continue for the interrupted turn");
+    const pausedBefore = root.sessionMessageCountForTesting(pausedIndex);
+    root.clickSendButtonForTesting();
+    assert(root.sessionMessageCountForTesting(pausedIndex) > pausedBefore,
+        "Pressing Continue did not resume the interrupted turn of a paused goal");
+    assert(root.messageContentForTesting(pausedBefore)
+            .indexOf("Continuation request: resume the current task") >= 0,
+        "Continue did not append the state-aware continuation instruction");
+    assert(root.goalStatusForTesting() == "paused",
+        "Continuing the interrupted turn resurrected the paused goal");
+    writeln("PASS an interrupted turn with a paused goal offers and accepts Continue");
+
     writeln("PASS recorded plan work offers Continue; a finished answer needs none");
     return 0;
 }

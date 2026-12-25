@@ -30313,7 +30313,12 @@ private void pollButtonSuggestionRequest()
         // A paused goal must not be resumed by an automatic or continuation
         // turn. The durable checkpoint preserves it until the user resumes it;
         // continuing here was producing repeated, near-identical status turns.
-        if (session.goalStatus == "paused") return false;
+        // An interrupted or failed turn is the exception: the explicit Continue
+        // control resumes the cut-short turn while the goal stays paused (the
+        // same contract as the rebuild resume), instead of offering a control
+        // that silently does nothing.
+        if (session.goalStatus == "paused" && !sessionTurnIncomplete(sessionIndex))
+            return false;
 
         // A human continuation is a fresh attempt. The stop already proved the
         // previous batch unproductive, so resume with a new repeat budget
