@@ -1,7 +1,7 @@
 module startup_responsiveness_contracts;
 
 import aurora;
-import auroraopencode.appui : OpenCodeRoot;
+import auroraopencode.appui : OpenCodeRoot, startStartupRestorePreload;
 import auroraopencode.core : opencodeTheme, setOpencodeStateDirectoryForTesting;
 import core.sync.semaphore : Semaphore;
 import core.thread : Thread;
@@ -12,6 +12,36 @@ import std.stdio : writeln;
 
 int main()
 {
+    {
+        const preloadState = absolutePath("startup-preload-state");
+        mkdirRecurse(buildPath(preloadState, "threads"));
+        write(buildPath(preloadState, "settings.json"),
+            `{"baseUrl":"http://127.0.0.1:9","apiKey":"fixture","model":"fixture","toolsEnabled":false}`);
+        write(buildPath(preloadState, "threads.index.json"),
+            `{"version":2,"current":0,"currentId":"preload-chat","sessions":[{"id":"preload-chat","title":"Preload chat","activeLeafId":"m1"}]}`);
+        write(buildPath(preloadState, "threads", "preload-chat.json"),
+            `{"messages":[{"id":"m1","role":"assistant","content":"Preloaded answer"}]}`);
+        setOpencodeStateDirectoryForTesting(preloadState);
+        auto preload = startStartupRestorePreload();
+        WindowOptions options; options.width = 900; options.height = 600;
+        options.renderer = RendererPreference.software;
+        auto window = new GuiWindow(options, opencodeTheme());
+        auto root = new OpenCodeRoot(window, preload);
+        window.setRoot(root);
+        auto driver = new UiTestDriver(window);
+        const started = MonoTime.currTime;
+        const ready = started + 5.seconds;
+        while (root.startupPendingForTesting() && MonoTime.currTime < ready)
+        { window.onNativeTick(0.01); Thread.sleep(2.msecs); }
+        const elapsed = (MonoTime.currTime - started).total!"msecs";
+        assert(!root.startupPendingForTesting(), "Prestarted restore never completed");
+        assert(elapsed < 1000, "Prestarted restore stalled the startup path");
+        assert(root.lastAssistantContentForTesting() == "Preloaded answer");
+        assert(driver.paint());
+        writeln("PASS prestarted restore adopted saved history in ", elapsed, " ms");
+        root.shutdownClient();
+        window.close();
+    }
     const state = absolutePath("startup-responsive-state");
     mkdirRecurse(state);
     write(buildPath(state, "settings.json"),

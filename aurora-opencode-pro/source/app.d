@@ -2,7 +2,8 @@ module app;
 
 import aurora;
 import auroraopencode.appicon : applicationIconPath;
-import auroraopencode.appui : OpenCodeRoot, commandLineConversationsProjectName;
+import auroraopencode.appui : OpenCodeRoot, startStartupRestorePreload,
+    commandLineConversationsProjectName;
 import auroraopencode.core : opencodeTheme;
 import auroraopencode.crashguard : installCrashHandler, runGuarded,
     runResolveCrashMode;
@@ -677,6 +678,7 @@ private int runApp(string[] args)
         FreeConsole();
     }
 
+    auto startupPreload = startStartupRestorePreload();
     WindowOptions options;
     options.title = "Aurora OpenCode";
     options.width = 1200;
@@ -720,7 +722,7 @@ private int runApp(string[] args)
             framebuffer.height.to!string ~ " framebuffer, dpi " ~
             native.displayScale().dpiX.to!string);
     }
-    auto root = new OpenCodeRoot(window);
+    auto root = new OpenCodeRoot(window, startupPreload);
     window.setRoot(root);
     logInfo("startup: ui built in " ~ to!string((MonoTime.currTime -
         startupBegan).total!"msecs") ~ " ms");

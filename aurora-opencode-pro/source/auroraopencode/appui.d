@@ -15102,6 +15102,80 @@ public struct AgentSessionInfo
     string turnId;
 }
 
+/// Start reading the persisted conversation bundle before the window exists.
+/// Window and renderer construction take long enough to hide most of the
+/// restore read behind it instead of paying both costs in sequence.
+public final class StartupRestorePreload
+{
+    private ConversationRepository _reader;
+    private ConversationRepository _journalOwner;
+    private RepositoryRuntime _runtime;
+    private RestoreBundle _bundle;
+    private MonoTime _started;
+    private MonoTime _finished;
+    private bool _done;
+
+    this(string directory)
+    {
+        _started = MonoTime.currTime;
+        _reader = new ConversationRepository();
+        _journalOwner = new ConversationRepository();
+        _runtime = new RepositoryRuntime(_journalOwner,
+            buildPath(directory, "runtime-events.jsonl"));
+        const accepted = _reader.submit(delegate() {
+            RestoreBundle bundle;
+            try bundle = readRestoreBundle(directory, _runtime);
+            catch (Throwable error) { bundle.journalError = error.msg; }
+            synchronized (this)
+            {
+                _bundle = bundle;
+                _finished = MonoTime.currTime;
+                _done = true;
+            }
+        });
+        if (!accepted)
+        {
+            _bundle.journalError =
+                "Conversation loader is closed or at capacity.";
+            _finished = MonoTime.currTime;
+            _done = true;
+        }
+    }
+
+    bool ready()
+    {
+        synchronized (this) return _done;
+    }
+
+    RestoreBundle take()
+    {
+        RestoreBundle bundle;
+        synchronized (this)
+        {
+            bundle = _bundle;
+            _bundle = RestoreBundle.init;
+        }
+        return bundle;
+    }
+
+    long elapsedMillis()
+    {
+        synchronized (this)
+            return cast(long) (_finished - _started).total!"msecs";
+    }
+
+    void close()
+    {
+        if (_reader !is null) _reader.close();
+        if (_journalOwner !is null) _journalOwner.close();
+    }
+}
+
+public StartupRestorePreload startStartupRestorePreload()
+{
+    return new StartupRestorePreload(opencodeStateDirectory());
+}
+
 public final class OpenCodeRoot : VBox
 {
     private GuiWindow _window;
@@ -15114,6 +15188,7 @@ public final class OpenCodeRoot : VBox
     private FileContextStore _fileContext;
     // <<< filecontext:end
     private ConversationRepository _snapshotRepository;
+    private StartupRestorePreload _startupPreload;
     private PreferenceWriter!Settings _settingsWriter;
     private PreferenceWriter!ProjectState _projectsWriter;
     private bool[string] _dirtyThreads;
@@ -16318,11 +16393,12 @@ private string _suggestExcludeId;
         }
     }
 
-    this(GuiWindow window)
+    this(GuiWindow window, StartupRestorePreload startupPreload = null)
     {
         promoteUiThread();
         super(0);
         _window = window;
+        _startupPreload = startupPreload;
         _window.applicationService = &serviceExecution;
         _window.onCloseRequested = &requestWindowClose;
         _window.afterPaintSubmitted = &recordLatencyPaint;
@@ -16454,7 +16530,30 @@ private string _suggestExcludeId;
     private string _restoreError;
 
     private bool snapshotParseDone()
-    { synchronized (this) return _snapshotParseDone; }
+    {
+        auto preload = _startupPreload;
+        if (preload !is null && preload.ready())
+        {
+            RestoreBundle bundle = preload.take();
+            const preloadMs = preload.elapsedMillis();
+            bool adopted;
+            synchronized (this)
+            {
+                if (_startupPreload is preload)
+                {
+                    _startupPreload = null;
+                    _restoreBundle = bundle;
+                    _snapshotParseDone = true;
+                    adopted = true;
+                }
+            }
+            preload.close();
+            if (adopted)
+                logInfo("startup: snapshot preload ready in " ~
+                    to!string(preloadMs) ~ " ms");
+        }
+        synchronized (this) return _snapshotParseDone;
+    }
 
     /**
      * Parse the persisted conversations and wire the restored selection into
@@ -17837,6 +17936,11 @@ private string _suggestExcludeId;
     /// Test-only / shutdown hook: release the shared network session.
     public void shutdownClient()
     {
+        if (_startupPreload !is null)
+        {
+            _startupPreload.close();
+            _startupPreload = null;
+        }
         // Only the commands that asked to stop with the app are terminated. A
         // live server started from a launcher keeps serving after the window
         // closes: closing Aurora must never take a service down by accident.
@@ -37325,6 +37429,11 @@ private void pollButtonSuggestionRequest()
     /// profiles, index files, required conversations and the unfolded journal.
     private void startSnapshotPreparse()
     {
+        if (_startupPreload !is null)
+        {
+            synchronized (this) _snapshotParseDone = false;
+            return;
+        }
         const directory = opencodeStateDirectory();
         auto runtime = _runtime;
         auto wake = _window.serviceWake();
