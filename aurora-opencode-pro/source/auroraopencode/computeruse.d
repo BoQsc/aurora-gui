@@ -2592,7 +2592,11 @@ version (Windows)
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         if (IsIconic(hwnd) != 0) ShowWindow(hwnd, SW_RESTORE);
         if (IsIconic(hwnd) != 0) return false;
-        Thread.sleep(msecs(60)); // let the restored window paint its content
+        // Return as soon as the restored window is actually visible instead of
+        // sleeping a fixed interval before every minimized-window capture.
+        const deadline = MonoTime.currTime + msecs(80);
+        while (!IsWindowVisible(hwnd) && MonoTime.currTime < deadline)
+            Thread.sleep(msecs(2));
         return true;
     }
 
@@ -3075,6 +3079,24 @@ version (Windows)
         if (attached) AttachThreadInput(fgThread, thisThread, 0);
     }
 
+    /// Wait until `hwnd` (or a top-level ancestor) owns the foreground, returning
+    /// the moment it does instead of sleeping a fixed interval. Bounded, so a
+    /// foreground refusal still reports promptly.
+    private bool waitForForeground(void* hwnd, long timeoutMs = 250)
+    {
+        if (hwnd is null) return false;
+        const deadline = MonoTime.currTime + msecs(timeoutMs);
+        while (true)
+        {
+            auto foreground = GetForegroundWindow();
+            if (foreground is hwnd ||
+                (foreground !is null && GetAncestor(foreground, 2) is hwnd))
+                return true;
+            if (MonoTime.currTime >= deadline) return false;
+            Thread.sleep(msecs(5));
+        }
+    }
+
     /// Top-level window under a desktop point.
     private void* rootWindowAt(int x, int y)
     {
@@ -3150,7 +3172,7 @@ version (Windows)
         {
             forceForeground(hwnd);
             activated = true;
-            Thread.sleep(msecs(60));
+            waitForForeground(hwnd);
         }
         auto foreground = GetForegroundWindow();
         if (foreground !is hwnd && GetAncestor(foreground, 2) !is hwnd)
@@ -3246,7 +3268,7 @@ version (Windows)
         if (GetForegroundWindow() !is target)
         {
             forceForeground(target);
-            Thread.sleep(msecs(60));
+            waitForForeground(target);
         }
         if (!moveCursor(x, y)) return null;
         Thread.sleep(msecs(30)); // let the pointer settle before the press
@@ -3914,7 +3936,7 @@ version (Windows)
                 const pointerShown = showPointerOnWindow(hwnd);
                 commitInputTarget(hwnd, "focus \"" ~
                     (title.length ? title : app) ~ "\"");
-                Thread.sleep(msecs(150));
+                waitForForeground(hwnd, 400);
                 auto foreground = GetForegroundWindow();
                 if (foreground !is hwnd && GetAncestor(foreground, 2) !is hwnd)
                     return failedResult("Error: the requested window could not be focused. Inspect the current screen before retrying.");
@@ -4029,7 +4051,7 @@ version (Windows)
             if (!virtualPointerActive)
             {
                 forceForeground(hwnd);
-                Thread.sleep(msecs(60));
+                waitForForeground(hwnd);
             }
             namedTarget = hwnd;
             auto root = GetAncestor(WindowFromPoint2(x, y), 2);
@@ -4153,7 +4175,7 @@ version (Windows)
         if (!virtualPointerActive && GetForegroundWindow() !is target)
         {
             forceForeground(target);
-            Thread.sleep(msecs(60));
+            waitForForeground(target);
         }
         if (GetAncestor(WindowFromPoint2(x, y), 2) !is target)
             return failedResult("Error: drag start does not match the target window. Nothing was dragged.");

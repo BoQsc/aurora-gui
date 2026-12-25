@@ -214,6 +214,7 @@ string[] requiredEvidence(const ref ChatSession session)
     import auroraopencode.goalmode : goalContinuationActive;
     const edited = turnHasArtifactEdit(session);
     if (!edited && !goalContinuationActive(session) &&
+        session.verificationStatus != "required" &&
         (session.contract.intent == "analysis" || session.contract.currentIntent == "analysis")) return null;
     const current = latestTaskRequestForEvidence(session);
     const outcome = session.contract.requestedOutcome.length ? session.contract.requestedOutcome : session.objective;

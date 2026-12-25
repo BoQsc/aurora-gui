@@ -38,6 +38,7 @@ provider_harnesses = {
     'actor_recovery_contracts': 'test_actor_recovery.py',
     'operation_dispatch_transport': 'test_operation_dispatch.py',
     'stop_admission_contracts': 'test_stop_admission.py',
+    'input_recovery_ui_contracts': 'test_input_recovery.py',
 }
 parser = argparse.ArgumentParser()
 parser.add_argument('--release', action='store_true', help='Measure optimized fixtures using release compiler flags')

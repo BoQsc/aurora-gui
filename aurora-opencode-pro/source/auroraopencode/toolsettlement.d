@@ -313,11 +313,15 @@ bool advanceToolTaskState(ref ChatSession session, const ref ToolSettlement sett
     // research intent kept the read-only exemption off, so an informational
     // request that ran one failing check became "verification required" with
     // no pending check to repair and no accepted check to earn.
-    const observation = (!session.contract.id.length && !session.goal.length) ||
+    // A passed verification is an accepted receipt for work already done; a
+    // later failing check must revoke it instead of being filed as a read-only
+    // investigation that merely reproduced a failure.
+    const observation = session.verificationStatus != "passed" && (
+        (!session.contract.id.length && !session.goal.length) ||
         (["analysis", "clarification", "conversation"].canFind(session.contract.intent) &&
          ["analysis", "clarification", "conversation"].canFind(session.contract.currentIntent)) ||
         (["analysis", "clarification", "conversation"].canFind(session.contract.currentIntent) &&
-         !turnHasArtifactEdit(session));
+         !turnHasArtifactEdit(session)));
     if (!prose && ((event.workspaceChanged && (!observation || event.workspaceEffect != "unknown" ||
             observedWorkspaceMutation(settled.message))) ||
         isSubstantiveMutation(event.toolName, settled.message.failed,

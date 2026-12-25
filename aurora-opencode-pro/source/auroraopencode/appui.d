@@ -16499,8 +16499,11 @@ private string _suggestExcludeId;
         phase("session list/header");
         _client.fetchModels();
         _input.requestFocus();
-        prepareResumeAfterCrash();
-        recoverInvalidInputPause();
+        // Cold thread reads are queued on the snapshot worker instead of
+        // blocking this tick: reading whole conversation files on the window
+        // thread was the stall that kept the restored window from appearing at
+        // once. The restart decision runs as soon as that history lands.
+        scheduleResumeRecovery();
         phase("finish");
     }
 
@@ -16955,6 +16958,78 @@ private string _suggestExcludeId;
                 _current < cast(int) _sessions.length
                 ? _sessions[_current].id : "none") ~ " continuing=" ~ queued);
         recoverQuickTitles();
+    }
+
+    /// True while the restart decision is waiting for cold thread reads
+    /// queued on the snapshot worker.
+    private bool _resumeRecoveryPending;
+
+    /// Queue the cold conversation reads the restart decision needs, then run
+    /// the decision once they land. Never reads a whole conversation file on
+    /// the window thread: that blocked the first frames after the window came
+    /// to the foreground for every running or goal-active chat.
+    private void scheduleResumeRecovery()
+    {
+        bool waiting;
+        void need(int index)
+        {
+            if (index < 0 || index >= cast(int) _sessions.length) return;
+            const id = _sessions[index].id;
+            if (!id.length || _sessions[index].messages.length > 0) return;
+            if ((id in _threadLoadErrors) !is null) return;
+            if (ensureThreadLoaded(index)) return;
+            requestThreadLoad(index, true);
+            if ((id in _threadLoadsPending) !is null ||
+                (id in _threadPreviewPending) !is null)
+                waiting = true;
+        }
+        foreach (i, ref session; _sessions)
+            if (session.turnStatus == "running" || goalActive(session))
+                need(cast(int) i);
+        // A rebuild or crash note names the conversation it interrupted.
+        try
+        {
+            const notePath = buildPath(opencodeStateDirectory(),
+                "restart-resume.json");
+            if (exists(notePath))
+            {
+                auto note = parseJSON(readText(notePath));
+                if (auto field = "session" in note.object)
+                    if (field.type == JSONType.string)
+                        foreach (i, ref session; _sessions)
+                            if (session.id == field.str)
+                            {
+                                need(cast(int) i);
+                                break;
+                            }
+            }
+        }
+        catch (Exception) {}
+        // The active-turn marker can name a session without a running status.
+        try
+        {
+            const markerPath = activeTurnMarkerPath();
+            if (exists(markerPath))
+            {
+                const marker = readText(markerPath).strip;
+                if (marker.length && marker != "active")
+                    foreach (i, ref session; _sessions)
+                        if (session.id == marker)
+                        {
+                            need(cast(int) i);
+                            break;
+                        }
+            }
+        }
+        catch (Exception) {}
+        if (waiting)
+        {
+            _resumeRecoveryPending = true;
+            return;
+        }
+        _resumeRecoveryPending = false;
+        prepareResumeAfterCrash();
+        recoverInvalidInputPause();
     }
 
     /// Whether the rebuild ledger still names work the helper owns. A launch
@@ -36631,7 +36706,7 @@ private void pollButtonSuggestionRequest()
         {
             if ((id in _threadPreviewPending) !is null) return;
             _threadPreviewPending[id] = true;
-            updateStatus("Loading conversation…");
+            if (index == _current) updateStatus("Loading conversation…");
             if (!_snapshotRepository.submit(delegate() {
                 HistoryResult result;
                 result.id = id;
@@ -36650,25 +36725,11 @@ private void pollButtonSuggestionRequest()
             }
             return;
         }
-        if (!_sessions[index].messages.length)
-        {
-            auto preview = readThreadHistoryPreview(directory, id,
-                leafId, messageHistoryPageSize);
-            if (preview.messages.length)
-            {
-                _sessions[index].messages = preview.messages;
-                invalidateGraphCache();
-                _threadPreviewLoaded[id] = true;
-                if (giant && !fullHistory)
-                {
-                    _threadLazyPaged[id] = true;
-                    lazyPaged = true;
-                    if (preview.hasOlder) _threadLazyHasOlder[id] = true;
-                    else _threadLazyHasOlder.remove(id);
-                    return;
-                }
-            }
-        }
+        // The preview tail read used to happen synchronously right here on the
+        // window thread for every non-giant conversation. That stalled window
+        // activation and chat switching while the file was parsed. The full
+        // read below runs on the snapshot worker, so nothing touches disk on
+        // the UI thread.
         if (giant && !fullHistory && lazyPaged) return;
         _threadLoadsPending[id] = true;
         // Large reads share the snapshot owner, never the intent/effect queue.
@@ -38556,6 +38617,12 @@ private void pollButtonSuggestionRequest()
         drainEmergency();
         runOverseer();
         drainHistoryResults();
+        // A deferred restart decision runs once the cold history it reads has
+        // landed on the snapshot worker, never by blocking the window thread.
+        if (_resumeRecoveryPending && !_startupLoadPending &&
+            _threadLoadsPending.length == 0 &&
+            _threadPreviewPending.length == 0)
+            scheduleResumeRecovery();
         // Apply a parent-link repair whose journal read landed after the
         // conversation was loaded. The read runs on the snapshot owner, so the
         // load itself never waits for the journal.

@@ -1365,16 +1365,20 @@ else version (Windows)
                         if (sleepMs > 0)
                         {
                             if (sleepMs > 20) sleepMs = 20;
-                            // QS_INPUT wakes keyboard/pointer input. The separate
-                            // event wakes worker results without posting a window
-                            // message, so a busy producer cannot flood the UI
-                            // message queue above input or starve paint.
+                            // QS_INPUT wakes keyboard/pointer input; QS_PAINT
+                            // and QS_POSTMESSAGE wake a restore/activation or a
+                            // posted invalidation immediately instead of waiting
+                            // out the frame deadline. The separate event wakes
+                            // worker results without posting a window message,
+                            // so a busy producer cannot flood the UI message
+                            // queue above input or starve paint.
                             HANDLE serviceEvent = _serviceSignal is null ? null :
                                 _serviceSignal.event;
                             const DWORD waitResult = MsgWaitForMultipleObjectsEx(
                                 serviceEvent is null ? 0 : 1,
                                 serviceEvent is null ? null : &serviceEvent, sleepMs,
-                                QS_INPUT, MWMO_INPUTAVAILABLE);
+                                QS_INPUT | QS_PAINT | QS_POSTMESSAGE,
+                                MWMO_INPUTAVAILABLE);
                             if (!_closed && waitResult == WAIT_OBJECT_0 &&
                                 serviceEvent !is null)
                                 _servicePending = true;
