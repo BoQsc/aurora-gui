@@ -15193,6 +15193,54 @@ private static bool samePresentationArray(T)(const(T)[] a, const(T)[] b) nothrow
     return a.length == 0 || a.ptr is b.ptr;
 }
 
+private static bool sameToolCallIdentity(ref const OpenCodeToolCall a,
+    ref const OpenCodeToolCall b) nothrow @nogc
+{
+    return samePresentationSlice(a.id, b.id) &&
+        samePresentationSlice(a.name, b.name) &&
+        samePresentationSlice(a.arguments, b.arguments);
+}
+
+// Retained bubble keys duplicate these arrays to freeze them against live
+// mutation, so the array headers differ while each element's immutable slices
+// still identify its content in O(1).
+private static bool sameToolCallsIdentity(const(OpenCodeToolCall)[] a,
+    const(OpenCodeToolCall)[] b) nothrow @nogc
+{
+    if (a.length != b.length) return false;
+    foreach (i; 0 .. a.length)
+        if (!sameToolCallIdentity(a[i], b[i])) return false;
+    return true;
+}
+
+private static bool sameImageIdentity(ref const ChatImageAttachment a,
+    ref const ChatImageAttachment b) nothrow @nogc
+{
+    return samePresentationSlice(a.mimeType, b.mimeType) &&
+        samePresentationSlice(a.base64Data, b.base64Data) &&
+        samePresentationSlice(a.name, b.name) &&
+        samePresentationSlice(a.blob, b.blob) &&
+        samePresentationSlice(a.error, b.error) &&
+        samePresentationSlice(a.originalBlob, b.originalBlob) &&
+        samePresentationSlice(a.originalMimeType, b.originalMimeType) &&
+        a.normalizationVersion == b.normalizationVersion &&
+        a.originalDetail == b.originalDetail &&
+        a.width == b.width &&
+        a.height == b.height &&
+        a.originalWidth == b.originalWidth &&
+        a.originalHeight == b.originalHeight &&
+        samePresentationSlice(a.sourcePath, b.sourcePath);
+}
+
+private static bool sameImagesIdentity(const(ChatImageAttachment)[] a,
+    const(ChatImageAttachment)[] b) nothrow @nogc
+{
+    if (a.length != b.length) return false;
+    foreach (i; 0 .. a.length)
+        if (!sameImageIdentity(a[i], b[i])) return false;
+    return true;
+}
+
 private static bool sameChatMessageIdentity(ref const ChatMessage a,
     ref const ChatMessage b) nothrow @nogc
 {
@@ -15209,7 +15257,7 @@ private static bool sameChatMessageIdentity(ref const ChatMessage a,
         a.completionTokens == b.completionTokens &&
         a.totalTokens == b.totalTokens &&
         a.tokensPerSecondTenths == b.tokensPerSecondTenths &&
-        samePresentationArray(a.toolCalls, b.toolCalls) &&
+        sameToolCallsIdentity(a.toolCalls, b.toolCalls) &&
         samePresentationSlice(a.toolCallId, b.toolCallId) &&
         samePresentationSlice(a.toolName, b.toolName) &&
         samePresentationSlice(a.toolArgs, b.toolArgs) &&
@@ -15218,7 +15266,7 @@ private static bool sameChatMessageIdentity(ref const ChatMessage a,
         samePresentationSlice(a.toolDiff, b.toolDiff) &&
         a.toolElapsedMs == b.toolElapsedMs &&
         a.workedSeconds == b.workedSeconds &&
-        samePresentationArray(a.images, b.images) &&
+        sameImagesIdentity(a.images, b.images) &&
         samePresentationSlice(a.attachmentsJson, b.attachmentsJson) &&
         samePresentationArray(a.retiredImages, b.retiredImages) &&
         samePresentationSlice(a.id, b.id) &&
@@ -15400,6 +15448,7 @@ public final class OpenCodeRoot : VBox
         size_t index, position, total;
         int sessionIndex;
         bool latest, hideHunkHeaders, groupSameAction;
+        bool compactBottom;
         // experimental: reactive paragraph - participates in the retained-row
         // key so flipping the switch re-renders the transcript instead of
         // keeping bubbles cached in their old shape.
@@ -15420,12 +15469,18 @@ public final class OpenCodeRoot : VBox
                 search == rhs.search &&
                 workspace == rhs.workspace &&
                 dayHeading == rhs.dayHeading &&
+                compactBottom == rhs.compactBottom &&
                 sameChatMessageIdentity(message, rhs.message);
         }
     }
     private StableRowCache!(MessageBubble, BubbleVersion) _bubbleCache;
     private StableRowCache!(DeferredTranscriptRow, BubbleVersion) _deferredRows;
     private StableRowCache!(TurnNest, BubbleVersion[]) _settledNests;
+    private ulong _bubbleCacheMisses, _deferredCacheMisses, _nestCacheMisses;
+    public ulong[] cacheMissesForTesting() const
+    {
+        return [_bubbleCacheMisses, _deferredCacheMisses, _nestCacheMisses];
+    }
     // Precomputed per-message day divider text for the current transcript path.
     private string[size_t] _messageDayHeadings;
     private IntroOverlay _introOverlay;
@@ -22454,31 +22509,6 @@ private string _suggestExcludeId;
                     ++slot;
                     continue;
                 }
-                MessageBubble replyBubble;
-                if (_streamBubble !is null &&
-                    _streamBubble.messageIndex() == cast(int) index)
-                {
-                    // Re-add the live reply instead of a fresh bubble so a
-                    // rebuild during streaming does not drop in-flight text.
-                    replyBubble = _streamBubble;
-                    if (siblingVersions.total(index) > 1)
-                    {
-                        replyBubble.setVersionInfo(cast(int) siblingVersions.position(index) + 1,
-                            cast(int) siblingVersions.total(index), versionAction(index, -1),
-                            versionAction(index, +1));
-                        // Even a replacement waiting for its first token must
-                        // expose the arrow back to the preserved response.
-                        replyBubble.setHidden(false);
-                    }
-                }
-                else
-                {
-                    const buildStarted = MonoTime.currTime;
-                    replyBubble = buildMessageBubble(index, message,
-                        latestAssistantIndex, siblingVersions, thinkingText[slot]);
-                    bubbleBuildUs += (MonoTime.currTime - buildStarted).total!"usecs";
-                }
-                _messageColumn.add(replyBubble);
                 // This round's own tool results, in the order the model
                 // requested them: the round's prose is followed by its own
                 // collapsible action group, so a multi-round turn reads as
@@ -22501,7 +22531,50 @@ private string _suggestExcludeId;
                 }
                 const followsCompactAction = childSlots.length > 0 ||
                     slot == liveHostSlot;
-                replyBubble.setCompactBottom(followsCompactAction);
+                MessageBubble replyBubble;
+                if (_streamBubble !is null &&
+                    _streamBubble.messageIndex() == cast(int) index)
+                {
+                    // Re-add the live reply instead of a fresh bubble so a
+                    // rebuild during streaming does not drop in-flight text.
+                    replyBubble = _streamBubble;
+                    if (siblingVersions.total(index) > 1)
+                    {
+                        replyBubble.setVersionInfo(cast(int) siblingVersions.position(index) + 1,
+                            cast(int) siblingVersions.total(index), versionAction(index, -1),
+                            versionAction(index, +1));
+                        // Even a replacement waiting for its first token must
+                        // expose the arrow back to the preserved response.
+                        replyBubble.setHidden(false);
+                    }
+                }
+                else if (path.length >= transcriptVirtualThreshold &&
+                    slot != liveHostSlot && followsCompactAction &&
+                    (message.content.length || message.reasoning.length))
+                {
+                    // Settled tool-request reasoning bubbles are just as
+                    // expensive as plain replies and can be offscreen on a
+                    // restored 300+ row page. Build their text only near the
+                    // viewport, like the plain deferred path above.
+                    const buildStarted = MonoTime.currTime;
+                    auto deferredRow = buildDeferredMessage(index, message,
+                        latestAssistantIndex, siblingVersions,
+                        thinkingText[slot], true);
+                    deferredBuildUs += (MonoTime.currTime - buildStarted).total!"usecs";
+                    _messageColumn.add(deferredRow);
+                }
+                else
+                {
+                    const buildStarted = MonoTime.currTime;
+                    replyBubble = buildMessageBubble(index, message,
+                        latestAssistantIndex, siblingVersions, thinkingText[slot]);
+                    bubbleBuildUs += (MonoTime.currTime - buildStarted).total!"usecs";
+                }
+                if (replyBubble !is null)
+                {
+                    _messageColumn.add(replyBubble);
+                    replyBubble.setCompactBottom(followsCompactAction);
+                }
                 if (followsCompactAction)
                 {
                     Insets nestPad;
@@ -22516,6 +22589,7 @@ private string _suggestExcludeId;
                         _settledNests.find(message.id, nestVersion);
                     if (nest is null)
                     {
+                        ++_nestCacheMisses;
                         nest = new TurnNest(nestPad);
                         const buildStarted = MonoTime.currTime;
                         addRoundToolRows(nest, message, childMessages, childIndices,
@@ -24628,7 +24702,8 @@ private void pollButtonSuggestionRequest()
     }
 
     private BubbleVersion bubblePresentation(size_t index, ref const ChatMessage message,
-        int latestAssistantIndex, SiblingVersions versions, string thinkingText)
+        int latestAssistantIndex, SiblingVersions versions, string thinkingText,
+        bool compactBottom = false)
     {
         BubbleVersion presentation;
         presentation.message = cast(ChatMessage) message;
@@ -24643,6 +24718,7 @@ private void pollButtonSuggestionRequest()
         presentation.thinking = thinkingText;
         presentation.search = _searchQuery;
         presentation.workspace = workspaceForSession(_current);
+        presentation.compactBottom = compactBottom;
         if (auto heading = index in _messageDayHeadings)
             presentation.dayHeading = *heading;
         return presentation;
@@ -24656,8 +24732,10 @@ private void pollButtonSuggestionRequest()
         int latest;
         SiblingVersions versions;
         string thinking;
+        bool compactBottom;
         this(OpenCodeRoot owner, size_t index, ref const ChatMessage message,
-            int latest, SiblingVersions versions, string thinking)
+            int latest, SiblingVersions versions, string thinking,
+            bool compactBottom = false)
         {
             this.owner = owner;
             this.index = index;
@@ -24667,11 +24745,12 @@ private void pollButtonSuggestionRequest()
             this.latest = latest;
             this.versions = versions;
             this.thinking = thinking;
+            this.compactBottom = compactBottom;
         }
         Widget create()
         {
             auto row = owner.buildMessageBubble(index, message, latest, versions, thinking);
-            row.setCompactBottom(false);
+            row.setCompactBottom(compactBottom);
             return row;
         }
         bool allowRelease(Widget row)
@@ -24712,11 +24791,14 @@ private void pollButtonSuggestionRequest()
 
     private DeferredTranscriptRow buildDeferredMessage(size_t index,
         ref const ChatMessage message, int latest, SiblingVersions versions,
-        string thinking = "")
+        string thinking = "", bool compactBottom = false)
     {
-        auto presentation = bubblePresentation(index, message, latest, versions, thinking);
+        auto presentation = bubblePresentation(index, message, latest, versions,
+            thinking, compactBottom);
         if (auto retained = _deferredRows.find(message.id, presentation)) return retained;
-        auto factory = new BubbleRowFactory(this, index, message, latest, versions, thinking);
+        ++_deferredCacheMisses;
+        auto factory = new BubbleRowFactory(this, index, message, latest, versions,
+            thinking, compactBottom);
         auto row = new DeferredTranscriptRow(&factory.create);
         row.messageIndex = cast(long) index;
         row.toolName = message.toolName;
@@ -24737,6 +24819,7 @@ private void pollButtonSuggestionRequest()
             versions, thinkingText);
         if (_bubbleCache !is null)
             if (auto retained = _bubbleCache.find(message.id, presentation)) return retained;
+        ++_bubbleCacheMisses;
         auto bubble = new MessageBubble();
         bubble.setRole(message.role);
         bubble.setContinuation(presentation.continuation);

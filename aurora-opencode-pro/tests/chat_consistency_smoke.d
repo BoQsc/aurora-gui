@@ -86,10 +86,17 @@ int main()
     }
     root.scrollTranscriptUpForTesting(200);
     const readerOffset = view.scrollY();
+    const maxBefore = view.maxScroll();
+    const heightBefore = view.contentHeight();
     root.streamContentForTesting("Another paragraph.\n\n");
     root.tickTree(0.02); driver.paint();
     assert(!root.followForTesting() && view.scrollY() == readerOffset,
-        "Streaming moved a reader looking at history");
+        "Streaming moved a reader looking at history: follow=" ~
+        to!string(root.followForTesting()) ~ " expected=" ~
+        to!string(readerOffset) ~ " now=" ~ to!string(view.scrollY()) ~
+        " max_before=" ~ to!string(maxBefore) ~ " height_before=" ~
+        to!string(heightBefore) ~ " max=" ~ to!string(view.maxScroll()) ~
+        " height=" ~ to!string(view.contentHeight()));
     root.scrollToForTesting(int.max);
     root.finishStreamForTesting();
     root.tickTree(0.02); driver.paint();

@@ -119,32 +119,58 @@ int main()
         root.appendToolMessageForTesting("read", toolOutput, args, 0, 0, "",
             12, callId, false);
     }
+    const coldMissesBefore = root.cacheMissesForTesting();
+    const coldAllocatedBefore = GC.allocatedInCurrentThread();
     const toolCold = MonoTime.currTime;
     root.addConversationForTesting(["assistant"],
         ["All tool rounds are complete and verified."]);
     const toolColdUs = micros(toolCold);
+    const toolColdAllocated = GC.allocatedInCurrentThread() - coldAllocatedBefore;
+    const coldMissesAfter = root.cacheMissesForTesting();
+    const toolColdMisses = [
+        coldMissesAfter[0] - coldMissesBefore[0],
+        coldMissesAfter[1] - coldMissesBefore[1],
+        coldMissesAfter[2] - coldMissesBefore[2]
+    ];
     assert(root.messageCountForTesting() == 120,
         "tool-round fixture did not create the measured 120-message page");
     long[] toolWarm;
     ulong[] toolAllocated;
+    ulong[][] toolMisses;
     foreach (_; 0 .. 5)
     {
         const allocatedBefore = GC.allocatedInCurrentThread();
+        const missesBefore = root.cacheMissesForTesting();
         const started = MonoTime.currTime;
         root.rebuildForTesting();
         toolWarm ~= micros(started);
         toolAllocated ~= GC.allocatedInCurrentThread() - allocatedBefore;
+        const missesAfter = root.cacheMissesForTesting();
+        toolMisses ~= [
+            missesAfter[0] - missesBefore[0],
+            missesAfter[1] - missesBefore[1],
+            missesAfter[2] - missesBefore[2]
+        ];
     }
     assert(driver.paint(), "tool-round transcript paint failed");
-    writeln("tool_rounds cold_us=", toolColdUs, " warm=", toolWarm,
+    writeln("tool_rounds cold_us=", toolColdUs,
+        " cold_allocated_bytes=", toolColdAllocated,
+        " cold_cache_misses=", toolColdMisses, " warm=", toolWarm,
         " allocated_bytes=", toolAllocated,
+        " cache_misses=", toolMisses,
         " messages=", root.messageCountForTesting(),
-        " visuals=", root.messageColumnVisualCountForTesting());
+        " visuals=", root.messageColumnVisualCountForTesting(),
+        " materialized=", root.materializedTranscriptRowsForTesting());
+    assert(toolColdMisses[0] < 10,
+        "cold tool-heavy page eagerly built offscreen tool-request bubbles");
     assert(toolColdUs < 80_000,
         "cold tool-heavy transcript rebuild stalled the foreground");
     foreach (value; toolWarm)
         assert(value < 60_000,
             "tool-heavy transcript rebuild stalled a foreground frame");
+    foreach (misses; toolMisses)
+        assert(misses == [0UL, 0UL, 0UL],
+            "warm transcript rebuild recreated retained tool-round widgets");
 
     // A large cold conversation stays off the UI thread. Its click must paint
     // an immediate loading row, then replace it with the real history.
