@@ -36,6 +36,10 @@ import aurora.image : ImageResample, RgbaImage, decodeImage, fitImage;
 import auroraopencode.imagenormalization;
 import auroraopencode.attachmentstore : AttachmentStore;
 import auroraopencode.core : ChatImageAttachment, opencodeStateDirectory;
+import auroraopencode.uipriority : demoteBackgroundThread;
+import core.atomic : atomicLoad, atomicOp, atomicStore;
+import core.sync.mutex : Mutex;
+import core.thread : Thread;
 import std.algorithm : canFind, min;
 import std.array : appender;
 import std.base64 : Base64;
@@ -93,19 +97,71 @@ private final class ThumbnailCacheEntry
 private ThumbnailCacheEntry[string] thumbnailCache;
 private string[] thumbnailCacheOrder;
 private size_t thumbnailCacheBytes;
-private size_t thumbnailDecodes;
+private shared size_t thumbnailDecodes;
 private enum size_t thumbnailCacheBudget = 24 * 1024 * 1024;
+// Transcript rebuilds must not decode multi-hundred-KB screenshots on the
+// window thread. Larger stored payloads move to a demoted worker and appear on
+// the next tick; small fixtures keep their existing synchronous behavior.
+private enum size_t eagerThumbnailPayloadBytes = 64 * 1024;
+
+private final class ThumbnailTask
+{
+    Mutex mutex;
+    RgbaImage image;
+    bool completed;
+    string key, payload, name;
+
+    this(string key, string payload, string name)
+    {
+        mutex = new Mutex();
+        this.key = key;
+        this.payload = payload;
+        this.name = name;
+    }
+
+    void run()
+    {
+        demoteBackgroundThread();
+        RgbaImage decoded;
+        try decoded = decodeThumbnailPayload(payload, name);
+        catch (Exception) {}
+        mutex.lock();
+        image = decoded;
+        completed = true;
+        mutex.unlock();
+    }
+
+    bool poll(out RgbaImage result)
+    {
+        mutex.lock();
+        scope (exit) mutex.unlock();
+        if (!completed) return false;
+        result = image;
+        return true;
+    }
+}
+
+// UI-thread ownership: only the window thread creates, prunes, or completes
+// these jobs. Workers only write their own task through its mutex.
+private ThumbnailTask[string] pendingThumbnailTasks;
 
 /// Test-only decode counter: scroll/paint must not increase this after the
 /// strips have been prepared.
 public size_t thumbnailDecodeCountForTesting()
 {
-    return thumbnailDecodes;
+    return atomicLoad(thumbnailDecodes);
 }
 
 public void resetThumbnailDecodeCountForTesting()
 {
-    thumbnailDecodes = 0;
+    atomicStore(thumbnailDecodes, 0);
+}
+
+/// Test-only: wait for background preview jobs to be claimed or drained.
+public size_t pendingThumbnailTaskCountForTesting()
+{
+    pruneCompletedThumbnailTasks();
+    return pendingThumbnailTasks.length;
 }
 
 /// A paste at or above this many characters becomes a text attachment.
@@ -1154,8 +1210,9 @@ private final class AttachmentImageChip : Button
 
 /// A compact line of thumbnails. The row stays collapsed; hovering a cell
 /// opens a larger floating card above it, and right-clicking a cell exposes the
-/// source file actions. Decoding is prepared when the strip is built, never
-/// from paint, so scrolling remains smooth.
+/// source file actions. Small previews decode while the strip is built; large
+/// stored screenshots decode on a background worker and appear on a later tick,
+/// never blocking rebuild or paint.
 public final class ImagePreviewStrip : Widget
 {
     private enum int cellWidth = 40;
@@ -1167,6 +1224,7 @@ public final class ImagePreviewStrip : Widget
     private ChatImageAttachment[] _images;
     private RgbaImage[] _thumbnails;
     private bool[] _attempted;
+    private ThumbnailTask[] _pendingTasks;
     private int _hoverIndex = -1;
     private ImageHoverPreview _hoverPreview;
     // A composer strip can override the global image menu to add attachment
@@ -1189,15 +1247,45 @@ public final class ImagePreviewStrip : Widget
         _images = images.dup;
         _thumbnails = new RgbaImage[images.length];
         _attempted = new bool[images.length];
+        _pendingTasks = new ThumbnailTask[images.length];
         setVisible(images.length > 0);
         // The composer strip is laid out by a parent that sets bounds directly,
         // so publish the cell width here instead of relying on a measure pass.
         layoutHints().preferredWidth = desiredWidth();
         layoutHints().preferredHeight = imagePreviewHeight;
-        // Do this while the turn is being built, never from onPaint: decoding
-        // and resizing on a newly exposed scroll row was the measured hitch.
-        foreach (index; 0 .. _images.length) thumbnail(index);
+        pruneCompletedThumbnailTasks();
+        foreach (index; 0 .. _images.length)
+        {
+            const key = thumbnailKey(_images[index]);
+            _attempted[index] = true;
+            if (auto cached = key in thumbnailCache)
+            {
+                _thumbnails[index] = cached.image;
+                continue;
+            }
+            if (auto pending = key in pendingThumbnailTasks)
+            {
+                _pendingTasks[index] = *pending;
+                continue;
+            }
+            string name;
+            const payload = thumbnailPayload(_images[index], name);
+            if (payload.length > eagerThumbnailPayloadBytes)
+            {
+                _pendingTasks[index] = startThumbnailTask(key, payload, name);
+                continue;
+            }
+            auto decoded = decodeThumbnailPayload(payload, name);
+            _thumbnails[index] = decoded;
+            if (decoded !is null) cacheThumbnail(key, decoded);
+        }
         invalidate();
+    }
+
+    protected override void onTick(double deltaSeconds)
+    {
+        super.onTick(deltaSeconds);
+        pollPendingThumbnails();
     }
 
     public size_t countForTesting() const
@@ -1429,10 +1517,30 @@ public final class ImagePreviewStrip : Widget
     private RgbaImage thumbnail(size_t index)
     {
         if (index >= _images.length) return null;
-        if (_attempted[index]) return _thumbnails[index];
-        _attempted[index] = true;
-        _thumbnails[index] = cachedThumbnail(_images[index]);
         return _thumbnails[index];
+    }
+
+    private void pollPendingThumbnails()
+    {
+        bool changed;
+        foreach (index, task; _pendingTasks)
+        {
+            if (task is null) continue;
+            RgbaImage decoded;
+            if (!task.poll(decoded)) continue;
+            _pendingTasks[index] = null;
+            _thumbnails[index] = decoded;
+            const key = thumbnailKey(_images[index]);
+            if (decoded !is null) cacheThumbnail(key, decoded);
+            if (auto pending = key in pendingThumbnailTasks)
+                if (*pending is task) pendingThumbnailTasks.remove(key);
+            changed = true;
+        }
+        if (!changed) return;
+        if (_hoverIndex >= 0 && _hoverIndex < cast(int) _thumbnails.length &&
+            _thumbnails[_hoverIndex] !is null)
+            showHoverPreview(_hoverIndex);
+        invalidate();
     }
 
     private static Rect fittedRect(Rect area, int width, int height)
@@ -1589,17 +1697,14 @@ private string thumbnailKey(const ref ChatImageAttachment image)
     return "unavailable:" ~ image.name ~ ":" ~ image.mimeType;
 }
 
-private RgbaImage cachedThumbnail(const ref ChatImageAttachment image)
+private string thumbnailPayload(const ref ChatImageAttachment image,
+    out string label)
 {
-    const key = thumbnailKey(image);
-    if (auto found = key in thumbnailCache) return found.image;
-
-    ++thumbnailDecodes;
-    auto entry = new ThumbnailCacheEntry();
+    label = image.name.length > 0 ? image.name : "image";
     string payload = image.base64Data;
-    try
+    if (payload.length == 0)
     {
-        if (payload.length == 0)
+        try
         {
             auto store = AttachmentStore(buildPath(opencodeStateDirectory(),
                 "attachments"));
@@ -1607,23 +1712,35 @@ private RgbaImage cachedThumbnail(const ref ChatImageAttachment image)
             else if (image.originalBlob.length)
                 payload = store.get(image.originalBlob);
         }
-        if (payload.length > 0)
-        {
-            const bytes = Base64.decode(payload);
-            if (bytes.length > 0)
-                entry.image = fitImage(decodeImage(bytes,
-                    image.name.length > 0 ? image.name : "image"), 192,
-                    ImageResample.box);
-        }
+        catch (Exception) {}
+    }
+    return payload;
+}
+
+private RgbaImage decodeThumbnailPayload(string payload, string name)
+{
+    atomicOp!"+="(thumbnailDecodes, 1UL);
+    try
+    {
+        if (payload.length == 0) return null;
+        const bytes = Base64.decode(payload);
+        if (bytes.length == 0) return null;
+        return fitImage(decodeImage(bytes,
+            name.length > 0 ? name : "image"), 192, ImageResample.box);
     }
     catch (Exception)
     {
         return null;
     }
-    if (entry.image is null) return null;
+}
+
+private void cacheThumbnail(string key, RgbaImage image)
+{
+    if (image is null || key in thumbnailCache) return;
+    auto entry = new ThumbnailCacheEntry();
+    entry.image = image;
     entry.bytes = key.length + 128 +
         cast(size_t) entry.image.width() * entry.image.height() * 4;
-
     thumbnailCache[key] = entry;
     thumbnailCacheOrder ~= key;
     thumbnailCacheBytes += entry.bytes;
@@ -1640,7 +1757,51 @@ private RgbaImage cachedThumbnail(const ref ChatImageAttachment image)
             thumbnailCache.remove(oldest);
         }
     }
-    return entry.image;
+}
+
+private RgbaImage cachedThumbnail(const ref ChatImageAttachment image)
+{
+    const key = thumbnailKey(image);
+    if (auto found = key in thumbnailCache) return found.image;
+    string name;
+    const payload = thumbnailPayload(image, name);
+    auto decoded = decodeThumbnailPayload(payload, name);
+    if (decoded !is null) cacheThumbnail(key, decoded);
+    return decoded;
+}
+
+private ThumbnailTask startThumbnailTask(string key, string payload,
+    string name)
+{
+    auto task = new ThumbnailTask(key, payload, name);
+    pendingThumbnailTasks[key] = task;
+    auto worker = new Thread({ task.run(); });
+    worker.isDaemon = true;
+    try
+        worker.start();
+    catch (Throwable)
+    {
+        pendingThumbnailTasks.remove(key);
+        auto decoded = decodeThumbnailPayload(payload, name);
+        task.mutex.lock();
+        task.image = decoded;
+        task.completed = true;
+        task.mutex.unlock();
+    }
+    return task;
+}
+
+private void pruneCompletedThumbnailTasks()
+{
+    string[] done;
+    foreach (key, task; pendingThumbnailTasks)
+    {
+        RgbaImage decoded;
+        if (!task.poll(decoded)) continue;
+        if (decoded !is null) cacheThumbnail(key, decoded);
+        done ~= key;
+    }
+    foreach (key; done) pendingThumbnailTasks.remove(key);
 }
 
 // ---------------------------------------------------------------------------

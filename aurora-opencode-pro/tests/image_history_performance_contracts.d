@@ -4,6 +4,8 @@ import aurora;
 import auroraopencode.core;
 import auroraopencode.appui : OpenCodeRoot;
 import auroraopencode.attachmentstore : AttachmentStore;
+import auroraopencode.attachments : pendingThumbnailTaskCountForTesting,
+    resetThumbnailDecodeCountForTesting, thumbnailDecodeCountForTesting;
 import auroraopencode.restorestore : readThreadHistory;
 import auroraopencode.runtime : readAgentRuntimeEvents, projectAgentRuntimeEvents;
 import auroraopencode.projectioncache : RequestProjectionCache, ProjectionRevision;
@@ -162,6 +164,45 @@ int main()
     foreach (_; 0 .. 8) { window.onNativeTick(0.02); root.projectTranscriptForTesting(); assert(driver.paint()); }
     assert(root.chatSearchMatchCountForTesting() == 1 && root.messageInViewportForTesting(73));
     assert(root.materializedTranscriptRowsForTesting() < 100);
+
+    // A large stored screenshot must never decode on the transcript rebuild
+    // thread. It stays unloaded until after a tick claims its background job,
+    // then the cached thumbnail is reused by every later rebuild.
+    const drainDeadline = MonoTime.currTime + 10.seconds;
+    while (pendingThumbnailTaskCountForTesting() > 0 &&
+        MonoTime.currTime < drainDeadline)
+    {
+        root.tickTree(0.02);
+        driver.paint();
+        Thread.sleep(2.msecs);
+    }
+    const freshPayload = noisyPng(99);
+    const freshBlob = store.put(freshPayload);
+    root.newChatForTesting();
+    resetThumbnailDecodeCountForTesting();
+    began = MonoTime.currTime;
+    root.addArchivedImageMessageForTesting("Large stored screenshot",
+        "large-shot.png", freshBlob);
+    const largeRebuildUs = (MonoTime.currTime - began).total!"usecs";
+    assert(root.lastUserImagePreviewLoadedForTesting() == 0,
+        "transcript rebuild decoded a large stored screenshot synchronously");
+    const decodeDeadline = MonoTime.currTime + 10.seconds;
+    while (root.lastUserImagePreviewLoadedForTesting() == 0 &&
+        MonoTime.currTime < decodeDeadline)
+    {
+        root.tickTree(0.02);
+        driver.paint();
+        Thread.sleep(2.msecs);
+    }
+    assert(root.lastUserImagePreviewLoadedForTesting() == 1,
+        "background thumbnail worker never delivered the stored screenshot");
+    assert(thumbnailDecodeCountForTesting() == 1,
+        "the stored screenshot was decoded more than once");
+    root.rebuildForTesting();
+    assert(root.lastUserImagePreviewLoadedForTesting() == 1 &&
+        thumbnailDecodeCountForTesting() == 1,
+        "a later rebuild discarded or re-decoded the cached screenshot preview");
+    writeln("large_preview_rebuild_us=", largeRebuildUs);
     writeln("PASS shared image restore/replay, bounded request pixels, virtualized attachment chips, input and search reveal");
     return 0;
 }
