@@ -2489,7 +2489,7 @@ private struct JpegComponent
     int acTable;
     int predDC;
     int stride;              // plane width in samples, padded to the MCU grid
-    int[] samples;           // level-shifted 0..255 samples, row-major
+    ubyte[] samples;         // level-shifted 0..255 samples, row-major
     int[64] coefficients;    // scratch for the current block
 }
 
@@ -2529,6 +2529,14 @@ private immutable(double[64]) makeJpegCosTable()
 
 /// Decode a baseline (SOF0/SOF1) JPEG into straight-alpha RGBA8.
 RgbaImage decodeJpegImage(const(ubyte)[] bytes, string label = "JPEG")
+{
+    return decodeJpegScaled(bytes, label, 0);
+}
+
+/// Decode a JPEG with the same box filter as fitImage, directly from the
+/// byte-sized component planes. A thumbnail never needs a full RGBA image.
+/// A zero edge requests the original dimensions.
+RgbaImage decodeJpegScaled(const(ubyte)[] bytes, string label, int maxEdge)
 {
     enforce(isJpeg(bytes), label ~ " is not a JPEG image");
     JpegState state;
@@ -2622,6 +2630,7 @@ RgbaImage decodeJpegImage(const(ubyte)[] bytes, string label = "JPEG")
             enforce(bytes[segStart] == 8, label ~ " JPEG precision must be 8-bit");
             state.height = readBe16U(bytes, segStart + 1);
             state.width = readBe16U(bytes, segStart + 3);
+            enforce(state.width > 0 && state.height > 0, label ~ " has invalid JPEG dimensions");
             const componentCount = bytes[segStart + 5];
             enforce(componentCount == 1 || componentCount == 3,
                 label ~ " JPEG must have 1 or 3 components");
@@ -2698,34 +2707,45 @@ RgbaImage decodeJpegImage(const(ubyte)[] bytes, string label = "JPEG")
                                 if (reader.hitMarker) break;
                             }
 
+            const longest = maxInt(state.width, state.height);
+            if (maxEdge > 0 && longest > maxEdge)
+            {
+                const w = maxInt(1, cast(int) (cast(long) state.width * maxEdge / longest));
+                const h = maxInt(1, cast(int) (cast(long) state.height * maxEdge / longest));
+                auto pixels = new ubyte[cast(size_t) w * h * 4];
+                foreach (y; 0 .. h)
+                {
+                    const y0 = cast(int) (cast(long) y * state.height / h);
+                    const y1 = cast(int) (cast(long) (y + 1) * state.height / h);
+                    foreach (x; 0 .. w)
+                    {
+                        const x0 = cast(int) (cast(long) x * state.width / w);
+                        const x1 = cast(int) (cast(long) (x + 1) * state.width / w);
+                        ulong red, green, blue;
+                        foreach (sy; y0 .. y1)
+                            foreach (sx; x0 .. x1)
+                            {
+                                uint r, g, b;
+                                jpegRgb(state, sx, sy, maxH, maxV, r, g, b);
+                                red += r; green += g; blue += b;
+                            }
+                        const count = cast(ulong) (x1 - x0) * (y1 - y0);
+                        storeRgba(pixels, cast(size_t) y * w + x,
+                            cast(uint) ((red + count / 2) / count),
+                            cast(uint) ((green + count / 2) / count),
+                            cast(uint) ((blue + count / 2) / count), 255);
+                    }
+                }
+                return new RgbaImage(w, h, pixels);
+            }
+
             ubyte[] rgba;
             rgba.length = cast(size_t) state.width * cast(size_t) state.height * 4;
             foreach (y; 0 .. state.height)
                 foreach (x; 0 .. state.width)
                 {
                     uint r, g, b;
-                    if (state.components.length == 1)
-                    {
-                        const sample = cast(uint) clamp255(
-                            jpegSample(state.components[0], x, y, maxH, maxV));
-                        r = g = b = sample;
-                    }
-                    else
-                    {
-                        const yy = cast(int) jpegSample(state.components[0],
-                            x, y, maxH, maxV);
-                        const cb = cast(int) jpegSample(state.components[1],
-                            x, y, maxH, maxV);
-                        const cr = cast(int) jpegSample(state.components[2],
-                            x, y, maxH, maxV);
-                        // JFIF YCbCr -> RGB (chroma stored level-shifted).
-                        const cbSigned = cb - 128;
-                        const crSigned = cr - 128;
-                        r = cast(uint) clamp255(cast(int) (yy + 1.402 * crSigned));
-                        g = cast(uint) clamp255(cast(int) (yy - 0.344136 * cbSigned -
-                            0.714136 * crSigned));
-                        b = cast(uint) clamp255(cast(int) (yy + 1.772 * cbSigned));
-                    }
+                    jpegRgb(state, x, y, maxH, maxV, r, g, b);
                     storeRgba(rgba,
                         cast(size_t) y * cast(size_t) state.width + cast(size_t) x,
                         r, g, b, 255);
@@ -2735,6 +2755,33 @@ RgbaImage decodeJpegImage(const(ubyte)[] bytes, string label = "JPEG")
         pos = segEnd;
     }
     throw new Exception(label ~ " contains no baseline JPEG frame.");
+}
+
+private void jpegRgb(ref JpegState state, int x, int y, int maxH, int maxV,
+    out uint r, out uint g, out uint b) @safe pure nothrow @nogc
+{
+    if (state.components.length == 1)
+    {
+        const sample = cast(uint) clamp255(
+            jpegSample(state.components[0], x, y, maxH, maxV));
+        r = g = b = sample;
+    }
+    else
+    {
+        const yy = cast(int) jpegSample(state.components[0],
+            x, y, maxH, maxV);
+        const cb = cast(int) jpegSample(state.components[1],
+            x, y, maxH, maxV);
+        const cr = cast(int) jpegSample(state.components[2],
+            x, y, maxH, maxV);
+        // JFIF YCbCr -> RGB (chroma stored level-shifted).
+        const cbSigned = cb - 128;
+        const crSigned = cr - 128;
+        r = cast(uint) clamp255(cast(int) (yy + 1.402 * crSigned));
+        g = cast(uint) clamp255(cast(int) (yy - 0.344136 * cbSigned -
+            0.714136 * crSigned));
+        b = cast(uint) clamp255(cast(int) (yy + 1.772 * cbSigned));
+    }
 }
 
 private int clamp255(int value) @safe pure nothrow @nogc
@@ -2849,7 +2896,7 @@ private void jpegStoreBlock(ref JpegComponent component, int blockX, int blockY,
             const column = baseX + x;
             const at = row * component.stride + column;
             if (at >= 0 && at < component.samples.length)
-                component.samples[at] = component.coefficients[y * 8 + x];
+                component.samples[at] = cast(ubyte) component.coefficients[y * 8 + x];
         }
     }
 }
@@ -2922,6 +2969,9 @@ unittest
     assert(isJpeg(greyJpeg));
     assert(sniffImageFormat(greyJpeg) == ImageFormat.jpeg);
     auto image = decodeImage(greyJpeg, "8x8 grey jpeg");
+    assert(decodeJpegScaled(greyJpeg, "grey", 3).pixels() ==
+        fitImage(image, 3, ImageResample.box).pixels());
+    assert(decodeJpegScaled(greyJpeg, "grey", 192).pixels() == image.pixels());
     assert(image.width() == 8 && image.height() == 8,
         "JPEG decode returned wrong dimensions");
     const p = image.pixels();

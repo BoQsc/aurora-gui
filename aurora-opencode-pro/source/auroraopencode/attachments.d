@@ -32,7 +32,8 @@ module auroraopencode.attachments;
 // ===========================================================================
 
 import aurora;
-import aurora.image : ImageResample, RgbaImage, decodeImage, fitImage;
+import aurora.image : ImageFormat, ImageResample, RgbaImage, decodeImage,
+    decodeJpegScaled, fitImage, sniffImageFormat;
 import auroraopencode.imagenormalization;
 import auroraopencode.attachmentstore : AttachmentStore;
 import auroraopencode.core : ChatImageAttachment, opencodeStateDirectory;
@@ -1725,8 +1726,11 @@ private RgbaImage decodeThumbnailPayload(string payload, string name)
         if (payload.length == 0) return null;
         const bytes = Base64.decode(payload);
         if (bytes.length == 0) return null;
-        return fitImage(decodeImage(bytes,
-            name.length > 0 ? name : "image"), 192, ImageResample.box);
+        const label = name.length > 0 ? name : "image";
+        enum edge = 192;
+        if (sniffImageFormat(bytes) == ImageFormat.jpeg)
+            return decodeJpegScaled(bytes, label, edge);
+        return fitImage(decodeImage(bytes, label), edge, ImageResample.box);
     }
     catch (Exception)
     {

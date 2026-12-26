@@ -22234,20 +22234,6 @@ private string _suggestExcludeId;
         }
         auto siblingVersions = transcriptContext(*session);
 
-        // Codex-style per-round layout: each assistant round shows its own
-        // chain of thought (a collapsible `▸ Thinking` block), then its prose
-        // paragraph, then its own collapsible action group. A user turn that
-        // spans several rounds therefore reads as a clean, append-only
-        // `paragraph -> collapsible -> paragraph -> collapsible` sequence
-        // instead of one merged group stranded at the turn's start. Reasoning
-        // stays visible (never hidden) — open source, so the user can inspect
-        // it; it is just collapsed by default. The live reply streams its
-        // reasoning into `_streamBubble`, which a rebuild renders from the
-        // message, so the in-flight round shows its own Thinking too.
-        auto thinkingText = new string[](path.length);
-        foreach (slot, index; path)
-            thinkingText[slot] = session.messages[index].reasoning;
-
         // Keep the durable plan in chronological flow. The card represents the
         // newest plan state, so anchoring it at the first update made later plan
         // changes resize an old part of the transcript and shift every message
@@ -22357,7 +22343,8 @@ private string _suggestExcludeId;
         size_t[string] finalAssistantByTurn;
         bool[string] actualWorkByTurn;
         string scannedTurn;
-        foreach (index; path)
+        const showDurations = _settings.showWorkedFor && _turnDurations.length != 0;
+        if (showDurations) foreach (index; path)
         {
             const candidate = session.messages[index];
             if (candidate.internal) continue;
@@ -22395,7 +22382,7 @@ private string _suggestExcludeId;
                 if (candidate.role == "assistant" &&
                     candidate.toolCalls.length > 0 &&
                     candidate.content.length == 0 &&
-                    thinkingText[slot].length == 0 && !candidate.failed &&
+                    candidate.reasoning.length == 0 && !candidate.failed &&
                     !siblingVersions.multiple(index))
                     continue;
                 if (candidate.createdAt == previousStamp) continue;
@@ -22488,13 +22475,12 @@ private string _suggestExcludeId;
 
             if (message.role == "assistant")
             {
-                if (openTurn.length > 0 && message.toolCalls.length == 0)
+                if (showDurations && openTurn.length > 0 && message.toolCalls.length == 0)
                 {
                     auto finalIndex = openTurn in finalAssistantByTurn;
                     auto duration = openTurn in _turnDurations;
                     auto didWork = openTurn in actualWorkByTurn;
-                    if (_settings.showWorkedFor &&
-                        finalIndex !is null && *finalIndex == index &&
+                    if (finalIndex !is null && *finalIndex == index &&
                         duration !is null && didWork !is null && *didWork)
                         _messageColumn.add(
                             new TurnCompletionSeparator(*duration));
@@ -22508,7 +22494,7 @@ private string _suggestExcludeId;
                 {
                     const buildStarted = MonoTime.currTime;
                     auto deferredRow = buildDeferredMessage(index, message,
-                        latestAssistantIndex, siblingVersions, thinkingText[slot]);
+                        latestAssistantIndex, siblingVersions, message.reasoning);
                     deferredBuildUs += (MonoTime.currTime - buildStarted).total!"usecs";
                     _messageColumn.add(deferredRow);
                     addPlanAfter(slot);
@@ -22566,7 +22552,7 @@ private string _suggestExcludeId;
                     const buildStarted = MonoTime.currTime;
                     auto deferredRow = buildDeferredMessage(index, message,
                         latestAssistantIndex, siblingVersions,
-                        thinkingText[slot], true);
+                        message.reasoning, true);
                     deferredBuildUs += (MonoTime.currTime - buildStarted).total!"usecs";
                     _messageColumn.add(deferredRow);
                 }
@@ -22574,7 +22560,7 @@ private string _suggestExcludeId;
                 {
                     const buildStarted = MonoTime.currTime;
                     replyBubble = buildMessageBubble(index, message,
-                        latestAssistantIndex, siblingVersions, thinkingText[slot]);
+                        latestAssistantIndex, siblingVersions, message.reasoning);
                     bubbleBuildUs += (MonoTime.currTime - buildStarted).total!"usecs";
                 }
                 if (replyBubble !is null)
@@ -24530,6 +24516,7 @@ private void pollButtonSuggestionRequest()
         string workspace;
         const(size_t)[] positions, totals;
         bool linear;
+        bool sentenceLoop;
         size_t position(size_t index)
         {
             return index < positions.length ? positions[index] : 0;
@@ -24605,8 +24592,11 @@ private void pollButtonSuggestionRequest()
         }
         // Resolving a workspace walks the active branch and inspects the
         // latest prompt. Do that once per projection, never once per row.
+        // The loop setting probes two process environment overrides. Resolve
+        // them once for the whole column, including its deferred rows.
         return TranscriptContext(workspaceForSession(_current),
-            _graphCacheVersionPositions, _graphCacheVersionTotals, _graphCacheLinear);
+            _graphCacheVersionPositions, _graphCacheVersionTotals, _graphCacheLinear,
+            experimentalSentenceLoopEnabled());
     }
 
     /// Compute the full-graph sibling cache off the UI thread (history worker)
@@ -24668,9 +24658,9 @@ private void pollButtonSuggestionRequest()
 
     /// experimental: streaming sentence loop - the message at `index` continues
     /// the paragraph above it when the row before it is a tool result.
-    private bool continuationFor(size_t index)
+    private bool continuationFor(size_t index, bool enabled)
     {
-        if (!experimentalSentenceLoopEnabled()) return false;
+        if (!enabled) return false;
         if (_current < 0 || _current >= cast(int) _sessions.length) return false;
         const messages = _sessions[_current].messages;
         if (index == 0 || index >= messages.length) return false;
@@ -24699,7 +24689,7 @@ private void pollButtonSuggestionRequest()
         BubbleVersion presentation;
         presentation.message = cast(ChatMessage) message;
         presentation.index = index;
-        presentation.continuation = continuationFor(index);
+        presentation.continuation = continuationFor(index, versions.sentenceLoop);
         presentation.sessionIndex = _current;
         presentation.position = versions.position(index);
         presentation.total = versions.total(index);
@@ -25326,7 +25316,8 @@ private void pollButtonSuggestionRequest()
         // experimental: streaming sentence loop - a round that answers a tool
         // result continues the paragraph above it, so a screenshot/act loop
         // reads as one reply instead of a stack of them.
-        _streamBubble.setContinuation(continuationFor(session.messages.length - 1));
+        _streamBubble.setContinuation(continuationFor(session.messages.length - 1,
+            experimentalSentenceLoopEnabled()));
         _streamBubble.setWorkspace(workspaceForSession(sessionIndex));
         // The durable assistant message must exist now, but an empty visual
         // bubble must not reserve padding above the activity/tool row. Reveal

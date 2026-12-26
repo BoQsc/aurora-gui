@@ -56,8 +56,34 @@ private Widget findWidget(Widget root, string id)
     return null;
 }
 
+private void checkScreenshotThumbnail()
+{
+    version (Windows)
+    {
+        import aurora.image : decodeImage, decodeJpegScaled, fitImage, ImageResample;
+        import auroraopencode.screenshotimage : encodeScreenshotJpeg;
+        // Odd dimensions exercise padded MCU borders and non-integral boxes.
+        enum width = 961, height = 541;
+        auto rgb = new ubyte[width * height * 3];
+        foreach (i, ref sample; rgb)
+            sample = cast(ubyte) (i * 13 + i / (width * 3));
+        const jpeg = encodeScreenshotJpeg(width, height, rgb);
+        const before = GC.allocatedInCurrentThread;
+        auto thumbnail = decodeJpegScaled(jpeg, "screenshot", 192);
+        const allocated = GC.allocatedInCurrentThread - before;
+        auto reference = fitImage(decodeImage(jpeg), 192, ImageResample.box);
+        assert(thumbnail.width == reference.width && thumbnail.height == reference.height);
+        assert(thumbnail.pixels == reference.pixels,
+            "JPEG thumbnail differs from full decode and box resize");
+        writeln("screenshot thumbnail allocated_bytes=", allocated);
+        assert(allocated < width * height * 4,
+            "thumbnail allocated a full-resolution RGBA frame");
+    }
+}
+
 int main()
 {
+    checkScreenshotThumbnail();
     const state = absolutePath("image-history-state");
     mkdirRecurse(buildPath(state, "threads")); setOpencodeStateDirectoryForTesting(state);
     Settings settings; settings.baseUrl = "http://127.0.0.1:9";

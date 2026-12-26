@@ -360,7 +360,7 @@ private final class Context
     int[] normalizedAxes;
 
     this(TrueTypeHinter owner, long[] cvt, long[] storage, int unitsPerEm,
-        int pixelSize)
+        int pixelSize, bool borrowDefinitions = false)
     {
         this.owner = owner;
         this.cvt = cvt;
@@ -371,8 +371,10 @@ private final class Context
         nativeTextExperiment = owner !is null && owner._nativeTextExperiment;
         refinedTextExperiment = owner !is null && owner._refinedTextExperiment;
         naturalSymmetric = owner is null || owner._naturalSymmetric;
-        fdefs = new FuncDef[256];
-        idefs = new FuncDef[256];
+        // Normal glyph programs only look up definitions prepared for this
+        // face and size. FDEF and IDEF detach before writing a local override.
+        fdefs = borrowDefinitions ? owner._fdefs[] : new FuncDef[256];
+        idefs = borrowDefinitions ? owner._idefs[] : new FuncDef[256];
         roundState = 1;
     }
 
@@ -846,7 +848,7 @@ final class TrueTypeHinter
         // preceding glyph can change the next glyph's rounding decisions and
         // make hinting order-dependent.
         auto ctx = new Context(this, _cvt.dup, _storage.dup,
-            input.unitsPerEm, input.pixelSize);
+            input.unitsPerEm, input.pixelSize, true);
         // Size-program graphics state survives into glyph programs. Vector,
         // reference-point, zone-pointer and loop fields start at their defaults.
         if (_preparedState !is null && (_preparedState.instructControl & 2) == 0)
@@ -870,8 +872,6 @@ final class TrueTypeHinter
             ctx.instructControl = _preparedState.instructControl;
         ctx.composite = input.composite;
         ctx.normalizedAxes = input.normalizedAxes.dup;
-        ctx.fdefs[] = _fdefs[];
-        ctx.idefs[] = _idefs[];
 
         // Build the glyph zone.
         const n = input.xs.length;
@@ -880,8 +880,8 @@ final class TrueTypeHinter
         ctx.zone1.points = ctx.zone0.points;
         ctx.zone2.points = ctx.zone0.points;
         ctx.zone0.contours = input.contours.dup;
-        ctx.zone1.contours = input.contours.dup;
-        ctx.zone2.contours = input.contours.dup;
+        ctx.zone1.contours = ctx.zone0.contours;
+        ctx.zone2.contours = ctx.zone0.contours;
 
         int xMin = int.max, yMax = int.min;
         foreach (i; 0 .. n)
@@ -889,8 +889,6 @@ final class TrueTypeHinter
             const x = ctx.scaleDesign(input.xs[i]);
             const y = ctx.scaleDesign(input.ys[i]);
             ctx.zone0.points[i] = Pt(x, y, x, y, x, y, false, false, input.onCurve[i], cast(long) input.xs[i] * input.pixelSize * 64, cast(long) input.ys[i] * input.pixelSize * 64);
-            ctx.zone1.points[i] = ctx.zone0.points[i];
-            ctx.zone2.points[i] = ctx.zone0.points[i];
             if (input.xs[i] < xMin) xMin = input.xs[i];
             if (input.ys[i] > yMax) yMax = input.ys[i];
         }
@@ -1087,6 +1085,7 @@ final class TrueTypeHinter
                     const f = cast(int) ctx.pop();
                     if (f < 0 || f >= ctx.fdefs.length)
                         throw new HintAbort("FDEF index out of range");
+                    if (ctx.fdefs.ptr is _fdefs.ptr) ctx.fdefs = ctx.fdefs.dup;
                     ctx.fdefs[f].active = true;
                     ctx.fdefs[f].body = ctx.code;
                     ctx.fdefs[f].start = ctx.ip;
@@ -1102,6 +1101,7 @@ final class TrueTypeHinter
                     const op = cast(int) ctx.pop();
                     if (op < 0 || op >= ctx.idefs.length)
                         throw new HintAbort("IDEF index out of range");
+                    if (ctx.idefs.ptr is _idefs.ptr) ctx.idefs = ctx.idefs.dup;
                     ctx.idefs[op].active = true;
                     ctx.idefs[op].body = ctx.code;
                     ctx.idefs[op].start = ctx.ip;
@@ -2628,4 +2628,17 @@ unittest
     assert(noGridFit.hint(input).xs26Dot6[2] == 500,
         "Natural mode must respect a font's disabled gasp grid-fitting flag");
     assert(noGridFit._naturalSymmetric && !noGridFit._naturalGridFit);
+}
+
+unittest
+{
+    // A glyph-local definition must never leak to the next glyph.
+    auto engine = new TrueTypeHinter(null);
+    auto glyph = new Context(engine, null, null, 2048, 16, true);
+    assert(glyph.fdefs.ptr is engine._fdefs.ptr && glyph.idefs.ptr is engine._idefs.ptr);
+    engine.runProgram(glyph, cast(ubyte[]) [0xB0, 7, 0x2C, 0xB0, 42, 0x2D,
+        0xB0, 7, 0x2B, 0xB0, 0x90, 0x89, 0x2D]);
+    assert(glyph.pop() == 42 && glyph.fdefs[7].active && glyph.idefs[0x90].active);
+    auto next = new Context(engine, null, null, 2048, 16, true);
+    assert(!next.fdefs[7].active && !next.idefs[0x90].active);
 }

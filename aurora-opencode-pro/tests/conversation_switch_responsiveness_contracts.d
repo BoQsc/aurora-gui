@@ -8,6 +8,7 @@ import aurora;
 import auroraopencode.appui : OpenCodeRoot, SessionListView;
 import auroraopencode.core : opencodeTheme, setOpencodeStateDirectoryForTesting;
 import auroraopencode.restorestore : readThreadHistoryPreview;
+import core.memory : GC;
 import core.thread : Thread;
 import core.time : MonoTime, msecs, seconds;
 import std.algorithm : sort;
@@ -144,6 +145,7 @@ int main()
     options.width = 1200;
     options.height = 800;
     options.renderer = RendererPreference.software;
+    options.startNoActivate = true;
     auto window = new GuiWindow(options, opencodeTheme());
     auto root = new OpenCodeRoot(window);
     window.setRoot(root);
@@ -152,12 +154,30 @@ int main()
     root.pauseToolContinuationForTesting();
     auto driver = new UiTestDriver(window);
 
+    // With AURORA_RENDERER=vulkan the backend can defer submission while
+    // an earlier frame is in flight. Include that wait in click-to-frame
+    // timings and keep the software fixture's single-attempt contract.
+    size_t deferrals;
+    scope (exit) writeln("renderer=", window.rendererName(), " deferrals=", deferrals);
+    bool submitFrame()
+    {
+        const first = MonoTime.currTime;
+        while (!driver.paint())
+        {
+            ++deferrals;
+            if (!window.hardwareAccelerated() || MonoTime.currTime - first > 100.msecs)
+                return false;
+            Thread.yield();
+        }
+        return true;
+    }
+
     const startup = MonoTime.currTime + 10.seconds;
     while (root.startupPendingForTesting() && MonoTime.currTime < startup)
     {
         root.tickTree(0.02);
         root.projectTranscriptForTesting();
-        assert(driver.paint());
+        assert(submitFrame());
     }
     assert(!root.startupPendingForTesting(), "startup restore did not finish");
 
@@ -173,13 +193,13 @@ int main()
     const indexB = root.currentSessionForTesting();
     fillConversation(root, countB, "Chat B");
     root.tickTree(0.02);
-    assert(driver.paint(), "fixture paint failed");
+    assert(submitFrame(), "fixture paint failed");
 
     void settleFrame()
     {
         root.tickTree(0.02);
         root.projectTranscriptForTesting();
-        assert(driver.paint(), "switch frame failed to paint");
+        assert(submitFrame(), "switch frame failed to paint");
     }
 
     // Warm both conversations through real sidebar clicks so the list's own
@@ -277,7 +297,9 @@ int main()
     assert(!root.stateDirtyForTesting(), "background switch setup left state dirty");
     long[] backgroundTotals;
     int backgroundTarget = indexA;
-    foreach (iteration; 0 .. 4)
+    const backgroundSamples = environment.get("SWITCH_BACKGROUND_SAMPLES", "4").to!int;
+    assert(backgroundSamples > 0);
+    foreach (iteration; 0 .. backgroundSamples)
     {
         backgroundTarget = backgroundTarget == indexA ? indexB : indexA;
         root.queueContentInSessionForTesting(background,
@@ -285,17 +307,28 @@ int main()
         const row = rowForSession(root, list, backgroundTarget);
         assert(row >= 0, "background switch target is not listed");
         const center = list.rowCenterForTesting(row);
+        const before = GC.allocatedInCurrentThread();
+        const pauses = GC.profileStats.totalPauseTime;
         const clickStart = MonoTime.currTime;
         driver.click(center);
         const clickUs = micros(clickStart);
         assert(root.currentSessionForTesting() == backgroundTarget,
             "background chat delayed the sidebar switch");
         const frameStart = MonoTime.currTime;
-        settleFrame();
+        root.tickTree(0.02);
+        const tickUs = micros(frameStart);
+        root.projectTranscriptForTesting();
+        const projectedUs = micros(frameStart);
+        assert(submitFrame(), "background switch frame failed to paint");
         const frameUs = micros(frameStart);
+        const allocated = GC.allocatedInCurrentThread() - before;
+        const pauseUs = (GC.profileStats.totalPauseTime - pauses).total!"usecs";
         backgroundTotals ~= clickUs + frameUs;
         writeln("switch with background ", iteration, " click_us=", clickUs,
-            " frame_us=", frameUs, " total_us=", clickUs + frameUs);
+            " frame_us=", frameUs, " total_us=", clickUs + frameUs,
+            " tick_us=", tickUs, " project_us=", projectedUs - tickUs,
+            " scene_us=", window.lastSceneMicros(), " render_us=", window.lastRenderMicros(),
+            " pause_us=", pauseUs, " alloc_bytes=", allocated);
     }
     backgroundTotals.sort();
     writeln("switch_with_background median_us=",
@@ -372,7 +405,7 @@ int main()
         const start = MonoTime.currTime;
         root.rebuildForTesting();
         root.projectTranscriptForTesting();
-        assert(driver.paint(), "large-history rebuild frame failed to paint");
+        assert(submitFrame(), "large-history rebuild frame failed to paint");
         rebuildSamples ~= micros(start);
     }
     rebuildSamples.sort();
