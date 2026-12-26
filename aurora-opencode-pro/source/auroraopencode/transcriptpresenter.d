@@ -55,59 +55,58 @@ public final class DeferredTranscriptRow : Widget
 public final class StableRowCache(T, Version)
 {
     private enum size_t maxRetainedThreads = 4;
-    private struct Entry { T row; Version presentation; ulong used; string thread; }
-    private Entry[string] _entries;
-    private ulong _projection;
-    private string _thread;
-    private string[] _retainedThreads;
-    private string cacheKey(string id) const
+    private struct Entry { T row; Version presentation; ulong used; }
+    private final class ThreadRows
     {
-        return _thread ~ "\0" ~ id;
+        string id;
+        Entry[string] entries;
+        this(string id) { this.id = id; }
     }
+    private ThreadRows _current;
+    private ThreadRows[] _recent;
+    private ulong _projection;
+
+    // Keep a small MRU list. A hot projection hashes just the message id,
+    // allocates no compound keys and never scans another chat's rows.
     void begin(string thread)
     {
-        if (thread != _thread)
+        if (_current is null || thread != _current.id)
         {
-            _thread = thread;
-            bool known;
-            foreach (existing; _retainedThreads)
-                if (existing == thread) { known = true; break; }
-            if (!known)
+            size_t slot;
+            while (slot < _recent.length && _recent[slot].id != thread) ++slot;
+            if (slot < _recent.length)
+                _current = _recent[slot];
+            else
             {
-                _retainedThreads ~= thread;
-                while (_retainedThreads.length > maxRetainedThreads)
-                {
-                    const dropped = _retainedThreads[0];
-                    _retainedThreads = _retainedThreads[1 .. $];
-                    string[] expired;
-                    foreach (key, entry; _entries)
-                        if (entry.thread == dropped) expired ~= key;
-                    foreach (key; expired) _entries.remove(key);
-                }
+                _current = new ThreadRows(thread);
+                if (slot < maxRetainedThreads) _recent ~= _current;
+                else --slot;
             }
+            for (; slot > 0; --slot) _recent[slot] = _recent[slot - 1];
+            _recent[0] = _current;
         }
         ++_projection;
     }
     T find(string id, const ref Version presentation)
     {
-        auto entry = cacheKey(id) in _entries;
+        auto entry = id in _current.entries;
         if (entry is null || entry.presentation != presentation) return T.init;
         entry.used = _projection;
         return entry.row;
     }
     void remember(string id, Version presentation, T row)
     {
-        _entries[cacheKey(id)] = Entry(row, presentation, _projection, _thread);
+        _current.entries[id] = Entry(row, presentation, _projection);
     }
     void end()
     {
         string[] expired;
-        foreach (key, entry; _entries)
-            if (entry.thread == _thread && entry.used != _projection)
+        foreach (key, ref entry; _current.entries)
+            if (entry.used != _projection)
                 expired ~= key;
-        foreach (key; expired) _entries.remove(key);
+        foreach (key; expired) _current.entries.remove(key);
     }
-    void forget(string id) { _entries.remove(cacheKey(id)); }
+    void forget(string id) { _current.entries.remove(id); }
 }
 
 /// Long materialized pages lay out only the viewport plus overscan. Offscreen

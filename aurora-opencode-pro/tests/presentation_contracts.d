@@ -26,6 +26,27 @@ private final class Factory
 
 int main()
 {
+    auto cache = new StableRowCache!(int, int)();
+    int revision = 1;
+    foreach (i, id; ["a", "b", "c", "d"])
+    {
+        cache.begin(id);
+        assert(!cache.find("shared", revision));
+        cache.remember("shared", revision, cast(int) i + 1);
+        cache.end();
+    }
+    cache.begin("a");
+    assert(cache.find("shared", revision) == 1);
+    cache.end();
+    cache.begin("e");
+    cache.end();
+    cache.begin("a");
+    assert(cache.find("shared", revision) == 1, "recently visited chat was evicted");
+    cache.end();
+    cache.begin("b");
+    assert(!cache.find("shared", revision), "cache retained more than four chats");
+    cache.end();
+
     WindowOptions options;
     options.width = 800;
     options.height = 600;

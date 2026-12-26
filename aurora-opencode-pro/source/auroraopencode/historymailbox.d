@@ -3,7 +3,7 @@ module auroraopencode.historymailbox;
 public enum HistoryActionKind
 {
     startRequest, duplicate, compactCopy, switchBranch, selectBranch,
-    editPrompt, recoverTitle, emergency, resume, continueReply
+    editPrompt, recoverTitle, emergency, resume, continueReply, regenerate
 }
 
 /// Commands retain conversation identity, never a sidebar index or widget.
@@ -15,6 +15,7 @@ public struct HistoryAction
     bool userTurn;
     long submittedTicks;
     string text;
+    string messageId;
 }
 
 public struct HistoryMailbox

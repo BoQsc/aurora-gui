@@ -121,6 +121,10 @@ private void verifyPreviewParser(string state)
     write(buildPath(dir, "threads", "invalid.json"), "{broken");
     assert(readThreadHistoryPreview(dir, "invalid", "x2", 3).messages.length == 0,
         "preview accepted malformed JSON");
+    write(buildPath(dir, "threads", "cycle.json"),
+        `{"messages":[{"id":"a","parentId":"b"},{"id":"unused"},{"id":"b","parentId":"a"}]}`);
+    assert(!readThreadHistoryPreview(dir, "cycle", "b", 3).messages.length,
+        "preview accepted a cyclic branch");
 }
 
 int main()

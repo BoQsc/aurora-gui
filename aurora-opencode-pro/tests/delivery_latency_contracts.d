@@ -106,6 +106,8 @@ int main()
     settings.baseUrl = base; settings.apiKey = "local-fixture";
     settings.model = "delivery"; settings.workspace = buildPath(directory, "workspace");
     settings.toolsEnabled = false; settings.quickTitle = false;
+    // Keep auxiliary suggestion requests out of the six measured deliveries.
+    settings.composerSuggestion = false;
     saveSettings(settings);
     WindowOptions options;
     options.width = 1000; options.height = 700;

@@ -45,6 +45,22 @@ int main()
     entered.wait();
     auto rescue = new Thread({ Thread.sleep(2000.msecs); release.notify(); });
     rescue.start(); scope(exit) rescue.join();
+    // Rapid sidebar clicks should neither queue a backlog of abandoned
+    // histories nor make browsing wait for the snapshot writer to finish.
+    foreach (_; 0 .. 10)
+    {
+        root.selectSessionForTesting(4);
+        root.selectSessionForTesting(1);
+    }
+    assert(root.historyPendingForTesting() && root.messageCountForTesting() == 0,
+        "sidebar selection synchronously parsed a saved chat");
+    const browseDeadline = MonoTime.currTime + 1.seconds;
+    while (root.historyPendingForTesting() && MonoTime.currTime < browseDeadline) pump();
+    assert(!root.historyPendingForTesting() && root.lastAssistantContentForTesting() == "remove answer",
+        "Cold selection waited for an unrelated snapshot or displayed a stale result");
+    assert(root.sessionMessageCountForTesting(4) == 0,
+        "Unselected conversation was needlessly retained");
+    root.selectSessionForTesting(0);
     const started = MonoTime.currTime;
     root.duplicateSessionForTesting(2);
     root.deleteSessionForTesting(1);

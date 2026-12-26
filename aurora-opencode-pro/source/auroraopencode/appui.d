@@ -15296,6 +15296,10 @@ public final class OpenCodeRoot : VBox
     private FileContextStore _fileContext;
     // <<< filecontext:end
     private ConversationRepository _snapshotRepository;
+    // Unloaded conversations are immutable until adopted. Their read-only
+    // navigation jobs need not wait for an unrelated snapshot or GC scan.
+    private ConversationRepository _historyReader;
+    private string _navigationTarget;
     private StartupRestorePreload _startupPreload;
     private PreferenceWriter!Settings _settingsWriter;
     private PreferenceWriter!ProjectState _projectsWriter;
@@ -15396,10 +15400,6 @@ public final class OpenCodeRoot : VBox
     // thread file. In-memory transcripts render the complete active history;
     // TranscriptPresenter virtualizes rows outside the viewport.
     private static immutable size_t messageHistoryPageSize = 120;
-    // A cold chat switch can render a bounded tail synchronously only for
-    // small thread files. Larger files stay off the UI thread and show the
-    // loading row until their preview/full history arrives from the worker.
-    private static immutable size_t syncThreadPreviewBytes = 512 * 1024;
     private string[] _models = defaultModels.dup;
     // True once `/models` returned a real catalog (not the local default list),
     // so a saved model id can be validated against what the endpoint actually
@@ -16828,6 +16828,7 @@ private string _suggestExcludeId;
     /// flagged with the sidebar warning.
     private void resumeLoadedSession(int index, string prompt)
     {
+        if (sessionIsBusy(index)) return;
         if (!historyReady(index, HistoryAction("", HistoryActionKind.resume,
             0, 0, false, 0, prompt))) return;
         loadRuntime(index);
@@ -16903,6 +16904,9 @@ private string _suggestExcludeId;
             if (session.messages.length > 0 &&
                 (session.turnStatus == "running" || session.turnStatus == "interrupted" || goalActive(session)))
             {
+                // Recovery is deferred past the first frame. A user can send
+                // during that interval, including in a background chat.
+                if (sessionIsBusy(cast(int) index)) continue;
                 import auroraopencode.turnpolicy : settleDeliveredTurn;
                 initializeLegacyTask(session);
                 if (settleDeliveredTurn(session, toolsEnabledForSession(session)))
@@ -17029,8 +17033,9 @@ private string _suggestExcludeId;
         if (rebuildUnfinished)
         {
             materializeRunningThreads();
-            foreach (ref session; _sessions)
-                if (session.messages.length > 0 && session.turnStatus == "running")
+            foreach (i, ref session; _sessions)
+                if (session.messages.length > 0 && session.turnStatus == "running" &&
+                    !sessionIsBusy(cast(int) i))
                 {
                     session.turnStatus = "interrupted";
                     recordInterruptedReads(session);
@@ -17059,7 +17064,8 @@ private string _suggestExcludeId;
         // background chat would be neither resumed nor flagged. Load the
         // threads of the leftover `running` turns now, before they are marked.
         materializeRunningThreads();
-        const target = resumeTargetIndex(noteSession);
+        const candidate = resumeTargetIndex(noteSession);
+        const target = sessionIsBusy(candidate) ? -1 : candidate;
         if (target >= 0)
             adoptResumeSession(target);
         else
@@ -17149,7 +17155,7 @@ private string _suggestExcludeId;
             targets ~= target;
         foreach (i, session; _sessions)
             if (cast(int) i != target && session.messages.length > 0 &&
-                session.turnStatus == "running")
+                session.turnStatus == "running" && !sessionIsBusy(cast(int) i))
                 targets ~= cast(int) i;
         // Mark the leftover `running` turns now, AFTER they were collected. A
         // resume note (rebuild or crash) means the process ended with agent work
@@ -17158,8 +17164,9 @@ private string _suggestExcludeId;
         // failure). Flipping the status before the scan above would hide the
         // very conversations it exists to find, and the restart would continue
         // nothing at all.
-        foreach (ref session; _sessions)
-            if (session.messages.length > 0 && session.turnStatus == "running")
+        foreach (i, ref session; _sessions)
+            if (session.messages.length > 0 && session.turnStatus == "running" &&
+                !sessionIsBusy(cast(int) i))
             {
                 session.turnStatus = "interrupted";
                 recordInterruptedReads(session);
@@ -17271,8 +17278,7 @@ private string _suggestExcludeId;
             if ((id in _threadLoadErrors) !is null) continue;
             if (auto loaded = id in _threadLoaded)
                 if (*loaded) continue;
-            if ((id in _threadLoadsPending) !is null ||
-                (id in _threadPreviewPending) !is null) return true;
+            if ((id in _threadLoadsPending) !is null) return true;
         }
         return false;
     }
@@ -17301,8 +17307,7 @@ private string _suggestExcludeId;
             loaded = id in _threadLoaded;
             if (loaded is null || *loaded) return;
             requestThreadLoad(index, true);
-            if ((id in _threadLoadsPending) !is null ||
-                (id in _threadPreviewPending) !is null)
+            if ((id in _threadLoadsPending) !is null)
             {
                 if (!pendingIds.canFind(id)) pendingIds ~= id;
                 waiting = true;
@@ -18096,6 +18101,7 @@ private string _suggestExcludeId;
         _projectsWriter.close();
         closeRuntimeClients();
         _repository.close();
+        if (_historyReader !is null) _historyReader.close();
         _snapshotRepository.close();
     }
 
@@ -20262,6 +20268,7 @@ private string _suggestExcludeId;
         // highlight so a later press starts a fresh selection.
         _input.onChanged = delegate()
         {
+            _sendAfterLoad = PendingComposerSend.init;
             syncIntroSelection();
             updateSendButton();
             if (!_startupLoadPending)
@@ -20528,7 +20535,7 @@ private string _suggestExcludeId;
     }
 
     // >>> filecontext:begin
-    private void bindFileContext(MessageBubble bubble, int sessionIndex)
+    private void bindFileContext(MessageBubble bubble, int sessionIndex, string workspace = null)
     {
         if (!_settings.smartFileContext || sessionIndex < 0 ||
             sessionIndex >= cast(int) _sessions.length) return;
@@ -20536,7 +20543,7 @@ private string _suggestExcludeId;
         if (index < 0 || index >= cast(int) _sessions[sessionIndex].messages.length) return;
         const id = _sessions[sessionIndex].id;
         const message = _sessions[sessionIndex].messages[index];
-        const workspace = workspaceForSession(sessionIndex);
+        if (workspace is null) workspace = workspaceForSession(sessionIndex);
         _fileContext.capture(id, message, workspace);
         bubble.setFileContextTarget(delegate(string mention)
         {
@@ -21495,6 +21502,7 @@ private string _suggestExcludeId;
         if (_startupLoadPending) return;
 
         // Keep the outgoing conversation's draft, then start the new one empty.
+        _sendAfterLoad = PendingComposerSend.init;
         syncComposerDraft();
         if (_loadedRuntimeId.length == 0 && _sessions.length == 0 &&
             _client !is null)
@@ -21570,6 +21578,7 @@ private string _suggestExcludeId;
     private void selectSession(int index)
     {
         if (index < 0 || index >= cast(int) _sessions.length) return;
+        if (index != _current) _sendAfterLoad = PendingComposerSend.init;
         // Read this conversation's messages on demand, the first time it is
         // opened this run.
         requestThreadLoad(index);
@@ -22222,11 +22231,7 @@ private string _suggestExcludeId;
                 break;
             }
         }
-        // Branch version counts for the visible page only (siblings = same
-        // parent+role), so edited prompts / regenerated replies can show
-        // `< n/m >` without hashing or allocating the full saved history.
-        SiblingVersions siblingVersions;
-        siblingVersions = cachedSiblingVersions(*session, path);
+        auto siblingVersions = transcriptContext(*session);
 
         // Codex-style per-round layout: each assistant round shows its own
         // chain of thought (a collapsible `▸ Thinking` block), then its prose
@@ -22312,8 +22317,6 @@ private string _suggestExcludeId;
         // (size_t.max = orphan, kept top level).
         auto owner = new size_t[](path.length);
         foreach (ref o; owner) o = size_t.max;
-        size_t[size_t] slotOfIndex;
-        foreach (slot, index; path) slotOfIndex[index] = slot;
         size_t[][string] resultSlotsByCallId;
         foreach (childSlot, index; path)
         {
@@ -22378,7 +22381,8 @@ private string _suggestExcludeId;
         if (messageTimeDateDisplay)
         {
             const nowUnix = Clock.currTime.toUnixTime;
-            string previousDayKey;
+            import std.datetime : Date;
+            Date previousDay;
             foreach (slot, index; path)
             {
                 const candidate = session.messages[index];
@@ -22392,12 +22396,11 @@ private string _suggestExcludeId;
                     thinkingText[slot].length == 0 && !candidate.failed &&
                     !siblingVersions.multiple(index))
                     continue;
-                const dayKey = SysTime.fromUnixTime(candidate.createdAt)
-                    .toLocalTime.toISOExtString()[0 .. 10];
-                if (dayKey == previousDayKey) continue;
+                const day = cast(Date) SysTime.fromUnixTime(candidate.createdAt).toLocalTime;
+                if (day == previousDay) continue;
                 const heading = messageDayHeading(candidate.createdAt, nowUnix);
                 if (heading.length > 0) _messageDayHeadings[index] = heading;
-                previousDayKey = dayKey;
+                previousDay = day;
             }
         }
 
@@ -22709,8 +22712,7 @@ private string _suggestExcludeId;
         // A cold click on an unloaded chat must never show a blank transcript
         // while its history is being read on the snapshot worker.
         if (path.length == 0 && session.id.length > 0 &&
-            ((session.id in _threadLoadsPending) !is null ||
-             (session.id in _threadPreviewPending) !is null))
+            (session.id in _threadLoadsPending) !is null)
         {
             auto loading = new Label("Loading conversation…");
             loading.setId("oc-history-loading");
@@ -22839,7 +22841,7 @@ private string _suggestExcludeId;
     // Keep the stored response readable while there is no replacement yet,
     // including after cancellation/restart before response headers arrived.
     private MessageBubble buildPreservedReplyPreview(const ref ChatSession session,
-        const(size_t)[] path, SiblingVersions versions)
+        const(size_t)[] path, TranscriptContext versions)
     {
         if (!path.length) return null;
         const parent = session.messages[path[$ - 1]].id;
@@ -24163,7 +24165,7 @@ private void pollButtonSuggestionRequest()
     /// round ran no tools.
     private ToolGroupBubble addToolSlotsOf(VBox target, const(size_t)[] slots,
         const(size_t)[] path, ref const ChatSession session,
-        int latestAssistantIndex, SiblingVersions versions, string collapseKey)
+        int latestAssistantIndex, TranscriptContext versions, string collapseKey)
     {
         if (slots.length == 0) return null;
         Widget[] parts;
@@ -24206,7 +24208,7 @@ private void pollButtonSuggestionRequest()
     private void addRoundToolRows(VBox target, const ref ChatMessage message,
         const(ChatMessage)[] results, const(size_t)[] indices, bool includeLive,
         ref const ChatSession session, int latestAssistantIndex,
-        SiblingVersions versions)
+        TranscriptContext versions)
     {
         auto calls = message.toolCalls.dup;
         if (includeLive)
@@ -24515,25 +24517,21 @@ private void pollButtonSuggestionRequest()
         }
     }
 
-    /// Sibling-version metadata for the messages materialized in the current
-    /// transcript page. Keying it by global message index avoids allocating
-    /// full-history arrays and hashing every saved message on each rebuild.
-    private struct SiblingVersions
+    /// Shared by immediate and deferred rows. Sibling positions are indexed
+    /// by global message index, and the graph cache replaces whole arrays.
+    private struct TranscriptContext
     {
-        private size_t[size_t] positions;
-        private size_t[size_t] totals;
-        private bool linear;
+        string workspace;
+        const(size_t)[] positions, totals;
+        bool linear;
         size_t position(size_t index)
         {
-            if (linear) return 0;
-            auto value = index in positions;
-            return value is null ? 0 : *value;
+            return index < positions.length ? positions[index] : 0;
         }
         size_t total(size_t index)
         {
             if (linear) return 1;
-            auto value = index in totals;
-            return value is null ? 0 : *value;
+            return index < totals.length ? totals[index] : 0;
         }
         bool multiple(size_t index) { return total(index) > 1; }
     }
@@ -24585,9 +24583,8 @@ private void pollButtonSuggestionRequest()
         return _graphCachePath;
     }
 
-    /// Visible-page sibling version metadata, computed once per graph state.
-    private SiblingVersions cachedSiblingVersions(const ref ChatSession session,
-        const(size_t)[] path)
+    /// Resolve common row inputs once and reuse the graph's sibling arrays.
+    private TranscriptContext transcriptContext(const ref ChatSession session)
     {
         if (!graphCacheMatches(session)) cast(void) cachedActivePath(session);
         if (!_graphCacheSiblingsReady)
@@ -24600,22 +24597,10 @@ private void pollButtonSuggestionRequest()
             _graphCacheVersionTotals = totals;
             _graphCacheSiblingsReady = true;
         }
-        SiblingVersions versions;
-        if (_graphCacheLinear)
-        {
-            versions.linear = true;
-            return versions;
-        }
-        else
-        {
-            foreach (index; path)
-                if (index < _graphCacheVersionTotals.length)
-                {
-                    versions.positions[index] = _graphCacheVersionPositions[index];
-                    versions.totals[index] = _graphCacheVersionTotals[index];
-                }
-        }
-        return versions;
+        // Resolving a workspace walks the active branch and inspects the
+        // latest prompt. Do that once per projection, never once per row.
+        return TranscriptContext(workspaceForSession(_current),
+            _graphCacheVersionPositions, _graphCacheVersionTotals, _graphCacheLinear);
     }
 
     /// Compute the full-graph sibling cache off the UI thread (history worker)
@@ -24702,7 +24687,7 @@ private void pollButtonSuggestionRequest()
     }
 
     private BubbleVersion bubblePresentation(size_t index, ref const ChatMessage message,
-        int latestAssistantIndex, SiblingVersions versions, string thinkingText,
+        int latestAssistantIndex, TranscriptContext versions, string thinkingText,
         bool compactBottom = false)
     {
         BubbleVersion presentation;
@@ -24717,7 +24702,7 @@ private void pollButtonSuggestionRequest()
         presentation.groupSameAction = _settings.groupSameAction;
         presentation.thinking = thinkingText;
         presentation.search = _searchQuery;
-        presentation.workspace = workspaceForSession(_current);
+        presentation.workspace = versions.workspace;
         presentation.compactBottom = compactBottom;
         if (auto heading = index in _messageDayHeadings)
             presentation.dayHeading = *heading;
@@ -24730,11 +24715,11 @@ private void pollButtonSuggestionRequest()
         size_t index;
         ChatMessage message;
         int latest;
-        SiblingVersions versions;
+        TranscriptContext versions;
         string thinking;
         bool compactBottom;
         this(OpenCodeRoot owner, size_t index, ref const ChatMessage message,
-            int latest, SiblingVersions versions, string thinking,
+            int latest, TranscriptContext versions, string thinking,
             bool compactBottom = false)
         {
             this.owner = owner;
@@ -24790,7 +24775,7 @@ private void pollButtonSuggestionRequest()
     }
 
     private DeferredTranscriptRow buildDeferredMessage(size_t index,
-        ref const ChatMessage message, int latest, SiblingVersions versions,
+        ref const ChatMessage message, int latest, TranscriptContext versions,
         string thinking = "", bool compactBottom = false)
     {
         auto presentation = bubblePresentation(index, message, latest, versions,
@@ -24813,7 +24798,7 @@ private void pollButtonSuggestionRequest()
 
     private MessageBubble buildMessageBubble(size_t index,
         ref const ChatMessage message, int latestAssistantIndex,
-        SiblingVersions versions, string thinkingText = "")
+        TranscriptContext versions, string thinkingText = "")
     {
         auto presentation = bubblePresentation(index, message, latestAssistantIndex,
             versions, thinkingText);
@@ -24838,9 +24823,9 @@ private void pollButtonSuggestionRequest()
         bubble.onActionLink = &handleActionLink;
         // Local file/folder paths in the message open against the workspace the
         // message was written in.
-        bubble.setWorkspace(workspaceForSession(_current));
+        bubble.setWorkspace(presentation.workspace);
         // >>> filecontext:begin
-        bindFileContext(bubble, _current);
+        bindFileContext(bubble, _current, presentation.workspace);
         // <<< filecontext:end
         if (message.role == "user" && message.images.length > 0)
             bubble.setImages(message.images);
@@ -27872,6 +27857,14 @@ private void pollButtonSuggestionRequest()
         recordGoalOutcome(session, "paused", Clock.currTime.toUnixTime());
     }
 
+    private struct PendingComposerSend
+    {
+        string id, text;
+        Attachment[] attachments;
+        bool allowSideQuestion;
+    }
+    private PendingComposerSend _sendAfterLoad;
+
     private void sendMessage(bool allowSideQuestion = true)
     {
         if (_exitCheckpoint !is null || _exitCheckpointCommitted) return;
@@ -27879,6 +27872,22 @@ private void pollButtonSuggestionRequest()
         if (_updateChecking || _sourceFetching || _developerPublishing)
         {
             updateStatus("Update, source preparation or publication is still running. Your prompt is kept here; send it when that finishes.");
+            return;
+        }
+        // A preview is a view, never an append target. Keep the submitted
+        // draft intact until its full history is authoritative. Changing the
+        // draft, switching chats or a failed read cancels automatic dispatch.
+        if (!_startupLoadPending && _current >= 0 &&
+            _sessions[_current].id in _threadPreviewLoaded && hasSendableInput())
+        {
+            requestThreadLoad(_current, true);
+            if (threadLoadPending(_current))
+            {
+                _sendAfterLoad = PendingComposerSend(_sessions[_current].id,
+                    _input.textUtf8(), _pendingAttachments.dup, allowSideQuestion);
+                updateStatus("Loading full conversation before sending…");
+                updateSendButton();
+            }
             return;
         }
         // Startup is still parsing the saved conversations off the UI thread.
@@ -28268,6 +28277,7 @@ private void pollButtonSuggestionRequest()
 
     private void syncAttachments()
     {
+        _sendAfterLoad = PendingComposerSend.init;
         rememberComposerAttachments();
         if (_attachmentStrip !is null)
             _attachmentStrip.setAttachments(_pendingAttachments);
@@ -29808,6 +29818,14 @@ private void pollButtonSuggestionRequest()
         if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length) return;
         if (!historyReady(sessionIndex, HistoryAction("", HistoryActionKind.startRequest,
             0, 0, userTurn, submittedTicks))) return;
+        // A new turn also supersedes a recovery already scheduled for a
+        // later frame, even if the request settles before the countdown.
+        if (userTurn && _resumeCountdown)
+        {
+            foreach (ref target; _resumeTargets)
+                if (target == sessionIndex) target = -1;
+            if (_resumeTarget == sessionIndex) _resumeTarget = -1;
+        }
         _execution.toolContinuationPending = false;
         _autoContinuePendingSession = -1;
         _execution.missingWorkSince = MonoTime.init;
@@ -30090,6 +30108,7 @@ private void pollButtonSuggestionRequest()
     /// response and its continuation as a navigable sibling branch.
     private void regenerateLastReply(int sessionIndex, int messageIndex)
     {
+        if (!historyReady(sessionIndex, HistoryAction("", HistoryActionKind.regenerate, messageIndex))) return;
         if (!prepareRegenerate(sessionIndex, messageIndex)) return;
         startChatRequest(sessionIndex);
     }
@@ -36445,13 +36464,20 @@ private void pollButtonSuggestionRequest()
     private void markDirty()
     {
         const owner = _processingRuntimeSession >= 0 ? _processingRuntimeSession : _current;
-        if (owner >= 0 && owner < cast(int) _sessions.length)
-            _dirtyThreads[_sessions[owner].id] = true;
+        scheduleSnapshot(owner >= 0 && owner < cast(int) _sessions.length
+            ? _sessions[owner].id : "");
         // >>> filecontext:begin
         if (_settings.smartFileContext && owner >= 0 && owner < cast(int) _sessions.length &&
             _sessions[owner].messages.length)
             _fileContext.rememberBase(_sessions[owner].id, _sessions[owner].messages[$ - 1], workspaceForSession(owner));
         // <<< filecontext:end
+    }
+
+    // Background recovery can change a thread other than the one in view.
+    // Its messages must be included before the journal fold advances.
+    private void scheduleSnapshot(string id)
+    {
+        if (id.length) _dirtyThreads[id] = true;
         if (!_stateDirty)
             _persistDue = MonoTime.currTime + msecs(persistDebounceMs);
         _stateDirty = true;
@@ -37045,11 +37071,12 @@ private void pollButtonSuggestionRequest()
     private bool[string] _threadLoaded;
     private bool _threadStoreActive;
     private bool _restoringSessions;
+    // Value is true when a mutation or recovery requires a complete history.
+    // It may be promoted while a sidebar read is already in flight.
     private bool[string] _threadLoadsPending;
     private bool[string] _threadLazyPaged;
     private bool[string] _threadLazyHasOlder;
     private bool[string] _threadLazyPagePending;
-    private bool[string] _threadPreviewPending;
     // Unloaded histories can render a bounded last-page preview immediately.
     // The id stays here until the whole verified history replaces it, so
     // preview rows are never used for sends or deferred mutations.
@@ -37071,6 +37098,8 @@ private void pollButtonSuggestionRequest()
         bool hasOlder;
         size_t pageLimit;
         bool previewOnly;
+        bool skipped;
+        bool needsRepair;
     }
     private HistoryResult[] _historyResults;
     private HistoryMailbox _historyMailbox;
@@ -37094,6 +37123,19 @@ private void pollButtonSuggestionRequest()
         if (ensureThreadLoaded(index)) return true;
         if (index < 0 || index >= cast(int) _sessions.length) return false;
         action.threadId = _sessions[index].id;
+        // Preview row numbers are relative to the tail and can also omit
+        // siblings. Carry the identity across the asynchronous replacement.
+        if (action.threadId in _threadPreviewLoaded &&
+            (action.kind == HistoryActionKind.editPrompt ||
+             action.kind == HistoryActionKind.regenerate ||
+             action.kind == HistoryActionKind.selectBranch ||
+             action.kind == HistoryActionKind.switchBranch))
+        {
+            const messages = _sessions[index].messages;
+            if (action.argument < 0 || action.argument >= messages.length) return false;
+            action.messageId = messages[action.argument].id;
+            if (!action.messageId.length) return false;
+        }
         requestThreadLoad(index, true);
         if (!_historyMailbox.enqueue(action))
             updateStatus("Too many actions are waiting for history. Retry after it loads.");
@@ -37132,87 +37174,68 @@ private void pollButtonSuggestionRequest()
         result.siblingTotals = siblingTotals;
     }
 
-    private void requestThreadLoad(int index, bool fullHistory = false)
+    private void requestThreadLoad(int index, bool fullHistory = false,
+        bool ordered = false)
     {
         if (index < 0 || index >= cast(int) _sessions.length) return;
         const id = _sessions[index].id;
+        if (!fullHistory)
+            synchronized (this) _navigationTarget = id;
         auto loaded = id in _threadLoaded;
-        if (!_threadStoreActive || loaded is null || *loaded ||
-            id in _threadLoadsPending) return;
-        const previewLoaded = (id in _threadPreviewLoaded) !is null;
-        if (_sessions[index].messages.length && !previewLoaded) return;
+        if (!_threadStoreActive || loaded is null || *loaded) return;
+        if (auto pending = id in _threadLoadsPending)
+        {
+            if (fullHistory) *pending = true;
+            return;
+        }
+        if (_sessions[index].messages.length &&
+            (!fullHistory || id !in _threadPreviewLoaded)) return;
+
         const directory = opencodeStateDirectory();
         const wake = _window.serviceWake();
         const leafId = _sessions[index].activeLeafId;
-        const fileSize = threadFileSize(directory, id);
-        const giant = fileSize >= lazyHistoryFileThreshold;
         _threadLoadErrors.remove(id);
-        bool lazyPaged = (id in _threadLazyPaged) !is null;
-        if (giant && !fullHistory && !_sessions[index].messages.length)
-        {
-            if ((id in _threadPreviewPending) !is null) return;
-            _threadPreviewPending[id] = true;
-            if (index == _current) updateStatus("Loading conversation…");
-            if (!_snapshotRepository.submit(delegate() {
-                HistoryResult result;
-                result.id = id;
-                result.previewOnly = true;
-                auto preview = readThreadHistoryPreview(directory, id, leafId,
-                    messageHistoryPageSize);
-                result.messages = preview.messages;
-                result.hasOlder = preview.hasOlder;
-                prepareHistoryResult(result, id, leafId);
-                synchronized (this) _historyResults ~= result;
-                if (wake !is null) wake();
-            }))
-            {
-                _threadPreviewPending.remove(id);
-                updateStatus("History loader is busy; select the conversation again to retry.");
-            }
-            return;
-        }
-        // The preview tail read used to happen synchronously right here on the
-        // window thread for every non-giant conversation. That stalled window
-        // activation and chat switching while the file was parsed. Keep that
-        // off the UI thread for large files, but a small thread's bounded tail
-        // is cheap enough to render immediately on a cold click; larger files
-        // show the loading row while the snapshot worker reads them.
-        if (giant && !fullHistory && lazyPaged) return;
-        if (!fullHistory && !lazyPaged && !_sessions[index].messages.length &&
-            fileSize > 0 && fileSize <= syncThreadPreviewBytes &&
-            (id in _threadPreviewPending) is null)
-        {
-            auto preview = readThreadHistoryPreview(directory, id, leafId,
-                messageHistoryPageSize);
-            if (preview.messages.length)
-            {
-                auto session = &_sessions[index];
-                session.messages = preview.messages;
-                ensureMessageGraph(*session);
-                invalidateGraphCache();
-                _threadPreviewLoaded[id] = true;
-                _threadLazyPaged[id] = true;
-                _threadLazyHasOlder.remove(id);
-                if (preview.hasOlder) _threadLazyHasOlder[id] = true;
-            }
-        }
-        _threadLoadsPending[id] = true;
-        // Large reads share the snapshot owner, never the intent/effect queue.
-        if (!_snapshotRepository.submit(delegate() {
+        _threadLoadsPending[id] = fullHistory;
+        const browsing = !fullHistory && !ordered;
+        if (browsing && _historyReader is null)
+            _historyReader = new ConversationRepository();
+        auto reader = browsing ? _historyReader : _snapshotRepository;
+        if (!reader.submit(delegate() {
             HistoryResult result;
             result.id = id;
-            auto history = readThreadHistory(directory, id);
-            result.messages = history.messages;
-            result.error = history.error;
-            prepareHistoryResult(result, id, leafId);
+            // Skip superseded clicks before doing any filesystem work. Only
+            // the UI knows if a queued action has since promoted this read.
+            if (browsing)
+                synchronized (this) result.skipped = _navigationTarget != id;
+            try
+            {
+                if (!result.skipped)
+                {
+                    result.previewOnly = !fullHistory &&
+                        threadFileSize(directory, id) >= lazyHistoryFileThreshold;
+                    auto history = result.previewOnly
+                        ? readThreadHistoryPreview(directory, id, leafId,
+                            messageHistoryPageSize, !browsing)
+                        : readThreadHistory(directory, id, !browsing);
+                    // Only the snapshot owner may revalidate and repair a
+                    // truncated primary. The navigation reader never writes.
+                    result.needsRepair = browsing && history.recoveredFromBackup;
+                    result.messages = history.messages;
+                    result.hasOlder = history.hasOlder;
+                    result.error = history.error;
+                    if (!result.needsRepair) prepareHistoryResult(result, id, leafId);
+                }
+            }
+            catch (Throwable error)
+            {
+                result.error = error.msg.length ? error.msg : "History load failed";
+            }
             synchronized (this) _historyResults ~= result;
             if (wake !is null) wake();
         }))
         {
             _threadLoadsPending.remove(id);
             _threadLoadErrors[id] = "History loader queue is full";
-            if (_threadPreviewLoaded.remove(id))
-                _sessions[index].messages = null;
             updateStatus("History loader is busy; select the conversation again to retry.");
         }
     }
@@ -37261,9 +37284,19 @@ private void pollButtonSuggestionRequest()
             foreach (i, session; _sessions)
                 if (session.id == id) { index = cast(int) i; break; }
             if (index < 0) break;
+            if (action.messageId.length)
+            {
+                action.argument = -1;
+                foreach (i, ref message; _sessions[index].messages)
+                    if (message.id == action.messageId) { action.argument = cast(int) i; break; }
+                if (action.argument < 0) continue;
+            }
             loadRuntime(index);
             final switch (action.kind)
             {
+                case HistoryActionKind.regenerate:
+                    if (_current == index) regenerateLastReply(index, action.argument);
+                    break;
                 case HistoryActionKind.startRequest:
                     startChatRequest(index, action.userTurn, action.submittedTicks); break;
                 case HistoryActionKind.duplicate: duplicateSession(index); break;
@@ -37295,20 +37328,32 @@ private void pollButtonSuggestionRequest()
             to!string(results.length));
         foreach (result; results)
         {
-            _threadLoadsPending.remove(result.id);
-            if (result.error.length)
+            // Older pages can overlap a full load. Only the matching full
+            // or initial read can release its pending flag and queued actions.
+            if (!result.pageOnly)
             {
-                if (_threadPreviewLoaded.remove(result.id))
+                auto pending = result.id in _threadLoadsPending;
+                if (pending is null) continue;
+                const required = *pending;
+                _threadLoadsPending.remove(result.id);
+                if (!required && (_current < 0 || _current >= _sessions.length ||
+                    _sessions[_current].id != result.id)) continue;
+                if (result.skipped || result.needsRepair || (required && result.previewOnly))
                 {
                     foreach (i, ref session; _sessions)
                         if (session.id == result.id)
                         {
-                            session.messages = null;
-                            if (cast(int) i == _current)
-                                rebuildMessageColumn();
+                            requestThreadLoad(cast(int) i, required, result.needsRepair);
                             break;
                         }
+                    continue;
                 }
+            }
+            if (result.error.length)
+            {
+                if (_sendAfterLoad.id == result.id) _sendAfterLoad = PendingComposerSend.init;
+                // Keep any already visible preview. Clearing it and rebuilding
+                // would immediately enqueue the same failed read again.
                 _threadLoadErrors[result.id] = result.error;
                 logError("Conversation history could not be loaded: " ~ result.error);
                 updateStatus("Conversation history could not be loaded; select it again to retry. Waiting actions are preserved.");
@@ -37319,7 +37364,6 @@ private void pollButtonSuggestionRequest()
                 {
                     if (result.previewOnly)
                     {
-                        _threadPreviewPending.remove(result.id);
                         auto loaded = result.id in _threadLoaded;
                         if (loaded !is null && *loaded) break;
                         if (result.error.length || !result.messages.length)
@@ -37365,9 +37409,9 @@ private void pollButtonSuggestionRequest()
                         if (loaded !is null && *loaded) break;
                         if (result.error.length || !result.messages.length)
                         {
-                            _threadLazyHasOlder.remove(result.id);
-                            updateStatus("No older messages are available.");
-                            if (cast(int) i == _current) rebuildMessageColumn();
+                            // An older page may cross a branch or exceed the
+                            // bounded tail window. Do not report end of history.
+                            requestThreadLoad(cast(int) i, true);
                             break;
                         }
                         const previousCount = session.messages.length;
@@ -37427,7 +37471,6 @@ private void pollButtonSuggestionRequest()
                     _threadLazyPaged.remove(result.id);
                     _threadLazyHasOlder.remove(result.id);
                     _threadLazyPagePending.remove(result.id);
-                    _threadPreviewPending.remove(result.id);
                     _threadLoaded[result.id] = true;
                     _threadLoadErrors.remove(result.id);
                     _restoreBundle.histories.remove(result.id);
@@ -37440,7 +37483,7 @@ private void pollButtonSuggestionRequest()
                     }
                     changed |= initializeLegacyTask(session, cachedActivePath(session));
                     if (session.turnStatus == "interrupted") changed |= recordInterruptedReads(session);
-                    if (changed) markDirty();
+                    if (changed) scheduleSnapshot(session.id);
                     if (cast(int) i == _current)
                     {
                         rebuildMessageColumn();
@@ -37454,7 +37497,16 @@ private void pollButtonSuggestionRequest()
                     }
                     break;
                 }
-            if (!result.pageOnly) applyHistoryActions(result.id);
+            if (!result.pageOnly && !result.previewOnly) applyHistoryActions(result.id);
+            if (!result.pageOnly && !result.previewOnly && _sendAfterLoad.id == result.id)
+            {
+                auto draft = _sendAfterLoad;
+                _sendAfterLoad = PendingComposerSend.init;
+                if (_current >= 0 && _current < _sessions.length &&
+                    _sessions[_current].id == draft.id && !turnIsBusy() &&
+                    _input.textUtf8() == draft.text && _pendingAttachments == draft.attachments)
+                    sendMessage(draft.allowSideQuestion);
+            }
         }
         if (results.length) updateSendButton();
     }
@@ -37548,7 +37600,6 @@ private void pollButtonSuggestionRequest()
         _threadLazyPaged = null;
         _threadLazyHasOlder = null;
         _threadLazyPagePending = null;
-        _threadPreviewPending = null;
         foreach (session; _sessions)
             if (session.id.length > 0)
                 _threadLoaded[session.id] = false;
@@ -37625,7 +37676,6 @@ private void pollButtonSuggestionRequest()
         _threadLazyPaged = null;
         _threadLazyHasOlder = null;
         _threadLazyPagePending = null;
-        _threadPreviewPending = null;
         _threadStoreActive = false;
         // Fast path: a per-session store written by a previous run. Every
         // conversation's metadata comes from the small index and only the
@@ -37658,6 +37708,7 @@ private void pollButtonSuggestionRequest()
                         if (session.id.length > 0)
                             ensureThreadLoadedById(session.id);
                         mergeJournalSession(session);
+                        if (session.messages.length) scheduleSnapshot(session.id);
                     }
                 }
             }
@@ -38130,19 +38181,21 @@ private void pollButtonSuggestionRequest()
         // Replaying a journal tail walks every loaded conversation's messages.
         // Name the step so a slow replay is reported as itself.
         noteActivity("drainJournalTailRepairs events=" ~ to!string(events.length));
-        bool changed, currentChanged;
+        bool currentChanged;
         foreach (i, ref session; _sessions)
         {
             auto flag = session.id in _threadLoaded;
             if (flag !is null && !*flag) continue;
             if (applyRestoredParentLinks(session, events))
             {
-                changed = true;
+                // Repair changes ancestry without changing the leaf or count.
+                // That otherwise looks like a cache hit on the old path.
+                invalidateGraphCache();
+                scheduleSnapshot(session.id);
                 if (cast(int) i == _current) currentChanged = true;
             }
         }
         if (currentChanged) rebuildMessageColumn();
-        if (changed) markDirty();
     }
 
     private void mergeJournalSession(ChatSession recovered)
@@ -40617,8 +40670,7 @@ private void pollButtonSuggestionRequest()
         error = "";
         const index = sessionIndexForTesting(sessionId);
         if (index < 0) { error = "unknown_session"; return false; }
-        if (_startupLoadPending || threadLoadPending(index) ||
-            threadHistoryUnavailable(index))
+        if (_startupLoadPending || threadLoadPending(index) || !ensureThreadLoaded(index))
         { error = "session_loading"; return false; }
         const prompt = text.strip();
         if (prompt.length == 0) { error = "empty_prompt"; return false; }
@@ -42551,7 +42603,9 @@ private void pollButtonSuggestionRequest()
     public void reloadSessionsForTesting()
     {
         _repository.flush();
+        if (_historyReader !is null) _historyReader.flush();
         _snapshotRepository.flush();
+        drainHistoryResults();
         _restoreBundle = readRestoreBundle(opencodeStateDirectory(), _runtime);
         assert(!_restoreBundle.journalError.length, _restoreBundle.journalError);
         restoreSessions();

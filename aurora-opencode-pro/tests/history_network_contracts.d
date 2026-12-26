@@ -21,6 +21,8 @@ int main()
     Settings settings;
     settings.baseUrl = base; settings.apiKey = "fixture"; settings.model = "history";
     settings.workspace = state; settings.toolsEnabled = false; settings.quickTitle = false;
+    // Count only the original request and explicit regenerations.
+    settings.composerSuggestion = false;
     saveSettings(settings);
     WindowOptions options;
     options.width = 1000; options.height = 700; options.renderer = RendererPreference.software;
@@ -43,6 +45,8 @@ int main()
         assert(done(), "Network history scenario did not reach its expected state");
     }
     until(delegate() { return !root.startupPendingForTesting(); });
+    // Submit before deferred crash recovery runs. A live first request must
+    // not be treated as an interrupted turn from the previous process.
     root.newChatForTesting();
     root.setInputForTesting("Answer once.");
     root.sendForTesting();

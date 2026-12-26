@@ -72,12 +72,20 @@ int main()
             const bytes = readText(buildPath(state, "runtime-events.jsonl")).length;
             write(buildPath(state, "journal.folded"), "1 " ~ to!string(bytes) ~ "\n");
         }
-        else if (scenario == "result-in-journal")
+        else if (scenario == "result-in-journal" || scenario == "large-result-in-journal")
         {
             import std.json : parseJSON;
             const threadPath = buildPath(state, "threads", "saved-chat.json");
             auto saved = parseJSON(readText(threadPath));
             saved["messages"].array.length--;
+            if (scenario == "large-result-in-journal")
+            {
+                import std.array : replicate;
+                import auroraopencode.restorestore : lazyHistoryFileThreshold;
+                // Only the inactive branch is large. The active result still
+                // depends on a parent present exclusively in the snapshot.
+                saved["messages"].array[2]["content"] = "x".replicate(lazyHistoryFileThreshold);
+            }
             write(threadPath, saved.toString());
         }
     }
@@ -97,7 +105,25 @@ int main()
     assert(root.messageCountForTesting() == expected,
         "Journal replay disconnected the result from its saved history: active=" ~ to!string(root.messageCountForTesting()));
     assert(root.messageColumnVisualCountForTesting() > 1, "Only the Read failure is rendered");
-    root.persistForTesting(); root.reloadSessionsForTesting(); pump();
+    const giant = ownFixture && scenario == "large-result-in-journal";
+    if (giant)
+    {
+        assert(root.totalMessageCountForTesting() == 4);
+        // Checkpoint a different conversation. The replayed chat still
+        // needs to be written before the new journal offset is recorded.
+        root.newChatForTesting();
+        root.persistAsyncForTesting();
+        const saved = MonoTime.currTime + 10.seconds;
+        while (root.snapshotCopyPendingForTesting() && MonoTime.currTime < saved) pump();
+        assert(!root.snapshotCopyPendingForTesting());
+        root.flushRepositoryForTesting();
+        root.reloadSessionsForTesting();
+        root.selectSessionForTesting(root.sessionIndexForTesting("saved-chat"));
+        const loaded = MonoTime.currTime + 10.seconds;
+        while (root.historyPendingForTesting() && MonoTime.currTime < loaded) pump();
+        assert(!root.historyPendingForTesting());
+    }
+    else { root.persistForTesting(); root.reloadSessionsForTesting(); pump(); }
     assert(root.messageCountForTesting() == expected, "History disappeared after save/reload");
     if (ownFixture)
     {
@@ -115,7 +141,16 @@ int main()
     }
     if (expected == 3)
     {
-        assert(root.totalMessageCountForTesting() == 4, "An inactive response branch was lost");
+        if (giant)
+        {
+            // A paged preview only exposes the active path.
+            import auroraopencode.restorestore : readThreadHistory;
+            auto full = readThreadHistory(state, "saved-chat", false);
+            assert(!full.error.length && full.messages.length == 4 &&
+                full.messages[2].id == "branch" && full.messages[3].id == "failed-read",
+                "The selective checkpoint lost a branch or the replayed tool result");
+        }
+        else assert(root.totalMessageCountForTesting() == 4, "An inactive response branch was lost");
         assert(root.messageContentForTesting(0) == "Keep the entire chat");
         assert(root.toolMessageCountForTesting() == 1, "Recovery duplicated the Read result");
     }

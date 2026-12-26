@@ -135,12 +135,19 @@ int main()
     closing["model"] = "fixture";
     closing["activeLeaf"] = "c272";
     closing["turnStatus"] = "completed";
-    index["sessions"] = JSONValue([current, closing]);
+    JSONValue editing, sending;
+    editing["id"] = "edit"; editing["activeLeaf"] = "e149"; editing["model"] = "fixture";
+    sending["id"] = "send"; sending["activeLeaf"] = "s149"; sending["model"] = "fixture";
+    index["sessions"] = JSONValue([current, closing, editing, sending]);
     write(buildPath(state, "threads.index.json"), index.toString());
     const chatPath = buildPath(state, "threads", "giant-chat.json");
     const closePath = buildPath(state, "threads", "giant-close.json");
     write(chatPath, giantThreadJson("g", 270, 100_000).toString());
     write(closePath, giantThreadJson("c", 273, 100_000).toString());
+    // Keep the actual request tiny while exercising the same paging threshold.
+    const pad = `{"padding":"` ~ "x".replicate(8 * 1024 * 1024) ~ `",`;
+    write(buildPath(state, "threads", "edit.json"), pad ~ threadJson("e", 150).toString()[1 .. $]);
+    write(buildPath(state, "threads", "send.json"), pad ~ threadJson("s", 150).toString()[1 .. $]);
 
     setOpencodeStateDirectoryForTesting(state);
     WindowOptions options;
@@ -210,6 +217,34 @@ int main()
         "the first message of the giant history is not visible at the top");
     assert(root.materializedTranscriptRowsForTesting() < 100,
         "the giant history materialized every row");
+
+    void waitForRead()
+    {
+        const until = MonoTime.currTime + 10.seconds;
+        while (root.historyPendingForTesting() && MonoTime.currTime < until) pump();
+        assert(!root.historyPendingForTesting());
+    }
+    root.selectSessionForTesting(2);
+    waitForRead();
+    assert(root.messageContentForTesting(0) == "message e30");
+    root.editAndResendForTesting(0);
+    waitForRead();
+    assert(root.pendingEditIndexForTesting() == 30 && root.inputTextForTesting() == "message e30",
+        "the preview index edited a different prompt after loading older messages");
+    root.cancelPendingEditForTesting();
+    root.selectSessionForTesting(3);
+    waitForRead();
+    assert(root.totalMessageCountForTesting() == 120);
+    root.setInputForTesting("Append after loading");
+    root.sendForTesting();
+    assert(root.historyPendingForTesting() && root.totalMessageCountForTesting() == 120 &&
+        root.inputTextForTesting() == "Append after loading",
+        "Send mutated a preview that was about to be replaced");
+    waitForRead();
+    assert(root.messageContentForTesting(0) == "message s0" &&
+        root.messageContentForTesting(150) == "Append after loading" &&
+        root.inputTextForTesting() == "", "the submitted prompt did not survive the full history read");
+    root.stopActiveTurnForTesting();
 
     // Closing the app while another giant chat holds only its preview must not
     // overwrite that chat's complete file either.

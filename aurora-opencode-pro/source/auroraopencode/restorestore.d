@@ -7,6 +7,7 @@ import auroraopencode.runtime : AgentRuntime, AgentRuntimeEvent, AgentEventKind,
 import auroraopencode.attachmentstore : AttachmentStore, AttachmentHydrationCache;
 import auroraopencode.conversationcodec : decodeSessionMetadata, decodeMessages,
     applyMessageFields;
+import auroraopencode.snapshotjson : parseSnapshotJson;
 import std.json : JSONValue, JSONType, parseJSON;
 import std.file : exists, getSize, readText, dirEntries, SpanMode;
 import std.path : buildPath, baseName;
@@ -128,7 +129,7 @@ private void repairThreadFileFromBackup(string path, string backupPath)
 /// `.bak`, so when the live messages are a strict suffix of a longer backup the
 /// backup is the complete history and the live file is repaired from it.
 private void recoverTruncatedThread(string directory, string path,
-    ref RestoredHistory result)
+    ref RestoredHistory result, bool repair)
 {
     try
     {
@@ -137,7 +138,7 @@ private void recoverTruncatedThread(string directory, string path,
         auto backup = parseThreadMessages(directory, backupPath);
         if (!backup.length || backup.length <= result.messages.length) return;
         if (!messageIdsSuffix(result.messages, backup)) return;
-        repairThreadFileFromBackup(path, backupPath);
+        if (repair) repairThreadFileFromBackup(path, backupPath);
         result.messages = backup;
         result.recoveredFromBackup = true;
     }
@@ -247,7 +248,7 @@ private bool findMessagesArray(const(char)[] data, out size_t arrayPos)
     }
 }
 
-private bool decodeStreamedMessages(const(char)[] data, size_t arrayPos,
+private bool decodeStreamedMessages(string data, size_t arrayPos,
     ref ChatSession session, AttachmentStore attachments,
     AttachmentHydrationCache cache)
 {
@@ -262,7 +263,7 @@ private bool decodeStreamedMessages(const(char)[] data, size_t arrayPos,
         if (pos >= data.length || data[pos] != '{') return false;
         const start = pos;
         if (!skipJsonValue(data, pos)) return false;
-        auto value = parseJSON(data[start .. pos]);
+        auto value = parseSnapshotJson(data[start .. pos], true);
         if (value.type != JSONType.object) return false;
         attachments.hydrate(value, cache);
         ChatMessage message;
@@ -276,7 +277,8 @@ private bool decodeStreamedMessages(const(char)[] data, size_t arrayPos,
     }
 }
 
-public RestoredHistory readThreadHistory(string directory, string id)
+public RestoredHistory readThreadHistory(string directory, string id,
+    bool repair = true)
 {
     RestoredHistory result;
     try
@@ -284,7 +286,7 @@ public RestoredHistory readThreadHistory(string directory, string id)
         const path = historyFilePath(directory, id);
         if (!exists(path)) throw new Exception("Conversation file is missing");
         result.messages = parseThreadMessages(directory, path);
-        recoverTruncatedThread(directory, path, result);
+        recoverTruncatedThread(directory, path, result, repair);
     }
     catch (Exception error) { result.error = error.msg; }
     return result;
@@ -379,7 +381,9 @@ private bool tailMessageArrayJson(const(char)[] data, size_t limit,
         else if (data[sep - 1] == '[') { pos = 0; break; }
         else return false;
     }
-    arrayJson = ("[" ~ data[first .. arrayClose] ~ "]").idup;
+    import std.exception : assumeUnique;
+    auto slice = "[" ~ data[first .. arrayClose] ~ "]";
+    arrayJson = assumeUnique(slice);
     return true;
 }
 
@@ -388,7 +392,7 @@ private bool tailMessageArrayJson(const(char)[] data, size_t limit,
 /// messages are valid only when they form the active linear tail; callers
 /// must still load the complete history before sending or mutating.
 public RestoredHistory readThreadHistoryPreview(string directory, string id,
-    string activeLeafId, size_t maxMessages)
+    string activeLeafId, size_t maxMessages, bool repair = true)
 {
     RestoredHistory result;
     if (maxMessages == 0) return result;
@@ -408,7 +412,7 @@ public RestoredHistory readThreadHistoryPreview(string directory, string id,
         if (!backup.hasOlder && backup.messages.length <= result.messages.length)
             return result;
         // The live file was a bounded preview tail of this complete backup.
-        repairThreadFileFromBackup(path, backupPath);
+        if (repair) repairThreadFileFromBackup(path, backupPath);
         result = backup;
         result.recoveredFromBackup = true;
         return result;
@@ -463,7 +467,7 @@ private RestoredHistory readHistoryPreviewFile(string directory, string path,
             return false;
         }
         if (!readSlice(wantedMessages)) return result;
-        auto value = parseJSON(arrayJson);
+        auto value = parseSnapshotJson(arrayJson, true);
         if (value.type != JSONType.array || value.array.length == 0)
             return result;
         const firstHasOlder = value.array.length > maxMessages;
@@ -500,7 +504,7 @@ private RestoredHistory readHistoryPreviewFile(string directory, string path,
         const wantedBranch = maxMessages <= size_t.max - 64
             ? maxMessages + 64 : maxMessages;
         if (wantedBranch <= wantedMessages || !readSlice(wantedBranch)) return result;
-        auto branchValue = parseJSON(arrayJson);
+        auto branchValue = parseSnapshotJson(arrayJson, true);
         if (branchValue.type != JSONType.array || branchValue.array.length == 0)
             return result;
         attachments = AttachmentStore(buildPath(directory, "attachments"));
@@ -519,6 +523,9 @@ private RestoredHistory readHistoryPreviewFile(string directory, string path,
         size_t[] reversedPath;
         while (cursor.length)
         {
+            // A corrupt parent cycle must not monopolize the reader or grow
+            // reversedPath indefinitely.
+            if (reversedPath.length == branch.messages.length) return result;
             auto at = cursor in indexById;
             if (at is null) break;
             reversedPath ~= *at;
@@ -542,7 +549,7 @@ public RestoreBundle readRestoreBundle(string directory, AgentRuntime runtime)
     RestoreBundle result;
     JSONValue readJson(string path)
     {
-        try { if (exists(path)) return parseJSON(readText(path)); }
+        try { if (exists(path)) return parseSnapshotJson(readText(path)); }
         catch (Exception error) { result.errors ~= path ~ ": " ~ error.msg; }
         return JSONValue.init;
     }
@@ -603,15 +610,14 @@ public RestoreBundle readRestoreBundle(string directory, AgentRuntime runtime)
                             if (messages.type == JSONType.array) completeCopies[event.threadId] = true;
         }
         bool matchedCurrent;
+        result.sessions.length = sessions.length;
         foreach (i, session; sessions)
         {
             if (session.type != JSONType.object) throw new Exception("Invalid conversation metadata");
             auto id = "id" in session.object;
             if (id is null || id.type != JSONType.string || !id.str.length)
                 throw new Exception("Conversation identity is missing");
-            ChatSession metadata;
-            decodeSessionMetadata(session, metadata);
-            result.sessions ~= metadata;
+            decodeSessionMetadata(session, result.sessions[i]);
             indexed[id.str] = true;
             if (id.str == currentId) { needed[id.str] = true; matchedCurrent = true; }
             if (auto field = "turnStatus" in session.object)
@@ -624,7 +630,9 @@ public RestoreBundle readRestoreBundle(string directory, AgentRuntime runtime)
                 if (id.type == JSONType.string) needed[id.str] = true;
         foreach (id, _; needed)
         {
-            if (threadFileSize(directory, id) >= lazyHistoryFileThreshold)
+            // A journal delta needs its complete base before merge. A paged
+            // tail cannot establish which earlier messages already exist.
+            if (id !in changed && threadFileSize(directory, id) >= lazyHistoryFileThreshold)
                 continue;
             auto history = readThreadHistory(directory, id);
             if (history.error.length && id in completeCopies) history = RestoredHistory.init;
