@@ -71,7 +71,9 @@ struct WindowOptions
     string uiFontPath;
     string monospaceFontPath;
     FontRenderMode fontRenderMode = FontRenderMode.sharp;
-    /** Overlap Win32 Vulkan instance discovery with native window creation. */
+    /** Overlap Win32 Vulkan setup with native window creation. Automatic
+        mode can present via software until rendererPending() clears on a
+        tick. An explicit Vulkan request still resolves during construction. */
     bool parallelRendererStartup;
 }
 

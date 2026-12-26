@@ -124,6 +124,9 @@ final class GuiWindow : WidgetHost, NativeWindowSink
     private long _lastRenderMicros;
     private CompositorStats _compositorStats;
     private RenderBackend _renderer;
+    private RenderStartup _rendererStartup;
+    private bool _closing;
+    void delegate() onRendererReady;
     private string _rendererFallbackReason;
     // A hardware renderer that cannot hand over any frame for this many paints
     // is not merely vsync-limited. Recover like an initialization failure so a
@@ -200,8 +203,15 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         _resizeProxyScene = new RenderScene();
         _native = new PlatformWindow(_options, this);
         synchronizeNativeMetrics();
-        _renderer = createRenderBackend(_options, _native, _framebufferSize,
-            _rendererFallbackReason, startup);
+        if (startup !is null && _options.renderer == RendererPreference.automatic)
+        {
+            // Present the actual UI immediately while the driver loads.
+            _rendererStartup = startup;
+            _renderer = new SoftwareRenderer(_framebufferSize, true);
+        }
+        else
+            _renderer = createRenderBackend(_options, _native, _framebufferSize,
+                _rendererFallbackReason, startup);
     }
 
     Surface surface()
@@ -266,6 +276,7 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         return _native !is null && _native.setIconPath(path);
     }
     string rendererName() const { return _renderer is null ? "None" : _renderer.name(); }
+    bool rendererPending() const { return _rendererStartup !is null; }
     bool hardwareAccelerated() const { return _renderer !is null && _renderer.hardwareAccelerated(); }
     bool rendererSupportsLiveResizeScaling() const
     {
@@ -874,6 +885,32 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         _consecutiveDeferredFrames = 0;
     }
 
+    private void advanceRendererStartup()
+    {
+        // Do not change the resize strategy mid-drag or create a swapchain
+        // against a minimized window. Use the latest size when we resume.
+        if (_nativeResizeActive || _resizeProxyOneShotActive || isMinimized()) return;
+        RenderBackend backend;
+        try
+        {
+            backend = _rendererStartup.poll(_native, _framebufferSize);
+            if (backend is null) return;
+        }
+        catch (Exception error)
+        {
+            _rendererFallbackReason = error.msg;
+            _rendererStartup.discard();
+        }
+        _rendererStartup = null;
+        if (backend !is null)
+        {
+            _renderer.shutdown();
+            _renderer = backend;
+            requestFrame();
+        }
+        if (onRendererReady !is null) onRendererReady();
+    }
+
     override void onNativeTick(double deltaSeconds)
     {
         // The first frame can report a NaN delta (uninitialised performance
@@ -890,6 +927,7 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         _applicationServiceUsedSinceTick = false;
         if (!_nativeResizeActive && _root !is null)
             _root.tickTree(deltaSeconds);
+        if (_rendererStartup !is null && !_closing) advanceRendererStartup();
         if (!_nativeResizeActive && _resizeFinalizePending &&
             _renderer !is null && _renderer.finalizeLiveResize())
         {
@@ -912,12 +950,19 @@ final class GuiWindow : WidgetHost, NativeWindowSink
 
     override bool onNativeCloseRequested()
     {
-        return onCloseRequested is null ? true : onCloseRequested();
+        if (onCloseRequested !is null && !onCloseRequested()) return false;
+        _closing = true;
+        return true;
     }
 
     override void onNativeShutdown()
     {
         endSynchronizedPointer();
+        if (_rendererStartup !is null)
+        {
+            _rendererStartup.discard();
+            _rendererStartup = null;
+        }
         if (_renderer !is null)
             _renderer.shutdown();
     }

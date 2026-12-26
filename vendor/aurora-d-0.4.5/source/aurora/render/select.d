@@ -25,6 +25,7 @@ package(aurora) final class RenderStartup
         private Thread worker;
         private VulkanRenderer renderer;
         private Exception failureReason;
+        private bool preparingDevice;
 
         private this(WindowOptions options)
         {
@@ -60,6 +61,37 @@ package(aurora) final class RenderStartup
             }
         }
         return null;
+    }
+
+    /// Advance automatic startup only between frames. All window-system
+    /// calls stay on the owner thread. The worker exclusively owns the
+    /// renderer during instance and device creation, never during a paint.
+    RenderBackend poll(NativeWindow window, Size size)
+    {
+        version (Win32Presentation)
+        {
+            if (worker.isRunning) return null;
+            worker.join();
+            worker = null;
+            if (failureReason !is null) throw failureReason;
+            if (!preparingDevice)
+            {
+                renderer.prepareSurface(window.nativeSurfaceInfo());
+                preparingDevice = true;
+                auto next = new Thread({
+                    try renderer.prepareDevice(true);
+                    catch (Exception error) failureReason = error;
+                });
+                next.start();
+                worker = next;
+                return null;
+            }
+            renderer.preparePresentation(size);
+            auto ready = renderer;
+            renderer = null;
+            return ready;
+        }
+        else return null;
     }
 
     void discard()

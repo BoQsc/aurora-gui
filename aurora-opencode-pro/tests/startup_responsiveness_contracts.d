@@ -46,12 +46,16 @@ int main()
         setOpencodeStateDirectoryForTesting(preloadState);
         auto preload = startStartupRestorePreload();
         WindowOptions options; options.width = 900; options.height = 600;
-        options.renderer = RendererPreference.software;
+        options.renderer = RendererPreference.automatic;
         options.startNoActivate = true;
         options.parallelRendererStartup = true;
         const windowStart = MonoTime.currTime;
         auto window = new GuiWindow(options, opencodeTheme());
         const windowMs = (MonoTime.currTime - windowStart).total!"msecs";
+        const deferred = window.rendererPending();
+        int readyCount;
+        window.onRendererReady = { ++readyCount; };
+        if (deferred) assert(!window.hardwareAccelerated());
         auto root = new OpenCodeRoot(window, preload);
         window.setRoot(root);
         auto driver = new UiTestDriver(window);
@@ -66,8 +70,26 @@ int main()
         assert(driver.paint());
         writeln("startup renderer=", window.rendererName(), " window_ms=", windowMs,
             " through_paint_ms=", (MonoTime.currTime - windowStart).total!"msecs");
+        if (deferred)
+        {
+            const until = MonoTime.currTime + 10.seconds;
+            while (window.rendererPending() && MonoTime.currTime < until)
+            { window.onNativeTick(0.01); Thread.sleep(2.msecs); }
+            assert(!window.rendererPending() && readyCount == 1);
+            assert(window.hardwareAccelerated() || window.rendererFallbackReason().length);
+            assert(driver.paint() && root.lastAssistantContentForTesting() == "Preloaded answer");
+            writeln("startup settled renderer=", window.rendererName(),
+                " after_ms=", (MonoTime.currTime - windowStart).total!"msecs");
+        }
         writeln("PASS prestarted restore adopted saved history in ", elapsed, " ms");
         closeWindow(window, root);
+        if (deferred)
+        {
+            auto early = new GuiWindow(options, opencodeTheme());
+            early.close();
+            early.onNativeShutdown();
+            assert(!early.rendererPending(), "early exit left a driver worker behind");
+        }
     }
     const state = absolutePath("startup-responsive-state");
     mkdirRecurse(state);

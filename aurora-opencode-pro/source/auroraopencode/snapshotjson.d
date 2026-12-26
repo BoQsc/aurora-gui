@@ -1,6 +1,8 @@
 module auroraopencode.snapshotjson;
 
-import std.json : JSONValue, parseJSON;
+import auroraopencode.core : PlanHistoryEntry, TaskStep, ensurePlanStepIds,
+    nestedPlansFromJson;
+import std.json : JSONValue, JSONType, parseJSON;
 
 /// Fast path for the compact JSON written by the conversation store. Keep
 /// std.json as the authority for other formats, numbers, Unicode escapes and
@@ -13,11 +15,29 @@ public JSONValue parseSnapshotJson(string data, bool detachStrings = false)
     return parseJSON(data, 256);
 }
 
+/// Extract the large, append-only plan histories directly into their final
+/// records. On success the remaining index metadata has no planHistory key.
+/// A different schema, field order or encoding uses the ordinary full reader.
+public JSONValue readIndexMetadata(string data, out PlanHistoryEntry[][] histories)
+{
+    SnapshotReader reader = SnapshotReader(data, false);
+    JSONValue result;
+    if (reader.value(result, 0, Node.index) && reader.pos == data.length)
+    {
+        histories = reader.histories;
+        return result;
+    }
+    return parseSnapshotJson(data);
+}
+
+private enum Node { ordinary, index, sessions, session }
+
 private struct SnapshotReader
 {
     string data;
     bool detachStrings;
     size_t pos;
+    PlanHistoryEntry[][] histories;
 
     bool take(char ch)
     {
@@ -26,19 +46,28 @@ private struct SnapshotReader
         return true;
     }
 
-    bool value(out JSONValue result, uint depth)
+    bool value(out JSONValue result, uint depth, Node node = Node.ordinary)
     {
         if (pos == data.length || depth > 64) return false;
         if (take('{'))
         {
             result = JSONValue.emptyObject;
             if (take('}')) return true;
+            bool sawHistory;
             do
             {
                 string key;
                 JSONValue field;
-                if (!quoted(key, false) || !take(':') || !value(field, depth + 1))
-                    return false;
+                if (!quoted(key, false) || !take(':')) return false;
+                if (node == Node.session && key == "planHistory")
+                {
+                    if (sawHistory || !readHistory(histories[$ - 1])) return false;
+                    sawHistory = true;
+                    continue;
+                }
+                const list = node == Node.index && key == "sessions";
+                if (list && key in result.object) return false;
+                if (!value(field, depth + 1, list ? Node.sessions : Node.ordinary)) return false;
                 result[key] = field;
             } while (take(','));
             return take('}');
@@ -51,7 +80,9 @@ private struct SnapshotReader
                 do
                 {
                     JSONValue item;
-                    if (!value(item, depth + 1)) return false;
+                    if (node == Node.sessions) histories ~= PlanHistoryEntry[].init;
+                    if (!value(item, depth + 1,
+                        node == Node.sessions ? Node.session : Node.ordinary)) return false;
                     items ~= item;
                 } while (take(','));
                 if (!take(']')) return false;
@@ -77,6 +108,73 @@ private struct SnapshotReader
             result = parseJSON(token, 1);
         else return false;
         return true;
+    }
+
+    private bool literal(string token)
+    {
+        if (token.length > data.length - pos || data[pos .. pos + token.length] != token)
+            return false;
+        pos += token.length;
+        return true;
+    }
+
+    // Only the canonical compact form emitted by planHistoryToJson and
+    // taskStepsToJson qualifies. In particular older step aliases, non-string
+    // evidence and unrecognized statuses still go through the shared codec.
+    private bool readHistory(out PlanHistoryEntry[] entries)
+    {
+        if (!take('[')) return false;
+        if (take(']')) return true;
+        do
+        {
+            PlanHistoryEntry entry;
+            JSONValue at, nested;
+            if (!literal(`{"at":`) || !value(at, 4) || at.type != JSONType.integer ||
+                !literal(`,"explanation":`) || !quoted(entry.explanation, false) ||
+                !literal(`,"nestedPlans":`) || !value(nested, 4) || nested.type != JSONType.array ||
+                !literal(`,"objective":`) || !quoted(entry.objective, false) ||
+                !literal(`,"source":`) || !quoted(entry.source, false) ||
+                !literal(`,"status":`) || !quoted(entry.status, false) ||
+                !literal(`,"steps":`) || !readSteps(entry.steps) || !take('}')) return false;
+            entry.at = at.integer;
+            ensurePlanStepIds(entry.steps, entry.objective);
+            if (nested.array.length)
+                entry.nestedPlans = nestedPlansFromJson(nested, entry.steps);
+            if (entry.steps.length || entry.nestedPlans.length || entry.objective.length)
+                entries ~= entry;
+        } while (take(','));
+        return take(']');
+    }
+
+    private bool readSteps(out TaskStep[] steps)
+    {
+        if (!take('[')) return false;
+        if (take(']')) return true;
+        do
+        {
+            TaskStep step;
+            if (!literal(`{"blocker":`) || !quoted(step.blocker, false) ||
+                !literal(`,"done":`) || !quoted(step.done, false) ||
+                !literal(`,"evidence":[`)) return false;
+            if (!take(']'))
+            {
+                do
+                {
+                    string item;
+                    if (!quoted(item, false)) return false;
+                    step.evidence ~= item;
+                } while (take(','));
+                if (!take(']')) return false;
+            }
+            if (!literal(`,"id":`) || !quoted(step.id, false) ||
+                !literal(`,"kind":`) || !quoted(step.kind, false) ||
+                !literal(`,"status":`) || !quoted(step.status, false) ||
+                !literal(`,"text":`) || !quoted(step.text, false) || !take('}') ||
+                !step.text.length || (step.status != "pending" && step.status != "in_progress" &&
+                    step.status != "completed")) return false;
+            steps ~= step;
+        } while (take(','));
+        return take(']');
     }
 
     // Index fields can share immutable input. For individual messages detach

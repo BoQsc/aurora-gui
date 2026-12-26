@@ -694,8 +694,8 @@ private int runApp(string[] args)
     // The custom titlebar owns window moves; keep the native pointer during
     // those drags (Aurora's synchronized drawn cursor is for compositor drags).
     options.synchronizedDragPointer = false;
-    // Keep the original UI timing boundary. Window creation includes the
-    // graphics driver, while conversation preload runs independently.
+    // Keep the original UI timing boundary. In automatic mode the window
+    // can now present while both history and the graphics driver load.
     const startupBegan = MonoTime.currTime;
     auto window = new GuiWindow(options, opencodeTheme());
     const windowMs = (MonoTime.currTime - startupBegan).total!"msecs";
@@ -709,6 +709,16 @@ private int runApp(string[] args)
         "; window ready in " ~ to!string(windowMs) ~ " ms");
     if (window.rendererFallbackReason().length > 0)
         logInfo("renderer fallback: " ~ window.rendererFallbackReason());
+    if (window.rendererPending())
+    {
+        window.onRendererReady = {
+            logInfo("renderer: " ~ window.rendererName() ~
+                (window.hardwareAccelerated() ? " (hardware)" : " (software)") ~
+                "; ready in " ~ to!string((MonoTime.currTime - startupBegan).total!"msecs") ~ " ms");
+            if (window.rendererFallbackReason().length)
+                logInfo("renderer fallback: " ~ window.rendererFallbackReason());
+        };
+    }
     // Show the themed surface while the root is built. The first ready
     // tick adopts the preloaded conversation after the UI is interactive.
     if (auto native = window.nativeWindow())

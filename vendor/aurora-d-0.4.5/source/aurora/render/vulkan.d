@@ -269,28 +269,46 @@ final class VulkanRenderer : RenderBackend
 
     package void attachSurface(NativeSurfaceInfo nativeInfo, Size initialSize)
     {
+        scope (failure) shutdown();
+        prepareSurface(nativeInfo);
+        prepareDevice();
+        preparePresentation(initialSize);
+    }
+
+    package void prepareSurface(NativeSurfaceInfo nativeInfo)
+    {
         assert(nativeInfo.kind == _native.kind && _surface == VK_NULL_HANDLE);
         _native = nativeInfo;
+        createSurface();
+        choosePhysicalDevice();
+    }
+
+    // The logical device and its resources are independent of the window.
+    // Keep this phase free of surface, swapchain and presentation calls.
+    package void prepareDevice(bool compilePipelines = false)
+    {
+        createDevice();
+        _vk.loadDevice(_device);
+        _vk.vkGetDeviceQueue(_device, _graphicsFamily, 0, &_graphicsQueue);
+        _vk.vkGetDeviceQueue(_device, _presentFamily, 0, &_presentQueue);
+        _vk.vkGetPhysicalDeviceMemoryProperties(_physicalDevice, &_memoryProperties);
+        createDescriptorResources();
+        createCommandResources();
+        createSyncResources();
+        // Viewport and scissor are dynamic. Compile the pipelines using the
+        // selected device's advertised format before handing it back to the
+        // UI thread. createSwapchain rechecks the format at presentation.
+        if (compilePipelines)
+        {
+            createRenderPass();
+            createPipelines();
+        }
+    }
+
+    package void preparePresentation(Size initialSize)
+    {
         _requestedSize = initialSize;
-        try
-        {
-            createSurface();
-            choosePhysicalDevice();
-            createDevice();
-            _vk.loadDevice(_device);
-            _vk.vkGetDeviceQueue(_device, _graphicsFamily, 0, &_graphicsQueue);
-            _vk.vkGetDeviceQueue(_device, _presentFamily, 0, &_presentQueue);
-            _vk.vkGetPhysicalDeviceMemoryProperties(_physicalDevice, &_memoryProperties);
-            createDescriptorResources();
-            createCommandResources();
-            createSyncResources();
-            createSwapchain();
-        }
-        catch (Exception error)
-        {
-            shutdown();
-            throw error;
-        }
+        createSwapchain();
     }
 
     override string name() const { return "Vulkan"; }
@@ -825,6 +843,7 @@ final class VulkanRenderer : RenderBackend
             _physicalDevice = device;
             _graphicsFamily = graphics;
             _presentFamily = present;
+            _swapchainFormat = chooseSurfaceFormat(formats).format;
         }
         if (_physicalDevice is null)
             throw new Exception("No Vulkan device supports graphics, presentation, and VK_KHR_swapchain");
@@ -1046,16 +1065,9 @@ final class VulkanRenderer : RenderBackend
         _presentFencePending.length = 0;
     }
 
-    private void createSwapchain(VkSwapchainKHR oldSwapchain = VK_NULL_HANDLE)
+    private static VkSurfaceFormatKHR chooseSurfaceFormat(const(VkSurfaceFormatKHR)[] formats)
     {
-        VkSurfaceCapabilitiesKHR capabilities;
-        check(_vk.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(_physicalDevice, _surface, &capabilities),
-            "querying Vulkan surface capabilities");
-        auto formats = surfaceFormats();
-        auto modes = presentModes();
-        if (formats.length == 0 || modes.length == 0)
-            throw new Exception("The Vulkan surface has no formats or presentation modes");
-        auto chosen = formats[0];
+        VkSurfaceFormatKHR chosen = formats[0];
         foreach (format; formats)
         {
             if (format.format == VK_FORMAT_B8G8R8A8_UNORM || format.format == VK_FORMAT_R8G8B8A8_UNORM)
@@ -1069,6 +1081,19 @@ final class VulkanRenderer : RenderBackend
             chosen.format = VK_FORMAT_B8G8R8A8_UNORM;
             chosen.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
         }
+        return chosen;
+    }
+
+    private void createSwapchain(VkSwapchainKHR oldSwapchain = VK_NULL_HANDLE)
+    {
+        VkSurfaceCapabilitiesKHR capabilities;
+        check(_vk.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(_physicalDevice, _surface, &capabilities),
+            "querying Vulkan surface capabilities");
+        auto formats = surfaceFormats();
+        auto modes = presentModes();
+        if (formats.length == 0 || modes.length == 0)
+            throw new Exception("The Vulkan surface has no formats or presentation modes");
+        const chosen = chooseSurfaceFormat(formats);
         const nextFormat = chosen.format;
         const needsFormatResources = _renderPass == VK_NULL_HANDLE ||
             _pipeline == VK_NULL_HANDLE || _imagePipeline == VK_NULL_HANDLE ||

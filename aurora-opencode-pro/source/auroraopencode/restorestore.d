@@ -1,13 +1,13 @@
 module auroraopencode.restorestore;
 
-import auroraopencode.core : ChatMessage, ChatSession;
+import auroraopencode.core : ChatMessage, ChatSession, PlanHistoryEntry;
 import auroraopencode.atomicfile : preserveBackupOnNextWrite, writeFileAtomically;
 import auroraopencode.runtime : AgentRuntime, AgentRuntimeEvent, AgentEventKind,
     projectAgentRuntimeEvents, deletedAgentRuntimeThreadIds;
 import auroraopencode.attachmentstore : AttachmentStore, AttachmentHydrationCache;
 import auroraopencode.conversationcodec : decodeSessionMetadata, decodeMessages,
     applyMessageFields;
-import auroraopencode.snapshotjson : parseSnapshotJson;
+import auroraopencode.snapshotjson : parseSnapshotJson, readIndexMetadata;
 import std.json : JSONValue, JSONType, parseJSON;
 import std.file : exists, getSize, readText, dirEntries, SpanMode;
 import std.path : buildPath, baseName;
@@ -547,9 +547,17 @@ private RestoredHistory readHistoryPreviewFile(string directory, string path,
 public RestoreBundle readRestoreBundle(string directory, AgentRuntime runtime)
 {
     RestoreBundle result;
-    JSONValue readJson(string path)
+    PlanHistoryEntry[][] histories;
+    JSONValue readJson(string path, bool index = false)
     {
-        try { if (exists(path)) return parseSnapshotJson(readText(path)); }
+        try
+        {
+            if (exists(path))
+            {
+                auto data = readText(path);
+                return index ? readIndexMetadata(data, histories) : parseSnapshotJson(data);
+            }
+        }
         catch (Exception error) { result.errors ~= path ~ ": " ~ error.msg; }
         return JSONValue.init;
     }
@@ -558,11 +566,11 @@ public RestoreBundle readRestoreBundle(string directory, AgentRuntime runtime)
     const primaryIndex = buildPath(directory, "threads.index.json");
     const backupIndex = primaryIndex ~ ".bak";
     const hadIndex = exists(primaryIndex) || exists(backupIndex);
-    result.index = readJson(primaryIndex);
+    result.index = readJson(primaryIndex, true);
     const primaryValid = usableIndex(result.index);
     if (!primaryValid)
     {
-        result.index = readJson(buildPath(directory, "threads.index.json.bak"));
+        result.index = readJson(backupIndex, true);
         if (usableIndex(result.index)) preserveBackupOnNextWrite(primaryIndex);
     }
     result.folded = readRestoreMarker(directory, result.foldedSequence, result.foldedOffset);
@@ -618,6 +626,7 @@ public RestoreBundle readRestoreBundle(string directory, AgentRuntime runtime)
             if (id is null || id.type != JSONType.string || !id.str.length)
                 throw new Exception("Conversation identity is missing");
             decodeSessionMetadata(session, result.sessions[i]);
+            if (histories.length) result.sessions[i].planHistory = histories[i];
             indexed[id.str] = true;
             if (id.str == currentId) { needed[id.str] = true; matchedCurrent = true; }
             if (auto field = "turnStatus" in session.object)
