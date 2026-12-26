@@ -2,66 +2,123 @@
   "schemaVersion": 2,
   "window": {
     "title": "New Aurora Scene",
-    "width": 1100,
-    "height": 720,
+    "width": 1180,
+    "height": 760,
+    "minWidth": 480,
+    "minHeight": 480,
     "theme": "dark"
   },
+  "design": {
+    "colors": {
+      "paper": "#101722",
+      "ink": "#F1F5F9",
+      "accent": "#66E0C8",
+      "muted": "#ABBCD1"
+    },
+    "styles": {
+      "caption": {
+        "fontSize": 14,
+        "height": 24,
+        "textColor": "$muted"
+      }
+    }
+  },
+  "actions": {
+    "rename": [
+      {
+        "command": "setText",
+        "node": "heading",
+        "from": "name"
+      },
+      { "command": "focus", "node": "notes" }
+    ],
+    "toggle-hint": [
+      { "command": "toggleVisible", "node": "hint" }
+    ]
+  },
   "root": {
-    "id": "root",
     "type": "column",
-    "spacing": 16,
+    "id": "root",
     "padding": 32,
-    "background": "#0b1020",
+    "spacing": 12,
+    "background": "$paper",
     "children": [
       {
+        "type": "label",
+        "text": "SCRATCHPAD",
+        "height": 22,
+        "fontSize": 13,
+        "textColor": "$accent"
+      },
+      {
+        "type": "label",
         "id": "heading",
-        "type": "label",
         "text": "New Aurora Scene",
-        "scale": 4,
-        "textColor": "#f8fafc"
+        "height": 48,
+        "fontSize": 32,
+        "textColor": "$ink"
       },
       {
-        "id": "subtitle",
         "type": "label",
-        "text": "Edit the source in the dev panel, then Reload.",
-        "scale": 1,
-        "textColor": "#94a3b8"
+        "preset": "caption",
+        "text": "Page title"
       },
       {
-        "id": "card",
         "type": "row",
-        "spacing": 12,
-        "padding": 18,
-        "background": "#0b1220",
-        "border": "#1e293b",
-        "radius": 10,
+        "height": 38,
+        "spacing": 10,
         "children": [
           {
-            "id": "kicker",
-            "type": "label",
-            "text": "DEV MODE",
-            "scale": 1,
-            "textColor": "#34d399"
+            "type": "textField",
+            "id": "name",
+            "flex": 1,
+            "placeholder": "Name this page",
+            "submitAction": "rename"
           },
           {
-            "id": "card-text",
-            "type": "label",
-            "text": "This file is the program. Save writes it; Reload applies it.",
-            "scale": 1,
-            "textColor": "#94a3b8"
+            "type": "button",
+            "id": "rename",
+            "text": "Rename",
+            "action": "rename",
+            "style": "primary",
+            "width": 104,
+            "height": 38
           }
         ]
       },
       {
-        "type": "spacer",
-        "flex": 1
+        "type": "label",
+        "preset": "caption",
+        "text": "Notes"
       },
       {
-        "id": "footer",
-        "type": "label",
-        "text": "Single executable · no Python required",
-        "scale": 1,
-        "textColor": "#64748b"
+        "type": "textArea",
+        "id": "notes",
+        "flex": 1,
+        "placeholder": "Write a note for this session…"
+      },
+      {
+        "type": "row",
+        "height": 34,
+        "spacing": 10,
+        "children": [
+          {
+            "type": "button",
+            "id": "help",
+            "text": "Tip",
+            "action": "toggle-hint",
+            "width": 60,
+            "height": 34
+          },
+          {
+            "type": "label",
+            "id": "hint",
+            "preset": "caption",
+            "height": 34,
+            "flex": 1,
+            "text": "Press Enter in the title field to rename the page."
+          }
+        ]
       }
     ]
   }

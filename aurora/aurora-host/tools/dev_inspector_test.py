@@ -145,7 +145,7 @@ def main() -> int:
     port = args.port or free_port()
     host = subprocess.Popen(
         [str(exe), "--dev", str(scene), "--listen", str(port),
-         "--allow-termination"],
+         "--minimized", "--no-activate", "--allow-termination"],
         cwd=str(ROOT),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

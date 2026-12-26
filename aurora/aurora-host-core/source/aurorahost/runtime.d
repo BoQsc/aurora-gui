@@ -11,11 +11,12 @@ import aurorahost.scene : applyScene, describeScene, loadScene, NodeRegistry, Sc
 import aurorahost.tcp_control : TcpControl;
 import aurora : GuiWindow;
 import std.conv : to;
-import std.datetime : MonoTime, SysTime;
+import std.datetime : SysTime;
 import std.file : dirEntries, exists, SpanMode, timeLastModified, write;
 import std.path : buildPath, extension;
 import std.process : environment;
-import core.time : msecs;
+import aurorahost.file_watch : FileWatch;
+
 private void reportService(string where, Throwable error)
 {
     errLine("aurora-host: " ~ where ~ " failed: " ~ error.msg);
@@ -30,68 +31,55 @@ final class SceneWatcher
     private string _path;
     private GuiWindow _window;
     private NodeRegistry _registry;
-    private SysTime _stamp;
-    private SysTime _failedStamp;
-    private bool _hasFailedStamp;
-    private int _failedAttempts;
-    private MonoTime _retryAt;
-    private string _lastError;
-
-    private enum int MaxReloadAttempts = 3;
-    private enum int RetryDelayMs = 150;
+    private FileWatch _watch;
 
     this(string path, GuiWindow window, NodeRegistry registry)
     {
         _path = path;
         _window = window;
         _registry = registry;
-        _stamp = timeLastModified(path);
+        _watch.accept(timeLastModified(path));
+        registry.reloadFromDisk = &reload;
+    }
+
+    string reload(bool ifChanged = false)
+    {
+        const stamp = timeLastModified(_path);
+        if (ifChanged && _watch.accepted(stamp))
+            return _path;
+        return apply(stamp);
+    }
+
+    private string apply(SysTime stamp)
+    {
+        try
+        {
+            const scene = loadScene(_path);
+            applyScene(_window, scene, _registry);
+            _watch.accept(stamp);
+            _registry.notifySceneReloaded();
+            return describeScene(scene);
+        }
+        catch (Exception error)
+        {
+            _watch.reject(stamp);
+            if (error.msg != _registry.reloadError)
+                errLine("aurora-host: reload failed: " ~ error.msg);
+            _registry.reloadError = error.msg;
+            throw error;
+        }
     }
 
     void poll()
     {
         SysTime stamp;
-        try
-            stamp = timeLastModified(_path);
-        catch (Exception)
-            return;
-        if (stamp == _stamp)
-            return;
-        const sameFailure = _hasFailedStamp && stamp == _failedStamp;
-        if (sameFailure)
+        const changed = _watch.changed(_path, stamp);
+        _registry.sceneChecks = _watch.checks;
+        if (changed)
         {
-            if (_failedAttempts >= MaxReloadAttempts)
-                return;
-            if (MonoTime.currTime < _retryAt)
-                return;
-        }
-        try
-        {
-            const scene = loadScene(_path);
-            applyScene(_window, scene, _registry);
-            _stamp = stamp;
-            _hasFailedStamp = false;
-            _failedAttempts = 0;
-            _lastError = null;
-            errLine("reloaded: " ~ describeScene(scene));
-            _registry.notifySceneReloaded();
-        }
-        catch (Exception error)
-        {
-            if (!sameFailure)
-            {
-                _failedStamp = stamp;
-                _hasFailedStamp = true;
-                _failedAttempts = 0;
-                _lastError = null;
-            }
-            _failedAttempts++;
-            _retryAt = MonoTime.currTime + msecs(RetryDelayMs);
-            if (error.msg != _lastError)
-            {
-                _lastError = error.msg;
-                errLine("aurora-host: reload failed: " ~ error.msg);
-            }
+            try
+                errLine("reloaded: " ~ apply(stamp));
+            catch (Exception) {} // reported once by apply()
         }
     }
 }
@@ -158,6 +146,7 @@ int runHostWindow(GuiWindow window, NodeRegistry registry, bool control,
     // desktop input event and can make the whole computer's pointer feel slow.
     // Input policy remains on the control channel; desktop injection is not
     // part of the supported development path.
+    registry.scenePath = scenePath;
     ControlServer server;
     if (control || listenPort != 0)
     {
@@ -269,6 +258,7 @@ int runHostWindow(GuiWindow window, NodeRegistry registry, bool control,
     outLine("aurora-host: renderer=" ~ window.rendererName() ~
         " hardware=" ~ to!string(window.hardwareAccelerated()) ~
         " fallback=" ~ window.rendererFallbackReason());
+    scope (exit) registry.disposeModules();
     const result = window.run();
     if (tcp !is null)
         tcp.stop();

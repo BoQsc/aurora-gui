@@ -3,19 +3,20 @@ module aurorahost.main;
 version (Windows)
     import aurorahost.crt.msvcrt_shim;
 
-import aurorahost.dev_panel : DevPanel, DevProject;
+import aurorahost.dev_panel : DevPanel, DevProject, DevWorkspace;
 import aurorahost.protocol : Capabilities, HostVersion,
     NodeTypes, ProtocolVersion, SchemaVersion;
 import aurorahost.runtime : runHostWindow;
-import aurorahost.scene : createWindow, describeScene,
-    loadScene, NodeRegistry, Scene;
+import aurorahost.project : exportScene, portableScenePath, publishScene;
+import aurorahost.scene : createWindow, describeScene, parseScene,
+    loadScene, NodeRegistry, Scene, validateComponents;
 import aurora.standard.text.unicode.properties : UnicodeDataVersion;
 import aurora : GuiWindow;
 
-import std.algorithm : canFind;
+import std.algorithm : canFind, max;
 import std.array : join;
 import std.conv : to;
-import std.file : exists, getcwd, mkdirRecurse, readText, write;
+import std.file : exists, getcwd, mkdirRecurse, readText, timeLastModified;
 import std.path : buildPath, dirName;
 import std.stdio : stderr, stdout, writeln;
 
@@ -40,11 +41,13 @@ private void usage()
     writeln("  --version");
     writeln("  --capabilities");
     writeln("  --check <scene>");
+    writeln("  --export <scene> --out <new-folder>  package a Windows scene app");
+    writeln("  --app  run the matching .scene.json beside this executable");
     writeln("  --render <scene> [--out <file.ppm>]");
     writeln("  --run <scene> [--control] [--watch] [--allow-termination]");
     writeln("  --dev [scene] [--control] [--listen <port>] [--allow-termination]");
     writeln("  --run <scene> [--listen <port>]");
-    writeln("  (no arguments)  open the starter scene in --dev mode");
+    writeln("  (no arguments)  run the matching scene or open the developer panel");
     writeln("  --allow-termination  disposable run: external force-kill allowed");
     writeln("  --allow-injected-input  disposable run: accept OS mouse/key injection");
 }
@@ -80,9 +83,7 @@ int runCli(string[] args)
     void* avHandle = AvSetMmThreadCharacteristicsW(avTask.ptr, &avIndex);
     scope(exit)
         if (avHandle !is null) AvRevertMmThreadCharacteristics(avHandle);
-    // A double-click supplies no arguments. Opening the embedded starter in
-    // --dev mode is more useful than printing usage to a console that closes
-    // immediately with the process. The headless build keeps its usage path.
+    // A copied runtime opens its adjacent app. A standalone host opens the editor.
     if (args.length < 2)
     {
         version (AuroraHeadless)
@@ -91,7 +92,7 @@ int runCli(string[] args)
             return 2;
         }
         else
-            args ~= "--dev";
+            args ~= exists(portableScenePath()) ? "--app" : "--dev";
     }
     if (args[1] == "--help" || args[1] == "-h")
     {
@@ -101,6 +102,8 @@ int runCli(string[] args)
 
     try
     {
+        if (args[1] == "--app")
+            args = [args[0], "--run", portableScenePath()] ~ args[2 .. $];
         ushort listenPort = 0;
         foreach (index, arg; args)
         {
@@ -133,6 +136,16 @@ int runCli(string[] args)
                 }
                 writeln("scene OK: " ~ describeScene(loadScene(args[2])));
                 return 0;
+
+            case "--export":
+            {
+                const destination = optionValue(args, "--out", "");
+                if (args.length < 3 || destination.length == 0)
+                    throw new Exception("--export <scene> --out <new-folder>");
+                writeln("Exported scene to ", exportScene(readText(args[2]),
+                    args[2], destination));
+                return 0;
+            }
 
             case "--render":
             {
@@ -174,22 +187,51 @@ int runCli(string[] args)
                 else
                     scenePath = buildPath(getcwd(), "aurora-scene.json");
                 if (!exists(scenePath))
-                    write(scenePath, StarterScene);
-                const scene = loadScene(scenePath);
+                    publishScene(scenePath, StarterScene, false);
+                const stamp = timeLastModified(scenePath);
+                const source = readText(scenePath);
+                Scene scene;
+                string initialError;
+                try
+                {
+                    scene = parseScene(source, scenePath);
+                    validateComponents(scene);
+                }
+                catch (Exception error)
+                {
+                    // Let the user repair a broken file without overwriting it.
+                    initialError = error.msg;
+                    scene = parseScene(q"SCENE
+{
+  "schemaVersion": 2,
+  "window": { "title": "Aurora Host", "theme": "dark" },
+  "root": { "type": "column", "padding": 32, "spacing": 12, "children": [
+    { "type": "label", "text": "Preview paused", "fontSize": 26 },
+    { "type": "label", "text": "Fix the scene source to start the preview." }
+  ] }
+}
+SCENE", scenePath);
+                }
+                scene.window.width = max(scene.window.width, 1040);
+                scene.window.height = max(scene.window.height, 640);
                 auto registry = new NodeRegistry();
-                auto window = createWindow(scene, registry);
+                auto workspace = new DevWorkspace();
+                registry.presentRoot = &workspace.present;
+                auto window = createWindow(scene, registry,
+                    args.canFind("--minimized"), args.canFind("--maximized"),
+                    args.canFind("--no-activate"));
                 auto project = new DevProject(window, registry, scenePath,
-                    StarterScene);
-                auto panel = new DevPanel(project, readText(scenePath));
+                    StarterScene, source, stamp);
+                auto panel = new DevPanel(project, source, initialError);
                 registry.onAfterApply = delegate()
                 {
-                    panel.attach(window.root);
+                    workspace.attach(panel);
                 };
                 registry.onService = delegate(double delta)
                 {
                     panel.service(delta);
                 };
-                panel.attach(window.root);
+                workspace.attach(panel);
                 return runHostWindow(window, registry, args.canFind("--control"),
                     scenePath, false, listenPort,
                     args.canFind("--allow-termination"),

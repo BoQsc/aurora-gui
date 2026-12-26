@@ -1,16 +1,20 @@
 module aurorahost.dev_panel;
 
-import aurorahost.host_editor : HostTextArea;
+import aurorahost.host_editor : EditorTextStyle, HostTextArea;
 import aurorahost.host_ui : ChromeButton, ChromeStyle;
-import aurorahost.scene : applyScene, loadScene, NodeRegistry;
+import aurorahost.file_watch : FileWatch;
+import aurorahost.project : exportScene, publishScene;
+import aurorahost.scene : applyScene, describeScene, parseScene, NodeRegistry, validateComponents;
+import aurora : FileDialogOptions, showFileDialog;
 import aurora : Canvas, Color, GuiWindow, IconKind, Label, Rect, TextField, Widget;
 import std.algorithm : canFind, max, sort;
 import std.conv : to;
 import std.exception : enforce;
-import std.file : readText, remove, write;
+import std.datetime : SysTime;
+import std.file : exists, readText, timeLastModified;
 import std.json : JSONType, JSONValue, parseJSON, toJSON;
-import std.path : baseName;
-import std.string : strip;
+import std.path : absolutePath, baseName, buildNormalizedPath, dirName, stripExtension;
+import std.string : endsWith, strip;
 
 /**
  * Mutable project state for the dev panel. The panel can switch the scene path
@@ -22,13 +26,16 @@ class DevProject
     private NodeRegistry _registry;
     private string _path;
     private string _starter;
+    private string _diskSource;
+    private FileWatch _watch;
 
-    this(GuiWindow window, NodeRegistry registry, string path, string starter)
+    this(GuiWindow window, NodeRegistry registry, string path, string starter,
+        string source, SysTime stamp)
     {
         _window = window;
         _registry = registry;
-        _path = path;
         _starter = starter;
+        track(path, source, stamp);
     }
 
     string path() const
@@ -389,93 +396,160 @@ class DevProject
         }
     }
 
+    private void track(string path, string source, SysTime stamp)
+    {
+        _path = path;
+        _registry.scenePath = path;
+        _diskSource = source;
+        _watch.accept(stamp);
+    }
+
+    private bool samePath(string path)
+    {
+        import std.string : icmp;
+        return !icmp(buildNormalizedPath(absolutePath(_path)),
+            buildNormalizedPath(absolutePath(path)));
+    }
+
+    private void publish(string path, string source, bool replacing)
+    {
+        if (replacing)
+        {
+            enforce(exists(path) && readText(path) == _diskSource,
+                "Disk changed. Save As a new file or Open to use disk.");
+            if (source == _diskSource)
+                return;
+        }
+        publishScene(path, source, replacing);
+        track(path, source, timeLastModified(path));
+    }
+
     string apply(string source)
     {
-        const tempPath = _path ~ ".live";
         try
         {
-            write(tempPath, source);
-            auto next = loadScene(tempPath);
-            write(_path, source);
-            try remove(tempPath);
-            catch (Exception) {}
-            applyScene(_window, next, _registry);
+            const next = parseScene(source, _path);
+            applyScene(_window, next, _registry,
+                delegate() { publish(_path, source, true); });
             _registry.notifySceneReloaded();
             return "";
         }
         catch (Exception error)
-        {
-            try remove(tempPath);
-            catch (Exception) {}
             return error.msg;
-        }
     }
 
     string save(string source)
     {
-        try
-        {
-            write(_path, source);
-            return "";
-        }
-        catch (Exception error)
-        {
-            return error.msg;
-        }
+        return saveAs(source, _path);
     }
 
     string create(string path, out string source)
     {
         source = _starter;
         try
-            write(path, source);
+        {
+            const next = parseScene(source, path);
+            const starter = _starter;
+            applyScene(_window, next, _registry,
+                delegate() { publish(path, starter, false); }, true);
+            _registry.notifySceneReloaded();
+            return "";
+        }
         catch (Exception error)
             return error.msg;
-        _path = path;
-        return apply(source);
     }
 
     string open(string path, out string source)
     {
-        const previous = _path;
-        _path = path;
-        try
-        {
-            source = readText(path);
-            const error = apply(source);
-            if (error.length > 0)
-            {
-                _path = previous;
-                return error;
-            }
-            return "";
-        }
-        catch (Exception error)
-        {
-            _path = previous;
-            return error.msg;
-        }
+        const stamp = timeLastModified(path);
+        source = readText(path);
+        const next = parseScene(source, path);
+        applyScene(_window, next, _registry, null, !samePath(path));
+        track(path, source, stamp);
+        _registry.notifySceneReloaded();
+        return describeScene(next);
+    }
+
+    bool changed(out SysTime stamp)
+    {
+        const changed = _watch.changed(_path, stamp);
+        _registry.sceneChecks = _watch.checks;
+        return changed;
     }
 
     string saveAs(string source, string path)
     {
         try
         {
-            write(path, source);
-            _path = path;
+            validateComponents(parseScene(source, path));
+            publish(path, source, samePath(path));
             return "";
         }
         catch (Exception error)
-        {
             return error.msg;
+    }
+}
+
+/// Keep the preview independent from the editor, including across root
+/// replacement. Narrow windows temporarily overlay the panel.
+final class DevWorkspace : Widget
+{
+    private Widget _preview;
+    private DevPanel _panel;
+    private int _minimum;
+
+    Widget present(Widget preview, int minimum)
+    {
+        _minimum = max(420, minimum);
+        if (_preview !is preview)
+        {
+            _preview = preview;
+            if (_panel is null)
+                add(preview);
+            else
+                reconcileChildren([preview, cast(Widget) _panel]);
         }
+        return this;
+    }
+
+    void attach(DevPanel panel)
+    {
+        if (_panel is null)
+        {
+            _panel = panel;
+            add(panel);
+        }
+        panel.registerNodes();
+        if (panel._stylesMode)
+            panel.refreshInspector(false);
+        layoutTree();
+    }
+
+    protected override void onLayout()
+    {
+        const size = bounds();
+        const split = _panel !is null && !_panel._collapsed &&
+            size.width >= _minimum + 536;
+        _preview.setBounds(Rect(0, 0, split ? size.width - 536 : size.width, size.height));
+        if (_panel is null)
+            return;
+        const top = !split && !_panel._registry.decorated ? 46 : 12;
+        const width = _panel._collapsed ? 64 : 520;
+        const height = _panel._collapsed ? 44 : max(360, size.height - top - 12);
+        _panel.setBounds(Rect(max(0, size.width - width - 8), top, width, height));
+    }
+
+    protected override void onPaint(ref Canvas canvas)
+    {
+        canvas.fillRect(Rect(0, 0, bounds().width, bounds().height),
+            Color.rgb(11, 18, 32));
     }
 }
 
 /**
  * Host-owned scene source panel.
  *
- * It floats above the retained scene, survives a scene reload, and is the
+ * It shares the workspace with the preview, survives reloads, and is the
  * single-executable development loop: edit the source, reload it in place, or
  * save without reloading. The panel is not part of the application scene and
  * does not affect its layout.
@@ -503,6 +577,8 @@ class DevPanel : Widget
     private ChromeButton _newButton;
     private ChromeButton _openButton;
     private ChromeButton _saveAsButton;
+    private ChromeButton _browseButton;
+    private ChromeButton _exportButton;
     private ChromeButton _sourceMode;
     private ChromeButton _stylesModeButton;
     private ChromeButton _applyEntryButton;
@@ -526,6 +602,7 @@ class DevPanel : Widget
     private bool _stylesMode;
     private double _liveTimer;
     private string _lastApplied;
+    private string _savedSource;
     private string _selectedEntry;
     private string _deleteArmed;
     private InspectorKind _kind = InspectorKind.presets;
@@ -540,13 +617,13 @@ class DevPanel : Widget
         "Font size", "Scale", "Width", "Height", "Flex", "Align",
     ];
 
-    this(DevProject project, string source)
+    this(DevProject project, string source, string initialError = null)
     {
         _project = project;
         _registry = project.registry();
         layoutHints().excludeFromLayout = true;
 
-        _title = new Label("DEV · SCENE SOURCE");
+        _title = new Label("Aurora Host");
         _title.setScale(2);
         _title.setColor(Color.rgba(226, 232, 240, 255));
         add(_title);
@@ -555,7 +632,7 @@ class DevPanel : Widget
         _pathField.setTextColor(Color.rgba(203, 213, 225, 255));
         add(_pathField);
 
-        _newButton = new ChromeButton("New", IconKind.none, ChromeStyle.toolbar);
+        _newButton = new ChromeButton("New", IconKind.newDocument, ChromeStyle.toolbar);
         _newButton.setTextColor(Color.rgba(226, 232, 240, 255));
         _newButton.onClick = delegate() { newProject(); };
         add(_newButton);
@@ -571,19 +648,37 @@ class DevPanel : Widget
         _saveAsButton.onClick = delegate() { saveAsProject(); };
         add(_saveAsButton);
 
+        _browseButton = new ChromeButton("Browse", IconKind.folder, ChromeStyle.toolbar);
+        _browseButton.setTextColor(Color.rgba(226, 232, 240, 255));
+        _browseButton.onClick = delegate() { browse(); };
+        add(_browseButton);
+
+        _exportButton = new ChromeButton("Export scene", IconKind.none, ChromeStyle.standard);
+        _exportButton.setTextColor(Color.rgba(226, 232, 240, 255));
+        _exportButton.onClick = delegate() { exportProject(); };
+        add(_exportButton);
+
         _editor = new HostTextArea(source);
         _editor.setLineNumbers(true);
+        _editor.setFontPixelSize(14);
         _editor.setWordWrap(false);
         _editor.setTextColor(Color.rgba(203, 213, 225, 255));
         _editor.setSelection(0, 0);
+        highlightSource();
         _editor.onChanged = delegate() { markDirty(); };
         add(_editor);
-        _lastApplied = source;
+        _savedSource = _lastApplied = _editor.textUtf8();
+        _registry.reloadFromDisk = &reloadFromDisk;
 
-        _status = new Label("Live on — changes apply after a pause. Save writes only.");
+        _status = new Label("Live · Edit here or save changes in your editor.");
         _status.setScale(1);
         _status.setColor(Color.rgba(148, 163, 184, 255));
         add(_status);
+        if (initialError.length)
+        {
+            _registry.sceneGeneration = 0;
+            showResult(initialError, "");
+        }
 
         _reload = new ChromeButton("Reload", IconKind.none, ChromeStyle.toolbar);
         _reload.setTextColor(Color.rgba(226, 232, 240, 255));
@@ -723,31 +818,17 @@ class DevPanel : Widget
         layoutChildren();
     }
 
-    /** Reattach after the scene root is replaced, then re-expose dev nodes. */
-    void attach(Widget root)
+    protected override void onBoundsChanged()
     {
-        if (root is null)
-            return;
-        if (parent() !is null && parent() !is root)
-            parent().remove(this);
-        if (parent() is null)
-            root.add(this);
-        const size = root.bounds();
-        const panelWidth = _collapsed ? 64 : 520;
-        const panelHeight = _collapsed ? 44 : max(360, size.height - 32);
-        setBounds(Rect(max(16, size.width - panelWidth - 16), 16, panelWidth,
-            panelHeight));
         layoutChildren();
-        root.bringChildToFront(this);
-        registerNodes();
-        if (_stylesMode)
-            refreshInspector(false);
     }
 
     private void layoutChildren()
     {
         const width = bounds().width;
         const height = bounds().height;
+        _browseButton.setVisible(!_collapsed && !_stylesMode);
+        _exportButton.setVisible(!_collapsed && !_stylesMode);
         if (_collapsed)
         {
             _title.setVisible(false);
@@ -828,9 +909,11 @@ class DevPanel : Widget
             _openButton.setVisible(true);
             _saveAsButton.setVisible(true);
             _editor.setVisible(true);
-            _newButton.setBounds(Rect(pad, 78, 60, 28));
-            _openButton.setBounds(Rect(pad + 68, 78, 64, 28));
-            _saveAsButton.setBounds(Rect(pad + 140, 78, 80, 28));
+            _newButton.setBounds(Rect(pad, 78, 78, 28));
+            _openButton.setBounds(Rect(pad + 84, 78, 64, 28));
+            _saveAsButton.setBounds(Rect(pad + 152, 78, 80, 28));
+            _browseButton.setBounds(Rect(pad + 240, 78, 104, 28));
+            _exportButton.setBounds(Rect(width - pad - 120, 78, 120, 28));
             const editorTop = 116;
             const editorHeight = max(120, height - editorTop - 88);
             _editor.setBounds(Rect(pad, editorTop, inner, editorHeight));
@@ -895,6 +978,8 @@ class DevPanel : Widget
         _registry.registerNode("aurora.dev.open", "button", _openButton, "Open");
         _registry.registerNode("aurora.dev.saveas", "button", _saveAsButton,
             "Save As");
+        _registry.registerNode("aurora.dev.browse", "button", _browseButton, "Browse");
+        _registry.registerNode("aurora.dev.export", "button", _exportButton, "Export scene");
         _registry.registerNode("aurora.dev.status", "label", _status, "status");
         _registry.registerNode("aurora.dev.mode.source", "button", _sourceMode,
             "Source");
@@ -926,80 +1011,179 @@ class DevPanel : Widget
     }
 
 
+    private void browse()
+    {
+        FileDialogOptions options;
+        options.title = "Choose a scene";
+        options.initialPath = dirName(absolutePath(_project.path()));
+        options.acceptLabel = "Select";
+        showFileDialog(_registry.window.root, options,
+            delegate(string path)
+            {
+                _pathField.setText(path);
+                setStatus("Selected. Open to load this scene.",
+                    Color.rgba(148, 163, 184, 255));
+            }, delegate() {});
+    }
+
+    private void exportProject()
+    {
+        try
+        {
+            const path = _project.path();
+            const destination = (path.endsWith(".scene.json") ?
+                stripExtension(stripExtension(path)) : stripExtension(path)) ~ "-portable";
+            const exe = exportScene(_editor.textUtf8(), path, destination);
+            _registry.reloadError = null;
+            setStatus("Exported " ~ baseName(destination) ~ "/" ~ baseName(exe),
+                Color.rgba(52, 211, 153, 255));
+        }
+        catch (Exception error)
+            showResult(error.msg, "");
+    }
+
+    // Style the editor's code point ranges after a pause, outside the paint
+    // loop. An incomplete string is legal here while a user is typing.
+    private void highlightSource()
+    {
+        const input = _editor.textView();
+        if (input.length > 256 * 1024)
+        {
+            _editor.setTextStyles(null);
+            return;
+        }
+        EditorTextStyle[] styles;
+        size_t i;
+        while (i < input.length)
+        {
+            const start = i;
+            const ch = input[i++];
+            Color color;
+            if (ch == '"')
+            {
+                while (i < input.length)
+                {
+                    const next = input[i++];
+                    if (next == '"' || next == '\n')
+                        break;
+                    if (next == '\\' && i < input.length)
+                        ++i;
+                }
+                auto after = i;
+                while (after < input.length && input[after] == ' ')
+                    ++after;
+                color = after < input.length && input[after] == ':'
+                    ? Color.rgb(149, 194, 255) : Color.rgb(112, 220, 193);
+            }
+            else if ((ch >= '0' && ch <= '9') || ch == '-' || ch == 't' ||
+                     ch == 'f' || ch == 'n')
+            {
+                while (i < input.length && !",]} \n\t"d.canFind(input[i]))
+                    ++i;
+                color = Color.rgb(249, 191, 129);
+            }
+            else
+                continue;
+            styles ~= EditorTextStyle(start, i, color);
+        }
+        _editor.setTextStyles(styles);
+    }
+
+    private void replaceSource(string source, bool preserveCaret)
+    {
+        const anchor = preserveCaret ? _editor.selectionAnchor() : 0;
+        const cursor = preserveCaret ? _editor.cursorIndex() : 0;
+        const scroll = preserveCaret ? _editor.scrollLine() : 0;
+        _editor.setText(source, false);
+        _editor.setSelection(anchor, cursor);
+        _editor.restoreScrollLine(scroll);
+        highlightSource();
+        _savedSource = _lastApplied = _editor.textUtf8();
+        _dirty = false;
+        if (_stylesMode)
+            refreshInspector(false);
+    }
+
     private void newProject()
     {
         const path = _pathField.textUtf8().strip;
-        if (path.length == 0)
+        if (!path.length || _editor.textUtf8() != _savedSource)
         {
-            setStatus("A project path is required",
-                Color.rgba(248, 113, 113, 255));
+            showResult(!path.length ? "A project path is required" :
+                "Save your edits before creating a project.", "");
             return;
         }
         string source;
         const error = _project.create(path, source);
-        if (error.length == 0)
-        {
-            _pathField.setText(path);
-            _editor.setText(source, false);
-            _editor.setSelection(0, 0);
-            _lastApplied = source;
-            _dirty = false;
-        }
+        if (!error.length)
+            replaceSource(source, false);
         showResult(error, "Created");
     }
 
     private void openProject()
     {
         const path = _pathField.textUtf8().strip;
-        if (path.length == 0)
+        try
         {
-            setStatus("A project path is required",
-                Color.rgba(248, 113, 113, 255));
-            return;
+            enforce(path.length, "A project path is required");
+            string source;
+            _project.open(path, source);
+            replaceSource(source, false);
+            showResult("", "Opened");
         }
-        string source;
-        const error = _project.open(path, source);
-        if (error.length == 0)
-        {
-            _pathField.setText(path);
-            _editor.setText(source, false);
-            _editor.setSelection(0, 0);
-            _lastApplied = source;
-            _dirty = false;
-        }
-        showResult(error, "Opened");
+        catch (Exception error)
+            showResult(error.msg, "");
     }
 
     private void saveAsProject()
     {
         const path = _pathField.textUtf8().strip;
-        if (path.length == 0)
-        {
-            setStatus("A project path is required",
-                Color.rgba(248, 113, 113, 255));
-            return;
-        }
-        const error = _project.saveAs(_editor.textUtf8(), path);
-        if (error.length == 0)
-            _pathField.setText(path);
+        const source = _editor.textUtf8();
+        const error = path.length ? _project.saveAs(source, path) :
+            "A project path is required";
+        if (!error.length)
+            _savedSource = source;
         showResult(error, "Saved as");
     }
 
-    /** Called from the host frame clock; applies a paused edit automatically. */
+    private string reloadFromDisk(bool ifChanged = false)
+    {
+        enforce(_editor.textUtf8() == _savedSource,
+            "Disk changed. Save As a new file or Open to use disk.");
+        string source;
+        const description = _project.open(_project.path(), source);
+        replaceSource(source, true);
+        showResult("", "Updated from disk");
+        return description;
+    }
+
+    /** Service both external saves and debounced in-panel edits. */
     void service(double delta)
     {
-        if (!_live || !_dirty)
+        if (!_live)
+            return;
+        SysTime stamp;
+        if (_project.changed(stamp))
+        {
+            try
+                reloadFromDisk();
+            catch (Exception error)
+            {
+                _project._watch.reject(stamp);
+                if (error.msg != _registry.reloadError)
+                    showResult(error.msg, "");
+            }
+        }
+        if (!_dirty)
             return;
         _liveTimer += delta;
         if (_liveTimer < 0.25)
             return;
         _dirty = false;
         _liveTimer = 0;
-        if (_editor.textUtf8() == _lastApplied)
-            return;
-        reload();
+        if (_editor.textUtf8() != _lastApplied)
+            reload();
     }
-
 
     private void markDirty()
     {
@@ -1029,6 +1213,7 @@ class DevPanel : Widget
     private string reload()
     {
         const source = _editor.textUtf8();
+        highlightSource();
         const hadFocus = _editor.focused();
         const cursor = _editor.cursorIndex();
         const anchor = _editor.selectionAnchor();
@@ -1044,7 +1229,7 @@ class DevPanel : Widget
         }
         if (error.length == 0)
         {
-            _lastApplied = source;
+            _savedSource = _lastApplied = source;
             _dirty = false;
             _liveTimer = 0;
         }
@@ -1059,6 +1244,8 @@ class DevPanel : Widget
             error = _project.save(_editor.textUtf8());
         catch (Exception exception)
             error = exception.msg;
+        if (!error.length)
+            _savedSource = _editor.textUtf8();
         showResult(error, "Saved");
     }
 
@@ -1067,7 +1254,7 @@ class DevPanel : Widget
         if (_stylesMode == styles)
             return;
         _stylesMode = styles;
-        _title.setText(styles ? "DEV · DESIGN SYSTEM" : "DEV · SCENE SOURCE");
+        _title.setText(styles ? "Design system" : "Aurora Host");
         _sourceMode.setActive(!styles);
         _stylesModeButton.setActive(styles);
         _presetsTab.setActive(_kind == InspectorKind.presets);
@@ -1366,6 +1553,7 @@ class DevPanel : Widget
 
     private void showResult(string error, string success)
     {
+        _registry.reloadError = error;
         if (error.length > 0)
             setStatus("Error: " ~ error, Color.rgba(248, 113, 113, 255));
         else
@@ -1383,15 +1571,11 @@ class DevPanel : Widget
     private void setCollapsed(bool collapsed)
     {
         _collapsed = collapsed;
-        const rootWidth = parent() !is null ? parent().bounds().width : 1180;
-        const rootHeight = parent() !is null ? parent().bounds().height : 800;
-        const panelWidth = _collapsed ? 64 : 520;
-        const panelHeight = _collapsed ? 44 : max(360, rootHeight - 32);
-        setBounds(Rect(max(16, rootWidth - panelWidth - 16), 16, panelWidth,
-            panelHeight));
-        layoutChildren();
         if (parent() !is null)
-            parent().bringChildToFront(this);
+        {
+            parent().layoutTree();
+            parent().invalidate();
+        }
         if (!_collapsed)
             _editor.requestFocus();
     }

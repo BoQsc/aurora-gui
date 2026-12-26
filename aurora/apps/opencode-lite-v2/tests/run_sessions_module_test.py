@@ -93,7 +93,7 @@ def main() -> int:
     host = subprocess.Popen(
         [str(HOST), "--scene", str(SCENE), "--state-dir", str(state),
          "--no-single-instance", "--instance-group", "session-module",
-         "--no-activate", "--embedded-controller", "--no-plugin",
+         "--start-minimized", "--no-activate", "--embedded-controller", "--no-plugin",
          "--control-port", str(port), "--allow-termination"],
         cwd=str(APP), env=env, stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE, text=True)
@@ -108,6 +108,7 @@ def main() -> int:
         else:
             raise RuntimeError("control port did not open")
 
+        request(port, {"id": 9, "command": "restoreWindow"})
         wait_text(port, "session-title", "Live module migration")
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
@@ -133,6 +134,15 @@ def main() -> int:
                                 "node": "session-list"})
         if module.get("generation", 0) < 1:
             raise RuntimeError(f"session module did not load: {module}")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            conversation = request(port, {"id": 5, "command": "moduleState",
+                                          "node": "conversation-widget"})
+            if json.loads(conversation.get("state") or "{}").get("active") == "s1":
+                break
+            time.sleep(.05)
+        else:
+            raise RuntimeError(f"conversation did not follow selection: {conversation}")
         if host.poll() is not None:
             raise RuntimeError("host exited during session selection")
         print("session module test passed: click selected pinned session, "

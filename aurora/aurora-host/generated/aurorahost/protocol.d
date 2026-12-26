@@ -52,6 +52,8 @@ immutable string[] Capabilities = [
     "style-presets",
     "host-components",
     "ui-modules",
+    "scene-actions",
+    "portable-scene",
 ];
 
 immutable string[] NodeTypes = [

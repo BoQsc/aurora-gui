@@ -7,8 +7,8 @@ composition and validation; it does not override the shared window behavior.
 
 ## Product composition
 
-- Center conversation content in a readable measure, roughly 900-1100 logical
-  pixels at desktop widths. The composer and conversation share aligned edges.
+- Center the transcript and composer on the same axis. Match their reading
+  widths at the default window size and reflow at the minimum size.
 - Starter suggestions are padded cards grouped around the empty-state heading;
   they retain readable proportions while the live layout reflows.
 - Give the session rail, provider details, mode controls, conversation, and
@@ -33,6 +33,10 @@ alone does not prove that the user can see and interact with the app.
 
 ## Checks and coverage
 
+- `run_showcase_test.py` uses a copied host and temporary settings. Check the
+  provider details and queued composer at minimum width, repeated popup use,
+  draft selection across valid and invalid swaps, first streamed content
+  before socket close and controller replacement after a reply.
 - `run_ui_standards_test.py`: action/field/static/popup cursor and interaction checks.
 - `run_visual_standards_test.py`: visible-control clipping at 1180x780 and 980x720.
 - Frame, move, maximize, lifecycle, and desktop checks follow the shared window contract.

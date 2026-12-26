@@ -1,6 +1,33 @@
 # Aurora OpenCode Lite V2
 
-## v2 rework
+## Live showcase
+
+The [Host roadmap](../../HOST-ROADMAP.md) tracks the integration tests and
+remaining performance work. For a built checkout, run
+`python -B tools/live_v2_check.py` first. Use `python -B tools/run_live.py --watch`
+once to start Lite or attach a watcher to the existing host. Leave a working
+watcher attached. Scene edits, four UI DLLs and the controller can change in
+place. The current launcher leaves the window running when its watcher exits.
+
+The controller saves the composer after two stable 300 ms samples in the
+plugin and embedded modes. Switching chats also saves the draft immediately.
+During a reply the button becomes Stop. Enter queues one follow-up, and a
+second queued submission stays in the editor. Stop, failure and switching
+return the queued text to the source chat. The updated development host defers
+controller replacement until the current reply finishes. A host executable
+change takes effect when that executable is next launched.
+
+Use `python -B tools/run_live.py --stage-host` to compile the native loader
+while the current executable is locked. The showcase test selects the newer
+build. On a fresh launch, the launcher promotes a newer staged image beside
+the normal DLLs. Attaching to a running Host leaves its executable untouched.
+
+All four widget DLLs and the controller use Host's
+[retirement contract](../../aurora-host-core/UI-MODULES.md#opting-in-to-safe-unloading).
+The controller waits for reply completion, cancelled workers, model lookups
+and pending saves. UI DLLs remain replaceable throughout a reply.
+
+## Features
 
 V2 is a host-rendered, workspace-enabled OpenCode client:
 
@@ -20,7 +47,7 @@ V2 is a host-rendered, workspace-enabled OpenCode client:
 - per-session composer drafts plus model/Thinking memory
 - a visible connection test, queued follow-up count, and guarded empty/no-match/
   last-session states
-- File/Edit/View/Help menus plus a persistent connection card and footer status
+- a searchable Commands palette, provider card and compact status in the header
 - a multiline composer with Enter-to-send and Shift+Enter newline
 - persistent history under `AuroraOpenCodeLiteV2`; legacy `workspace.json`
   transcripts are migrated once into the session store
@@ -36,6 +63,87 @@ Window behavior follows [WINDOW-SYSTEM-EXPECTATIONS.md](WINDOW-SYSTEM-EXPECTATIO
 exact maximize/restore frames, resize-to-present budgets, drag ownership, and
 renderer requirements are named and measured.
 Window movement is owner-driven; black or pre-drag snapshot frames are forbidden.
+
+## Conversation and session list regression check
+
+Build the UI modules, then run `python -B tools/row_layout_test.py`.
+It exercises the actual DLLs with a deterministic 800 × 480 mock canvas,
+counts text measurements, and checks width changes, streaming, scrolling,
+expanded reasoning, switching sessions, search and incomplete store writes.
+The mock also covers stale background reads, a 12,000-character code line,
+right-click dismissal, palette scrolling and Unicode deletion.
+
+For a real Vulkan run use
+`python -B tests/run_showcase_test.py --messages 2500 --check-controller --check-popups`
+with an updated host. It uses a disposable state folder and a loopback
+provider. The live window stays open. Reports and captures go to `build/`.
+
+For a longer development run with an active loopback stream, use
+
+```text
+python -B tests/run_showcase_test.py --check-popups --watch-swaps 100 --stream-swaps 1000 --controller-swaps 50
+```
+
+To include the compiler and actual source watcher, run the following variant.
+
+```text
+python -B tests/run_showcase_test.py --check-popups --source-edits 125 --stream-swaps 300 --controller-swaps 50
+```
+
+The test keeps a disposable Vulkan window offscreen and edits a temporary
+copy of `conversation_module.d` during one loopback stream. Every save changes a paint instruction and exports a unique
+revision in the test module's state. The test verifies the revision, mapped
+DLL bytes, editor draft and selection after each paint. It checks reply
+progress and the Settings popup every 25 saves, then compares the toggle
+pixels and complete reply. Watcher startup and the first save are reported
+separately. Save-to-paint measures when the test can observe the new draw
+operation and excludes physical display latency. Results go to `build/showcase-stream-300-source-125.json`.
+
+To change the transcript and session rail together, add `--paired`.
+
+```text
+python -B tests/run_showcase_test.py --check-popups --source-edits 100 --paired --stream-swaps 400 --controller-swaps 50
+```
+
+Each round saves two distinct D paint changes. Every fifth round also
+starts a transcript compile and supersedes it with the pair. Both widgets
+must advance by exactly one generation. The test verifies both draw markers
+and both mapped images. The paired report separates the first pair of edits,
+ordinary warm rounds and time from the final save in each burst to observing
+both paints. The single-widget and paired reports have different filenames.
+
+The watched phase of the prebuilt test publishes two different transcript DLLs in
+alternation, checks the actual mapped bytes and types into the editor while
+an unsaved Settings toggle stays open. It reports publication to observed
+generation, background preparation, UI activation and edit to next frame.
+The following explicit reloads exercise the same compiled files. An
+unmapped, byte-checked spare per widget avoids repeated first reads. All
+generations still initialize, restore and retire. The timings exclude compilation.
+
+The test holds a session file open across a save, then checks that the
+controller retires after the write succeeds. It requests a second controller
+replacement during a continuous numbered Unicode reply. It checks draft,
+selection, transcript progress and final text, then repeats idle controller
+swaps. Resource samples compare Windows image mappings to the private cache
+and record private bytes, working set and handle count. After 25 swaps, a
+rise over 24 MiB of private memory or eight handles fails the run. The same
+image count is required throughout each phase.
+
+## Portable Windows build
+
+```text
+python -B tools/build_standalone.py
+python -B tools/package_lite.py
+python -B tests/run_showcase_test.py --package build/Aurora-OpenCode-Lite-windows-x64.zip --check-popups
+```
+
+The [shared packager](../../aurora-host/tools/package_host.py) stages the
+embedded executable and the four named DLLs with notices, a file manifest
+and checksums. The ZIP excludes chat logs, credentials and development
+tools. Extract it before opening `Aurora OpenCode Lite.exe`. The app uses
+the current Windows account’s normal Lite data directory unless you supply
+`--state-dir`. Only test archives you trust. The verification command
+executes the extracted application from a temporary folder.
 
 ## Architecture
 
@@ -98,8 +206,13 @@ Run the source watcher while the host is open:
 python -B tools/live_dev.py
 ```
 
-It watches `source/`, rebuilds the UI modules and the controller plugin
-after a debounce, and writes `build/live-status.json`. By default the target is
+Windows directory notifications wake the watcher on edits. A periodic scan
+covers missed notifications. After an 8 ms debounce, the watcher reuses
+unchanged import information, overlaps generation queries with compilation
+and signals Host after publication. For multi-widget edits it uses the
+[Host batch builder](../../aurora-host-core/UI-MODULES.md#incremental-source-builds)
+to compile up to two widgets concurrently. It writes
+`build/live-status.json`. By default the target is
 `auto`: the watcher follows local `import` statements and rebuilds only the
 targets affected by the files that changed (for example, a
 `conversation_module.d` edit rebuilds only `conversation.dll`, while a shared
@@ -108,6 +221,12 @@ controller). It also watches `aurora-host-core/source`, `aurora-d/source`, and
 `aurora-standard/source`; changes that the host executable compiles are
 reported as `host rebuild required` in the console and in `live-status.json`'s
 `host_rebuild` list rather than silently ignored.
+At startup the auto watcher prepares private support objects for the
+transcript and session rail together. It compiles each changed view on
+every save and links it with its own object. A support or ABI change
+invalidates the affected object. Popups prepare their imports on first use. All release and `--once` builds are clean.
+See [Host's incremental build contract](../../aurora-host-core/UI-MODULES.md#incremental-source-builds).
+
 The `live-status` scene label updates to `live · building`, `live · gen N`, or
 `live · error`. A failed build leaves the previous DLL and generation in place.
 `--once` builds without watching (with `--changed <path>` for auto selection, or
@@ -159,12 +278,12 @@ controls are user-visible and real.
 
 ## Connection settings
 
-Open **Settings** from the header, the connection card, or **View → Connection
-settings** to edit the base URL, model, and API key. The current key is never
-displayed; leave the key field blank to keep it, or use **Clear key** to remove
-it. Provider presets only prefill the form; nothing is saved until **Save** is
-pressed. A fresh install starts with “Add an API key in Settings” rather than
-failing a send.
+Open **Settings** in the header or via Commands. A blank key field keeps
+the saved key for that destination. Changing providers switches keys.
+**Clear key** removes the current key. An isolated state directory never
+inherits a legacy key. Use **Details** for connection testing and model
+filtering. Model discovery and connection tests run in the background.
+A configured provider is labeled connected only after a successful lookup.
 
 ## Sessions
 
@@ -417,7 +536,7 @@ journal behavior, controller supervision/restart, and a host-painted
 screenshot. It finishes by building the standalone EXE and checking OS-only
 imports, subsystem, icon, size, and startup.
 
-Latest measured release result:
+Historical release baseline, before the live showcase changes:
 
 - size: `6,342,755` bytes;
 - imports: `advapi32`, `avrt`, `gdi32`, `kernel32`, `ole32`, `shell32`,

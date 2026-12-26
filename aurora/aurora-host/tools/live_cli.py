@@ -5,13 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import socket
+import os
 import sys
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "request",
+        "request", nargs="?", default="{}",
         help="JSON object, for example '{\"command\":\"ping\"}'",
     )
     parser.add_argument("--port", type=int, default=8791)
@@ -34,6 +35,9 @@ def main() -> int:
         request.setdefault("command", "screenshot")
         request["path"] = args.out
 
+    if not request.get("command"):
+        parser.error("provide a command or --out")
+    request.setdefault("id", int.from_bytes(os.urandom(6), "big"))
     with socket.create_connection(
         ("127.0.0.1", args.port), timeout=args.timeout
     ) as connection:
@@ -47,7 +51,10 @@ def main() -> int:
             if text.startswith("EVENT "):
                 continue
             if text.startswith("RESPONSE "):
-                response = json.loads(text[9:])
+                result = json.loads(text[9:])
+                if result.get("id", 0) != request["id"]:
+                    continue
+                response = result
                 break
             if text:
                 response = json.loads(text)

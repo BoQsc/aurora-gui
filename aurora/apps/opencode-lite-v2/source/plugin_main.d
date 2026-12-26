@@ -1,5 +1,9 @@
 module plugin_main;
 
+import aurorahost.module_runtime : initializeModuleRuntime, releaseModuleMemory,
+    RetirableModule;
+
+mixin RetirableModule;
 import opencodelite.controller : LiteController, LiteView;
 import opencodelite.pluginloader : LitePluginApi;
 import opencodelite.settings : loadSettings;
@@ -96,32 +100,54 @@ final class PluginView : LiteView
 
 extern(C) export int aurora_lite_plugin_init(LitePluginApi* value)
 {
+    if (!initializeModuleRuntime()) return 1;
     api = *value;
-    controller = new LiteController(new PluginView(), loadSettings());
-    controller.refreshView();
-    return 0;
+    try
+    {
+        controller = new LiteController(new PluginView(), loadSettings());
+        return 0;
+    }
+    catch (Exception)
+    {
+        return 1;
+    }
+}
+
+extern(C) export int aurora_lite_plugin_can_reload()
+{
+    return controller is null || controller.canReload();
+}
+
+// A D exception must be caught by the private runtime that raised it.
+private void invoke(scope void delegate() work)
+{
+    if (controller is null) return;
+    try work();
+    catch (Exception error)
+    {
+        if (api.setText !is null)
+            api.setText(api.context, "app-status", toStringz("Controller error: " ~ error.msg));
+    }
 }
 
 extern(C) export void aurora_lite_plugin_action(const(char)* node,
     const(char)* action)
 {
-    if (controller !is null)
-        controller.handleAction(fromStringz(node).idup, fromStringz(action).idup);
+    invoke(() => controller.handleAction(fromStringz(node).idup, fromStringz(action).idup));
 }
 
 extern(C) export void aurora_lite_plugin_tick()
 {
-    if (controller !is null)
-        controller.service(0.016);
+    invoke(() => controller.service(0.016));
 }
 
 extern(C) export void aurora_lite_plugin_refresh()
 {
-    if (controller !is null)
-        controller.refreshView();
+    invoke(() => controller.refreshView());
 }
 
 extern(C) export void aurora_lite_plugin_shutdown()
 {
     controller = null;
+    releaseModuleMemory();
 }

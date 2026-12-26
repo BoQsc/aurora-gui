@@ -408,6 +408,7 @@ int main(string[] args)
                     "hostlite: loading in-process plugin (not process-isolated): " ~
                     pluginPath);
                 auto plugin = new LitePlugin(registry, pluginPath);
+                scope (exit) plugin.dispose();
                 errLine("hostlite: plugin initialized");
                 const result = runHostWindow(window, registry, false,
                     scenePath, watch, controlPort, allowForcedTermination,

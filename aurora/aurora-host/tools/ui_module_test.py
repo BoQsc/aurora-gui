@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import shutil
 import socket
@@ -34,12 +35,13 @@ def free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def build_module(dmd: str, output: pathlib.Path, v2: bool) -> None:
+def build_module(dmd: str, output: pathlib.Path, v2: bool,
+                 source: pathlib.Path = MODULE_SOURCE) -> None:
     command = [dmd, "-shared", f"-I{CORE / 'source'}",
                "-mscrtlib=msvcrt"]
     if v2:
         command.append("-version=ModuleV2")
-    command += [f"-of={output}", str(MODULE_SOURCE), str(SHIM)]
+    command += [f"-of={output}", str(source), str(SHIM)]
     command += LIBS
     completed = subprocess.run(command, capture_output=True, text=True,
                                timeout=300)
@@ -134,7 +136,19 @@ def main() -> int:
         shot3 = work / "module-v3.ppm"
         build_module(dmd, v1, False)
         build_module(dmd, v2, True)
+        failed = work / "failed.dll"
+        source = work / "partial.d"
+        partial_source = MODULE_SOURCE.read_text(encoding="utf-8").replace(
+            "clickCount = 0;\n    return 0;", "clickCount = 0;\n    return 1;")
+        source.write_text(partial_source, encoding="utf-8")
+        build_module(dmd, failed, False, source)
+        legacy = work / "legacy.dll"
+        source.write_text(partial_source.replace("aurora_module_retire", "no_retire"),
+                          encoding="utf-8")
+        build_module(dmd, legacy, False, source)
         shutil.copy2(v1, module)
+        cache = work / "cache"
+        cache.mkdir()
 
         scene.write_text(json.dumps({
             "schemaVersion": 2,
@@ -152,17 +166,23 @@ def main() -> int:
 
         host = subprocess.Popen(
             [str(host_exe), "--run", str(scene), "--listen", str(port),
-             "--allow-termination"],
+             "--minimized", "--no-activate", "--allow-termination"],
             cwd=str(ROOT), stdout=subprocess.DEVNULL,
+            env=dict(os.environ, TEMP=str(cache), TMP=str(cache)),
             stderr=subprocess.PIPE, text=True)
         succeeded = False
         try:
+            def images():
+                return list(cache.glob(f"aurora-ui-module-{host.pid}-*.dll"))
+
             wait_ready(port)
+            request(port, {"id": 100, "command": "restoreWindow"})
             first = request(port, {"id": 1, "command": "moduleState",
                                    "node": "module"})
             if first.get("generation") != 1 or state_count(first) != 0:
                 raise RuntimeError(f"unexpected first generation: {first}")
 
+            original, = images()
             bounds = request(port, {"id": 2, "command": "getBounds",
                                     "node": "module"}).get("rect", {})
             click = request(port, {
@@ -192,6 +212,7 @@ def main() -> int:
                 raise RuntimeError(f"reload did not advance: {reloaded}")
             if state_count(reloaded) != 1:
                 raise RuntimeError(f"reload lost module state: {reloaded}")
+            assert len(images()) == 1 and not original.exists(), images()
             shot = request(port, {"id": 7, "command": "screenshot",
                                   "path": str(shot2)})
             if not shot.get("ok"):
@@ -204,6 +225,12 @@ def main() -> int:
             # The file watcher must also advance the generation when the module
             # source changes, without a moduleReload command.
             shutil.copy2(v1, module)
+            # A publisher can notify before or after a normal tick. Racing
+            # notifications must converge on exactly one automatic swap.
+            for serial in range(60, 63):
+                hint = request(port, {"id": serial, "command": "moduleState",
+                                      "node": "module", "published": True})
+                assert hint["generation"] in (generation, generation + 1), hint
             automatic = wait_generation(port, generation + 1)
             if state_count(automatic) != 1:
                 raise RuntimeError(
@@ -215,8 +242,26 @@ def main() -> int:
             if host.poll() is not None:
                 raise RuntimeError("host exited during automatic reload")
 
-            live_generation = int(automatic.get("generation", 0))
-            module.write_bytes(b"this is not a PE image")
+            assert automatic["watchedReload"] and not automatic["reusedFile"], automatic
+            duplicate = request(port, {"id": 63, "command": "moduleState",
+                                       "node": "module", "published": True})
+            assert duplicate["generation"] == automatic["generation"]
+            live, = images()
+            # Two explicit reloads of an unchanged build alternate private files.
+            # The second reload must actually initialize a new generation.
+            for step in (1, 2):
+                replay = request(port, {"id": 30+step, "command": "moduleReload",
+                                        "node": "module"})
+                assert replay["generation"] == automatic["generation"] + step, replay
+                assert not replay["watchedReload"] and replay["reusedFile"] == (step == 2)
+                assert replay["prepareMicros"] >= 0 and replay["commitMicros"] > 0
+                assert state_count(replay) == 1 and len(images()) == 2, images()
+            live_generation = replay["generation"]
+            # Even a same-size, same-timestamp edit must not reuse stale bytes.
+            damaged = work / "damaged.dll"
+            damaged.write_bytes(b"XX" + module.read_bytes()[2:])
+            shutil.copystat(module, damaged)
+            damaged.replace(module)
             broken = request(port, {"id": 11, "command": "moduleReload",
                                     "node": "module"})
             if broken.get("ok"):
@@ -234,6 +279,11 @@ def main() -> int:
             if not shot.get("ok") or count_color(shot3, b"\x8f\x2f\x2f") < 1000:
                 raise RuntimeError("broken module disturbed the live frame")
 
+            assert images() == [live], images()
+            shutil.copy2(failed, module)
+            partial = request(port, {"id": 15, "command": "moduleReload", "node": "module"})
+            assert not partial.get("ok") and "init failed" in partial["error"], partial
+            assert images() == [live], images()
             shutil.copy2(v2, module)
             recovered = request(port, {"id": 14, "command": "moduleReload",
                                        "node": "module"})
@@ -245,9 +295,33 @@ def main() -> int:
                 raise RuntimeError(
                     f"recovery lost module state: {recovered}")
 
+            assert len(images()) == 1 and not live.exists(), images()
+            doc = json.loads(scene.read_text())
+            attached = scene.read_text()
+            doc["root"]["children"] = [{"id": "removed", "type": "label", "text": "OK"}]
+            scene.write_text(json.dumps(doc))
+            detached = request(port, {"id": 16, "command": "reload"})
+            assert detached.get("ok") and not images(), (detached, images())
+            # A legacy module may have registered native callbacks before
+            # failing init. It must remain mapped without blocking recovery.
+            scene.write_text(attached)
+            assert request(port, {"id": 17, "command": "reload"}).get("ok")
+            assert request(port, {"id": 18, "command": "moduleState",
+                                  "node": "module"}).get("ok")
+            original, = images()
+            shutil.copy2(legacy, module)
+            refused = request(port, {"id": 19, "command": "moduleReload", "node": "module"})
+            assert not refused.get("ok") and "init failed" in refused["error"], refused
+            pinned = set(images()) - {original}
+            assert pinned
+            shutil.copy2(v1, module)
+            recovery = request(port, {"id": 20, "command": "moduleReload", "node": "module"})
+            assert recovery.get("ok") and not original.exists(), recovery
+            assert pinned.issubset(images())
             succeeded = True
-            print("ui module test passed: generations advanced, state 1, "
-                  "failure rolled back, window alive, pixels changed")
+            print("ui module test passed: state and pixels retained, failed loads and "
+                  "partial init rolled back, replaced and detached images removed, "
+                  "legacy callbacks protected")
             return 0
         finally:
             try:

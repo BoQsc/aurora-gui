@@ -35,8 +35,9 @@ def read_ppm(path: Path) -> tuple[int, int, bytes]:
     require(tokens[0] == b"P6", f"{path} is not a binary PPM")
     width, height, maximum = (int(token) for token in tokens[1:])
     require(maximum == 255, f"{path} has unsupported channel depth")
-    while position < len(data) and data[position : position + 1].isspace():
-        position += 1
+    # Only the header delimiter is whitespace. The first pixel can be 0x0b.
+    require(data[position:position + 1].isspace(), f"{path} lacks a PPM delimiter")
+    position += 2 if data[position:position + 2] == b"\r\n" else 1
     pixels = data[position:]
     require(len(pixels) == width * height * 3, f"{path} has a truncated pixel buffer")
     return width, height, pixels

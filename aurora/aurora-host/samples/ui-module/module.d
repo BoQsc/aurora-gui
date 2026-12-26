@@ -2,6 +2,9 @@ module aurora_ui_module_demo;
 
 import aurorahost.ui_module_abi;
 
+// No private runtime, workers or registered callbacks in this sample.
+export extern(C) int aurora_module_retire() { return 1; }
+
 __gshared int clickCount;
 __gshared char[128] stateBuffer;
 __gshared char[128] labelBuffer;

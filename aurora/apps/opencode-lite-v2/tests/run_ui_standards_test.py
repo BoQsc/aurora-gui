@@ -101,7 +101,7 @@ def main() -> int:
     host = subprocess.Popen(
         [str(HOST), "--scene", str(SCENE), "--state-dir", str(state),
          "--no-single-instance", "--instance-group", "ui-standards",
-         "--no-activate", "--embedded-controller", "--no-plugin",
+         "--start-minimized", "--no-activate", "--embedded-controller", "--no-plugin",
          "--control-port", str(port), "--allow-termination"],
         cwd=str(APP), env=env, stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE, text=True)
@@ -115,6 +115,7 @@ def main() -> int:
                 time.sleep(0.05)
         else:
             raise RuntimeError("control port did not open")
+        request(port, {"id": 9, "command": "restoreWindow"})
 
         for node in ("commands-button", "settings-button", "session-list",
                      "conversation-widget"):

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ import time
 import types
 
 from host_session import AttachedHost, Host, LiveWorkflowViolation
+from live_files import staging
 
 AURORA = Path(__file__).resolve().parents[2]
 
@@ -99,9 +101,15 @@ def attach_existing(output: Path):
             timeout=1.0,
         )
         status = host.request("status")
+        if status.get("scenePath") and Path(status["scenePath"]).resolve() != (
+                output.parent / "scene.json").resolve():
+            raise LiveWorkflowViolation("The recorded port belongs to another project.")
         if status.get("renderer") != "Vulkan":
-            raise RuntimeError("attached host renderer is not Vulkan")
+            raise LiveWorkflowViolation("Attached host is using " + str(status.get("renderer")))
         return host, metadata
+    except LiveWorkflowViolation:
+        host.close(close_host=False)
+        raise
     except Exception:
         if host is not None:
             try:
@@ -125,16 +133,8 @@ def refuse_if_live_host_running(output: Path,
 
 
 def save(path: Path, value: dict) -> None:
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(value, indent=2), encoding="utf-8")
-    for attempt in range(20):
-        try:
-            os.replace(temp, path)
-            return
-        except PermissionError:
-            if attempt == 19:
-                raise
-            time.sleep(.025)  # a Windows reader can briefly deny delete sharing
+    with staging(path) as temp:
+        temp.write_text(json.dumps(value, indent=2), encoding="utf-8")
 
 
 def load_app(path: Path) -> types.ModuleType:
@@ -142,7 +142,101 @@ def load_app(path: Path) -> types.ModuleType:
     module = types.ModuleType("aurora_application")
     module.__file__ = str(path)
     exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), module.__dict__)
+    for name, count in (("restore", 2), ("handle", 3), ("on_scene_reloaded", 2)):
+        if name == "on_scene_reloaded" and not hasattr(module, name):
+            continue
+        callback = getattr(module, name, None)
+        if not callable(callback) or inspect.iscoroutinefunction(callback):
+            raise TypeError(f"app.py needs a synchronous {name} callback")
+        inspect.signature(callback).bind(*([None] * count))
     return module
+
+
+def run_controller(host, state, state_path, app_path, metadata):
+    """Commit a generation only after restoring a private JSON state snapshot."""
+    live_path = app_path.parent / "build/live.json"
+    # Publish the connection before executing application code. A broken
+    # first restore must leave an addressable host and a live repair loop.
+    app = stamp = None
+    saved = json.dumps(state, sort_keys=True)
+    save(live_path, metadata)
+    failed_stamp, attempts, next_check = None, 0, 0.0
+
+    def report(key, message):
+        if metadata.get(key, "") != message:
+            metadata[key] = message
+            save(live_path, metadata)
+            if message:
+                print(f"{key}: {message}", file=sys.stderr, flush=True)
+
+    def commit(value):
+        nonlocal saved
+        encoded = json.dumps(value, sort_keys=True)
+        if app is None or encoded != saved:
+            save(state_path, value)
+            saved = encoded
+
+    while host.process.poll() is None:
+        try:
+            event = host.pop_event(lambda event: True, timeout=.1) if next_check else None
+        except TimeoutError:
+            event = None
+        if event and app is not None:
+            try:
+                if event.get("event") == "sceneReloaded":
+                    getattr(app, "on_scene_reloaded", app.restore)(host, state)
+                else:
+                    app.handle(host, state, event)
+                commit(state)
+                report("controllerError", "")
+            except Exception as error:
+                state.clear()
+                state.update(json.loads(saved))
+                report("controllerError", str(error))
+
+        now = time.monotonic()
+        if now < next_check:
+            continue
+        next_check = now + .1
+        try:
+            info = app_path.stat()
+        except OSError as error:
+            # Editors may unlink and replace the file in separate operations.
+            if app is None:
+                report("reloadError", str(error))
+            continue
+        current = (info.st_mtime_ns, info.st_size)
+        if current == stamp:
+            failed_stamp, attempts = None, 0
+            report("reloadError", "")
+            continue
+        if current != failed_stamp:
+            attempts = 0
+        elif attempts >= 3:
+            continue
+
+        candidate = None
+        try:
+            candidate = load_app(app_path)
+            trial = json.loads(saved)
+            candidate.restore(host, trial)
+            commit(trial)
+        except Exception as error:
+            failed_stamp, attempts = current, attempts + 1
+            next_check = time.monotonic() + .15
+            if candidate is not None and app is not None:
+                # Restore the previous projection after a partially applied UI.
+                try:
+                    app.restore(host, json.loads(saved))
+                except Exception as restore_error:
+                    report("controllerError", str(restore_error))
+            report("reloadError", str(error))
+            continue
+        state.clear()
+        state.update(trial)
+        app, stamp = candidate, current
+        metadata.update(generation=metadata["generation"] + 1, reloadError="", controllerError="")
+        save(live_path, metadata)
 
 
 def main(project: Path) -> int:
@@ -162,19 +256,30 @@ def main(project: Path) -> int:
             "disposable minimized runs; refusing to close the live host")
     output = project / "build"
     output.mkdir(exist_ok=True)
+    # A second runner must not subscribe to the same actions and write the
+    # same state independently. The OS releases this lock on controller loss.
+    with (output / "controller.lock").open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise LiveWorkflowViolation(
+                f"{project.name} already has a controller. Use build/live.json to inspect it."
+            ) from error
+        return run_project(project, output, args)
+
+
+def run_project(project, output, args):
     state_dir = args.state_dir or output
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / "state.json"
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     app_path = project / "app.py"
-    app = load_app(app_path)
-    stamp = app_path.stat().st_mtime_ns
-    failed_stamp = None
-    failed_attempts = 0
-    retry_at = 0.0
-    max_reload_attempts = 3
-    reload_retry_delay = 0.15
-    generation, reload_error = 1, ""
     existing, existing_metadata = attach_existing(output)
     owned = False
     if existing is not None:
@@ -216,71 +321,16 @@ def main(project: Path) -> int:
         owned = True
         attached = False
     metadata = dict(controllerPid=os.getpid(), hostPid=host_pid, port=port,
-                    executable=executable, generation=generation, reloadError=reload_error)
+                    executable=executable, generation=0, reloadError="", controllerError="")
     try:
         status = host.request("status")
         if status["renderer"] != "Vulkan":
             raise RuntimeError("Host renderer fallback: " + status.get("rendererFallbackReason", "unknown"))
-        app.restore(host, state)
-        saved = json.dumps(state, sort_keys=True)
-        save(output / "live.json", metadata)
         print(f"{'Attached to' if attached else 'Running'} {project.name}; "
               f"host PID {host_pid}", flush=True)
-        while host.process.poll() is None:
-            try:
-                event = host.pop_event(lambda event: True, timeout=.2)
-            except TimeoutError:
-                event = None
-            if event:
-                if event.get("event") == "sceneReloaded":
-                    try:
-                        hook = getattr(app, "on_scene_reloaded", None)
-                        if hook is not None:
-                            hook(host, state)
-                        else:
-                            app.restore(host, state)
-                    except Exception as error:
-                        print(f"Application scene reload restore failed: {error}", file=sys.stderr, flush=True)
-                else:
-                    app.handle(host, state, event)
-                current_state = json.dumps(state, sort_keys=True)
-                if current_state != saved:
-                    save(state_path, state)
-                    saved = current_state
-            current = app_path.stat().st_mtime_ns
-            if current != stamp:
-                should_attempt = True
-                if failed_stamp == current:
-                    if failed_attempts >= max_reload_attempts or time.monotonic() < retry_at:
-                        should_attempt = False
-                if should_attempt:
-                    try:
-                        candidate = load_app(app_path)
-                        candidate.restore(host, state)
-                        app, generation, reload_error = candidate, generation + 1, ""
-                        stamp = current
-                        failed_stamp = None
-                        failed_attempts = 0
-                        metadata.update(generation=generation, reloadError=reload_error)
-                        save(output / "live.json", metadata)
-                    except Exception as error:
-                        if failed_stamp != current:
-                            failed_stamp = current
-                            failed_attempts = 0
-                        failed_attempts += 1
-                        retry_at = time.monotonic() + reload_retry_delay
-                        message = str(error)
-                        if message != reload_error:
-                            reload_error = message
-                            metadata.update(generation=generation, reloadError=reload_error)
-                            save(output / "live.json", metadata)
-                            print(f"Application reload retained the last good version: {error}", file=sys.stderr, flush=True)
+        run_controller(host, state, state_path, app_path, metadata)
     except KeyboardInterrupt:
         pass
     finally:
-        save(state_path, state)
-        try:
-            host.close(close_host=owned and args.close_host_on_exit)
-        except TypeError:
-            host.close()
+        host.close(close_host=owned and args.close_host_on_exit)
     return 0

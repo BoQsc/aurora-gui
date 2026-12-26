@@ -10,6 +10,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCHEMA = ROOT / "protocol" / "aurora-host.api.json"
 D_OUTPUT = ROOT / "generated" / "aurorahost" / "protocol.d"
+CORE_OUTPUT = ROOT.parent / "aurora-host-core/source/aurorahost/protocol.d"
 MD_OUTPUT = ROOT / "generated" / "api.md"
 
 
@@ -117,6 +118,13 @@ def render_markdown(schema: dict) -> str:
             lines.append(f"- `{field}`: {description}")
     lines += [
         "",
+        "## Scene actions",
+        "",
+        "`actions` maps action names to ordered arrays of steps. Each step names a",
+        "`command` and target `node`. Use `setText` with `text` or `from`, `setVisible`",
+        "with `visible`, `setEnabled` with `enabled`, `toggleVisible` or `focus`.",
+        "Steps run locally before the normal action callback and event.",
+        "",
         "## Commands",
         "",
         "| Command | Meaning |",
@@ -186,10 +194,10 @@ def check_files(files: dict[pathlib.Path, str]) -> int:
     problems: list[str] = []
     for target, content in files.items():
         if not target.is_file():
-            problems.append(f"missing: {target.relative_to(ROOT)}")
+            problems.append(f"missing: {target.relative_to(ROOT.parent)}")
             continue
         if target.read_text(encoding="utf-8") != content:
-            problems.append(f"stale: {target.relative_to(ROOT)}")
+            problems.append(f"stale: {target.relative_to(ROOT.parent)}")
     if problems:
         for problem in problems:
             print(problem, file=sys.stderr)
@@ -206,6 +214,9 @@ def main() -> int:
     args = parser.parse_args()
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     files = expected_files(schema)
+    # The CLI consumes the core copy. Keep the distributable reference in sync.
+    if args.output_root is None or args.check:
+        files[CORE_OUTPUT] = files[D_OUTPUT]
     if args.check:
         return check_files(files)
     write_files(files, args.output_root or ROOT)

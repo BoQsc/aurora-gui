@@ -29,10 +29,11 @@ def test_graph() -> None:
     closures = live_dev.target_closures()
     conversation = names(closures["conversation"])
     assert {"conversation_module.d", "store.d", "settings.d", "messages.d",
-            "ui_module_abi.d"} <= conversation, conversation
+            "ui_module_abi.d", "module_markdown.d", "transcript.d"} <= conversation, conversation
     assert "controller.d" not in conversation
     commands = names(closures["commands"])
-    assert commands == {"commands_module.d", "ui_module_abi.d"}, commands
+    assert commands == {"commands_module.d", "ui_module_abi.d",
+                        "module_runtime.d", "module_ui.d", "text_preview.d"}, commands
     controller = names(closures["controller"])
     assert {"plugin_entry.d", "plugin_main.d", "controller_main.d",
             "controller.d", "session.d", "http.d"} <= controller, controller
@@ -40,6 +41,8 @@ def test_graph() -> None:
     source = APP / "source"
     cases = {
         "conversation_module.d": ["conversation"],
+        "sessions_module.d": ["sessions"],
+        "opencodelite/rail.d": ["sessions"],
         "commands_module.d": ["commands"],
         "settings_module.d": ["settings"],
         "opencodelite/store.d": ["conversation", "sessions", "controller"],
@@ -61,6 +64,11 @@ def test_graph() -> None:
     targets, host_only = live_dev.affected([core / "ui_module_abi.d"])
     assert "conversation" in targets and "sessions" in targets, targets
     assert names(host_only) == {"ui_module_abi.d"}, host_only
+    targets, host_only = live_dev.affected([core / "module_ui.d"])
+    assert targets == ["conversation", "sessions", "commands", "settings"]
+    assert not host_only, host_only
+    targets, host_only = live_dev.affected([source / "opencodelite/pluginloader.d"])
+    assert "controller" in targets and names(host_only) == {"pluginloader.d"}
     targets, host_only = live_dev.affected([core / "scene.d"])
     assert names(host_only) == {"scene.d"}, host_only
 
@@ -80,6 +88,38 @@ def test_graph() -> None:
     assert names(host_only) == {"removed-module.d"}, host_only
 
 
+def test_incremental_imports() -> None:
+    roots = live_dev.WATCH_ROOTS
+    try:
+        with tempfile.TemporaryDirectory(prefix="lite-imports-") as directory:
+            folder = Path(directory).resolve()
+            live_dev.WATCH_ROOTS = (folder,)
+            main = folder / "main.d"
+            dep = folder / "dep.d"
+            dep.write_text("module dep;\n")
+            main.write_text("module main;\nimport dep;\n")
+            assert live_dev.closure([main], *live_dev.read_graph()) == {main, dep}
+            main.write_text("module main;\n")
+            assert live_dev.closure([main], *live_dev.read_graph()) == {main}
+            dep.unlink()
+            assert "dep" not in live_dev.read_graph()[0]
+            assert len(live_dev._imports) == 1
+    finally:
+        live_dev.WATCH_ROOTS = roots
+
+
+def test_activation_feedback() -> None:
+    original = live_dev.module_generation
+    try:
+        replies = iter([4, 4, 5, None])
+        live_dev.module_generation = lambda port, node, published=False: next(replies)
+        assert live_dev.activated_generation(1, "preview", 4) == 5
+        assert live_dev.activated_generation(1, "preview", 5) is None
+        assert live_dev.activated_generation(1, "preview", None) is None
+    finally:
+        live_dev.module_generation = original
+
+
 def test_changed_paths() -> None:
     previous = (("a.d", 1, 10), ("b.d", 2, 20))
     current = (("a.d", 1, 10), ("b.d", 3, 20), ("c.d", 4, 30))
@@ -93,7 +133,7 @@ def test_dispatch_paths() -> None:
     calls: list[bool] = []
     original = live_dev.build_module
     try:
-        live_dev.build_module = lambda probe: calls.append(probe) or (True, "")
+        live_dev.build_module = lambda probe, builds=None, on_start=None: calls.append(probe) or (True, "")
         ok = live_dev.run_build("auto", False, 0,
                                 [APP / "source" / "hostlite.d"])
         assert ok and not calls, (ok, calls)
@@ -103,7 +143,7 @@ def test_dispatch_paths() -> None:
         assert any(item.endswith("hostlite.d")
                    for item in document["host_rebuild"]), document
 
-        live_dev.build_module = lambda probe: (False, "synthetic failure")
+        live_dev.build_module = lambda probe, builds=None, on_start=None: (False, "synthetic failure")
         ok = live_dev.run_build("conversation", False, 0)
         assert ok is False
         document = json.loads(STATUS.read_text(encoding="utf-8"))
@@ -124,7 +164,7 @@ def test_watch_loop() -> None:
     probe.write_text("module probe;\n", encoding="utf-8")
     live_dev.WATCH_ROOTS = (folder,)
     live_dev.stale_targets = lambda: []
-    live_dev.run_build = lambda target, is_probe, port, changed=None: (
+    live_dev.run_build = lambda target, is_probe, port, changed=None, builds=None: (
         calls.append((target, [Path(path).name for path in (changed or [])]))
         or True)
     try:
@@ -188,7 +228,7 @@ def test_watch_startup_stale() -> None:
     live_dev.WATCH_ROOTS = (folder,)
     live_dev.stale_targets = lambda: ["commands"]
     live_dev.build_targets = (
-        lambda targets, label, probe, port, host_only=None:
+        lambda targets, label, probe, port, host_only=None, builds=None:
         calls.append((list(targets), label)) or True)
     try:
         result = live_dev.watch("auto", 0, poll=0.02, debounce=0.02,
@@ -254,6 +294,8 @@ def test_incremental_builds() -> None:
 
 def main() -> int:
     test_graph()
+    test_incremental_imports()
+    test_activation_feedback()
     test_changed_paths()
     test_dispatch_paths()
     test_watch_loop()

@@ -90,6 +90,7 @@ def main():
         meta_path = fixture / "build/live.json"
         meta = until(lambda: json.loads(meta_path.read_text()) if meta_path.exists() else None)
         port, pid = meta["port"], meta["hostPid"]
+        until(lambda: json.loads(meta_path.read_text())["generation"] == 1)
         assert request(port, "status")["renderer"] == "Vulkan"
         request(port, "restoreWindow")
         for width, height in ((800, 600), (1180, 780), (1920, 1040)):
@@ -118,8 +119,35 @@ def main():
         until(lambda: json.loads(meta_path.read_text()).get("reloadError"))
         assert json.loads(meta_path.read_text())["generation"] == 2
         assert text(port, "item-count") == "Reloaded 1"
-        (fixture / "app.py").write_text(original)
+        app_path = fixture / "app.py"
+        app_path.write_text(changed + """
+def restore(host, state):
+    state["items"] = 999
+    host.request("setText", node="item-count", text="partial change")
+    raise RuntimeError("restore failed")
+""")
+        until(lambda: json.loads(meta_path.read_text()).get("reloadError") == "restore failed")
+        assert text(port, "item-count") == "Reloaded 1"
+        assert json.loads(state_path.read_text())["items"] == 1
+        app_path.write_text(original + "\nhandle = None\n")
+        until(lambda: "handle" in json.loads(meta_path.read_text()).get("reloadError", ""))
+        assert json.loads(meta_path.read_text())["generation"] == 2
+        app_path.write_text(original + """
+def handle(host, state, event):
+    state["items"] = 999
+    raise RuntimeError("handler failed")
+""")
         until(lambda: json.loads(meta_path.read_text()).get("generation") == 3)
+        request(port, "trigger", node="add-item", action="add-item")
+        until(lambda: json.loads(meta_path.read_text()).get("controllerError") == "handler failed")
+        assert json.loads(state_path.read_text())["items"] == 1
+        app_path.unlink()
+        time.sleep(.25)
+        assert process.poll() is None
+        app_path.write_text(original)
+        until(lambda: json.loads(meta_path.read_text()).get("generation") == 4)
+        request(port, "trigger", node="add-item", action="add-item")
+        until(lambda: text(port, "item-count") == "2 items")
         assert json.loads(meta_path.read_text())["hostPid"] == pid
         assert request(port, "getText", node="workspace-notes")["text"] == "Preserved draft"
         selection = request(port, "getEditorState", node="workspace-notes")

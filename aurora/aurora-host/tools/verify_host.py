@@ -347,6 +347,7 @@ def main() -> int:
             control_png = temp / "control.png"
             control_env = os.environ.copy()
             control_env["AURORA_HOST_EXE"] = str(gui)
+            control_env["AURORA_HOST_BACKGROUND_TEST"] = "1"
             control = run(
                 [
                     sys.executable,
@@ -364,6 +365,9 @@ def main() -> int:
                 )
             verify_ppm(control_image)
 
+            run([sys.executable, "-B", str(ROOT / "tools/project_test.py"),
+                 "--host", str(gui)], env=control_env)
+
             inspector = run(
                 [
                     sys.executable,
@@ -380,6 +384,8 @@ def main() -> int:
                     + inspector.stdout
                 )
 
+            run([sys.executable, "-B", str(ROOT / "tools" / "live_module_build_test.py")],
+                env=control_env)
             module_test = run(
                 [
                     sys.executable,
@@ -564,6 +570,7 @@ def main() -> int:
     print("design system: tokens, presets, and portable components verified")
     print("control demo: click, tree update, and live screenshot verified")
     print("dev design inspector: presets, colors, and metrics edit live")
+    print("UI module incremental builds, dependency invalidation and superseded saves verified")
     print("UI module: generation swap, state, and failure rollback verified")
     print("editor control: text, state, selection, events, wrap, action, and screenshot verified")
     print("UI depth: menus, cascade submenu, tabs, toolbar, context menu, and pixels verified")

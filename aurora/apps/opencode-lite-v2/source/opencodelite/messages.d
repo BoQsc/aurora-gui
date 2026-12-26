@@ -1,7 +1,16 @@
 module opencodelite.messages;
 
-import std.string : indexOf, splitLines, strip;
-import std.conv : to;
+/// One stored turn. Content is the raw Markdown the user/model produced.
+struct LiteMessage
+{
+    string id;
+    string role;       // user, assistant, system
+    string timestamp;  // display timestamp
+    string content;
+    string reasoning;
+    string status;     // streaming, done, failed, stopped
+    string error;      // provider/detail text for failed turns
+}
 
 struct ChatMessage
 {
@@ -17,6 +26,9 @@ struct ChatMessage
 /// as a system message.
 ChatMessage[] parseTranscript(string transcript)
 {
+    import std.string : indexOf, splitLines, strip;
+    import std.conv : to;
+
     ChatMessage[] messages;
     ChatMessage current;
     current.role = "system";

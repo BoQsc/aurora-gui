@@ -116,7 +116,14 @@ Runtime
   Windows x64 with the system msvcrt.dll. No Visual C++ Redistributable is
   required; the package does not bundle a redistributable CRT.
 
+Double-click {EXECUTABLE} in a writable folder to start a scratchpad.
+Edit the source beside the preview. Live follows edits here and on disk.
+Choose Export scene to create a movable app folder. See PACKAGING.md for
+the included resources and the controller and DLL limits.
+
 Run from this directory
+  {EXECUTABLE} --dev
+  {EXECUTABLE} --export samples/image.scene.json --out ImagePreview
   {EXECUTABLE} --version
   {EXECUTABLE} --check samples/hello.scene.json
   {EXECUTABLE} --render samples/hello.scene.json --out out/hello.ppm
@@ -161,10 +168,7 @@ def write_metadata(stage: Path, version: str) -> None:
     )
 
 
-def stage_package(stage: Path, executable: Path, version: str) -> None:
-    copy_file(executable, stage / EXECUTABLE)
-    patch_executable_icon(stage / EXECUTABLE)
-    copy_file(ROOT / "PACKAGING.md", stage / "PACKAGING.md")
+def stage_licenses(stage: Path) -> None:
     copy_file(ROOT / "LICENSE", stage / "licenses" / "LICENSE")
     copy_file(ROOT / "LICENSE-CC0.txt", stage / "licenses" / "LICENSE-CC0.txt")
     copy_file(
@@ -192,6 +196,13 @@ def stage_package(stage: Path, executable: Path, version: str) -> None:
         stage / "licenses" / "aurora-standard" / "LICENSE-UNICODE.txt",
     )
     copy_file(dmd_license(), stage / "licenses" / "DMD-license.txt")
+
+
+def stage_package(stage: Path, executable: Path, version: str) -> None:
+    copy_file(executable, stage / EXECUTABLE)
+    patch_executable_icon(stage / EXECUTABLE)
+    copy_file(ROOT / "PACKAGING.md", stage / "PACKAGING.md")
+    stage_licenses(stage)
     shutil.copytree(ROOT / "samples", stage / "samples")
     (stage / "README.md").write_text(
         package_readme(version), encoding="utf-8", newline="\n"
@@ -210,6 +221,36 @@ def write_zip(stage: Path, target: Path) -> None:
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o100644 << 16
             archive.writestr(info, path.read_bytes())
+
+
+def package_native_app(target: Path, executable: Path, modules: list[Path], *,
+                       name: str, version: str, readme: str) -> Path:
+    """Stage an embedded-scene Windows app from an explicit list of artifacts."""
+    if not name or Path(name).name != name or name in (".", "..") or ":" in name:
+        raise PackagingError("Expected a single application name")
+    if executable.suffix.lower() != ".exe" or any(
+            path.suffix.lower() != ".dll" for path in modules):
+        raise PackagingError("Expected a Windows executable and DLL sidecars")
+    if len({path.name.casefold() for path in modules}) != len(modules):
+        raise PackagingError("Duplicate module filename")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as temp:
+        stage = Path(temp) / name
+        entry = name + ".exe"
+        copy_file(executable, stage / entry)
+        for path in modules:
+            copy_file(path, stage / path.name)
+        stage_licenses(stage)
+        metadata = dict(name=name, version=version, platform="windows-x64",
+                        executable=entry, modules=[path.name for path in modules])
+        (stage / "package.json").write_text(json.dumps(metadata, indent=2) + "\n",
+                                           encoding="utf-8", newline="\n")
+        (stage / "README.md").write_text(readme, encoding="utf-8", newline="\n")
+        write_manifest(stage)
+        archive = Path(temp) / "app.zip"
+        write_zip(stage, archive)
+        archive.replace(target)
+    return target
 
 
 def main() -> int:

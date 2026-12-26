@@ -2,17 +2,106 @@ module aurorahost.tcp_control;
 
 import aurorahost.control : ControlServer;
 import core.sync.mutex : Mutex;
+import core.sync.condition : Condition;
+import core.time : msecs;
 import core.thread : Thread;
 import std.socket;
 import std.string : indexOf;
 
-/**
- * Loopback JSON-lines transport for the existing control command queue.
- *
- * Commands arrive on a socket and are queued exactly like stdin lines. Every
- * RESPONSE and EVENT is mirrored to connected clients, so the Python bridge is
- * no longer required to drive a host.
- */
+/// Keep blocking socket I/O off the UI thread. A stalled observer must
+/// neither stop the application nor accumulate an unbounded event backlog.
+private final class Peer
+{
+    Socket socket;
+    Thread writer;
+    private Mutex _mutex;
+    private Condition _ready;
+    private string[] _pending;
+    private size_t _bytes;
+    private bool _closing;
+
+    this(Socket client)
+    {
+        socket = client;
+        socket.setOption(SocketOptionLevel.TCP, SocketOption.TCP_NODELAY, 1);
+        socket.setOption(SocketOptionLevel.SOCKET, SocketOption.SNDTIMEO, 500.msecs);
+        _mutex = new Mutex();
+        _ready = new Condition(_mutex);
+        writer = new Thread(&sendLoop);
+        writer.isDaemon = true;
+        writer.start();
+    }
+
+    void post(string line)
+    {
+        synchronized (_mutex)
+        {
+            if (_closing)
+                return;
+            if (_bytes + line.length > 8 * 1024 * 1024 || _pending.length >= 4096)
+            {
+                _closing = true;
+                _pending = null;
+            }
+            else
+            {
+                _pending ~= line;
+                _bytes += line.length;
+            }
+            _ready.notify();
+        }
+    }
+
+    void finish()
+    {
+        synchronized (_mutex)
+        {
+            _closing = true;
+            _ready.notify();
+        }
+    }
+
+    private void sendLoop()
+    {
+        scope (exit)
+        {
+            finish();
+            socket.shutdown(SocketShutdown.BOTH);
+            socket.close();
+        }
+        try
+        {
+            while (true)
+            {
+                string[] batch;
+                synchronized (_mutex)
+                {
+                    while (!_closing && !_pending.length)
+                        _ready.wait();
+                    if (!_pending.length)
+                        return;
+                    batch = _pending;
+                    _pending = null;
+                    _bytes = 0;
+                }
+                foreach (line; batch)
+                {
+                    auto remaining = line ~ "\n";
+                    while (remaining.length)
+                    {
+                        const sent = socket.send(remaining);
+                        if (sent <= 0)
+                            return;
+                        remaining = remaining[cast(size_t) sent .. $];
+                    }
+                }
+            }
+        }
+        catch (Exception) {} // the peer disconnected
+    }
+}
+
+/// Loopback JSON lines. Events fan out, replies go only to the requester.
 class TcpControl
 {
     private ControlServer _server;
@@ -20,7 +109,7 @@ class TcpControl
     private TcpSocket _listener;
     private Thread _acceptThread;
 
-    private Socket[] _clients;
+    private Peer[] _clients;
     private Mutex _mutex;
     private bool _running;
 
@@ -50,15 +139,16 @@ class TcpControl
         _server.mirror(null);
         if (_listener !is null)
             _listener.close();
+        Peer[] clients;
         synchronized (_mutex)
         {
-            foreach (client; _clients)
-            {
-                try client.close();
-                catch (Exception) {}
-            }
-            _clients.length = 0;
+            clients = _clients;
+            _clients = null;
         }
+        foreach (client; clients)
+            client.finish();
+        foreach (client; clients)
+            client.writer.join(false); // flush a final close response
     }
 
     ushort port() const
@@ -79,37 +169,46 @@ class TcpControl
                     break;
                 continue;
             }
-            if (!_running)
+            try
             {
-                try client.close();
-                catch (Exception) {}
-                break;
+                synchronized (_mutex)
+                {
+                    if (!_running)
+                    {
+                        client.close();
+                        break;
+                    }
+                    auto peer = new Peer(client);
+                    _clients ~= peer;
+                    startClient(peer);
+                }
             }
-            synchronized (_mutex)
-                _clients ~= client;
-            startClient(client);
+            catch (Exception)
+                client.close();
         }
     }
 
-    private void startClient(Socket client)
+    private void startClient(Peer client)
     {
         auto worker = new Thread(delegate() { clientLoop(client); });
         worker.isDaemon = true;
         worker.start();
     }
 
-    private void clientLoop(Socket client)
+    private void clientLoop(Peer client)
     {
         char[4096] buffer;
-        string carry;
+        char[] carry;
         try
         {
             while (_running)
             {
-                const received = client.receive(buffer);
+                const received = client.socket.receive(buffer);
                 if (received <= 0)
                     break;
-                carry ~= buffer[0 .. cast(size_t) received].idup;
+                carry ~= buffer[0 .. cast(size_t) received];
+                if (carry.length > 8 * 1024 * 1024)
+                    break;
                 while (true)
                 {
                     const newline = carry.indexOf('\n');
@@ -121,7 +220,7 @@ class TcpControl
                         line = line[0 .. $ - 1];
                     if (line.length > 0)
                     {
-                        _server.submit(line.idup);
+                        _server.submit(line.idup, &client.post);
                     }
                 }
             }
@@ -130,7 +229,7 @@ class TcpControl
         removeClient(client);
     }
 
-    private void removeClient(Socket client)
+    private void removeClient(Peer client)
     {
         synchronized (_mutex)
         {
@@ -143,30 +242,13 @@ class TcpControl
                 }
             }
         }
-        try client.close();
-        catch (Exception) {}
+        client.finish();
     }
 
     private void broadcast(string line)
     {
-        const data = line ~ "\n";
         synchronized (_mutex)
-        {
-            size_t index = 0;
-            while (index < _clients.length)
-            {
-                try
-                {
-                    _clients[index].send(data);
-                    index++;
-                }
-                catch (Exception)
-                {
-                    try _clients[index].close();
-                    catch (Exception) {}
-                    _clients = _clients[0 .. index] ~ _clients[index + 1 .. $];
-                }
-            }
-        }
+            foreach (client; _clients)
+                client.post(line);
     }
 }

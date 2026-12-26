@@ -341,7 +341,7 @@ int main(string[] args)
         if (link is null)
             throw new Exception("could not connect to the host control port");
         auto view = new RemoteLiteView(link);
-        auto controller = new LiteController(view, loadSettings());
+        auto controller = new LiteController(view, loadSettings(), false);
         controller.refreshView();
         auto lastRefresh = MonoTime.currTime;
         while (!link.closed())

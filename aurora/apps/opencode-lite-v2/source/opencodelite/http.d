@@ -313,9 +313,18 @@ SseResult streamSse(string url, string headers, string body,
     while (!done && !cancellation.requested)
     {
         ubyte[4096] buffer;
-        DWORD read;
-        if (!WinHttpReadData(request, buffer.ptr, cast(DWORD) buffer.length,
-                &read))
+        // A synchronous full-buffer read can hold a short SSE delta until
+        // the next chunk or connection close. Consume only available bytes.
+        DWORD available, read;
+        if (!WinHttpQueryDataAvailable(request, &available))
+        {
+            if (GetLastError != ERROR_HANDLE_EOF)
+                result.error = winError("WinHttpQueryDataAvailable");
+            break;
+        }
+        if (!available || cancellation.requested) break;
+        if (available > buffer.length) available = cast(DWORD) buffer.length;
+        if (!WinHttpReadData(request, buffer.ptr, available, &read))
         {
             if (GetLastError == ERROR_HANDLE_EOF)
                 break;

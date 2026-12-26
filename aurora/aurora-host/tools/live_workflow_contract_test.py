@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import socket
 import subprocess
@@ -53,6 +54,36 @@ def write_json(path: Path, value: dict) -> None:
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(value, indent=2), encoding="utf-8")
     os.replace(temp, path)
+
+
+def check_control(host, port):
+    # A reply belongs to its submitting channel. Events still reach both.
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as observer:
+        observer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
+        with observer.makefile("rb") as stream:
+            observer.sendall(b'{"id":7,"command":"ping"}\n')
+            reply = stream.readline()
+            assert reply.startswith(b"RESPONSE ") and json.loads(reply[9:])["id"] == 7
+            before = host.request("status")
+            assert not select.select([observer], [], [], .15)[0], "cross-client reply"
+            host.request("click", node="hello")
+            event = stream.readline()
+            assert event.startswith(b"EVENT ") and json.loads(event[6:])["node"] == "hello", event
+            host.wait_event(lambda e: e.get("node") == "hello")
+            host.request("reload", ifChanged=True)
+            assert host.request("status")["sceneGeneration"] == before["sceneGeneration"]
+
+            # Leave more than a socket buffer's worth of replies unread.
+            # A synchronous broadcaster would now block the window thread.
+            host.request("setText", node="subtitle", text="x" * 8192)
+            observer.sendall(b'{"id":8,"command":"getText","node":"subtitle"}\n' * 256)
+            started = time.monotonic()
+            checks = host.request("status")["sceneChecks"]
+            for _ in range(50):
+                host.request("ping")
+            elapsed_checks = host.request("status")["sceneChecks"] - checks
+            assert elapsed_checks <= 2 + 10 * (time.monotonic() - started)
+            host.request("setText", node="subtitle", text="Ready")
 
 
 def main() -> int:
@@ -108,6 +139,7 @@ def main() -> int:
         status = host.request("status")
         assert status["renderer"] == "Vulkan", status
         host_pid = int(host.process.pid)
+        check_control(host, port)
         metadata = {
             "controllerPid": 0,
             "hostPid": host_pid,
@@ -159,13 +191,31 @@ def main() -> int:
             children.append(child)
             return child
 
-        # First controller attaches to the running host.
+        # Even the first candidate may be broken. Repair the source while
+        # attached, without creating an orphan host or committing its state.
+        source = project / "app.py"
+        working = source.read_text(encoding="utf-8")
+        source.write_text(working + """
+def restore(host, state):
+    state["attachCount"] = 900
+    raise RuntimeError("initial restore failed")
+""", encoding="utf-8")
         first = launch_controller()
         wait_until(
             lambda: read_json(live_path).get("controllerPid") == first.pid
             and read_json(live_path).get("hostPid") == host_pid,
             "first controller attach",
         )
+        wait_until(lambda: read_json(live_path).get("reloadError") == "initial restore failed",
+                   "initial error")
+        assert read_json(live_path)["generation"] == 0 and not (build / "state.json").exists()
+        source.write_text(working, encoding="utf-8")
+        wait_until(lambda: read_json(live_path)["generation"] == 1, "initial repair")
+        assert read_json(build / "state.json")["attachCount"] == 1
+        duplicate = launch_controller()
+        out, err = duplicate.communicate(timeout=10)
+        assert duplicate.returncode == 2 and "already has a controller" in err, (out, err)
+        assert first.poll() is None and read_json(live_path)["controllerPid"] == first.pid
         first.kill()
         first.wait(timeout=5)
         assert host.process.poll() is None, "host died when its controller was stopped"
@@ -175,10 +225,12 @@ def main() -> int:
         second = launch_controller()
         wait_until(
             lambda: read_json(live_path).get("controllerPid") == second.pid
+            and read_json(live_path).get("generation") == 1
             and read_json(live_path).get("hostPid") == host_pid,
             "second controller attached to same host",
         )
         assert host.process.poll() is None
+        assert read_json(build / "state.json")["attachCount"] == 2
         second.kill()
         second.wait(timeout=5)
         assert host.process.poll() is None

@@ -9,6 +9,7 @@ import aurorahost.scene : applyScene, describeScene, loadScene,
     NodeInfo, NodeRegistry, parseCanvasCommands, parseTabItems;
 import aurorahost.scene_icon : decodeIcon, sceneIconPath;
 import aurorahost.surface : SurfaceInfo;
+import aurorahost.ui_module : ModuleWidget;
 import aurora : ContextMenu, FileDialogMode, FileDialogOptions,
     FileDialogOverlay, FileDialogPanel, GuiWindow, Key, MouseButton, Point, Rect,
     Size, TextEditor, Theme, UiTestDriver, Widget, runFileDialogWindow,
@@ -30,6 +31,7 @@ import std.utf : toUTF8;
 private struct ControlCommand
 {
     string line;
+    void delegate(string) reply;
 }
 
 private enum TooltipDelayMicros = 550_000;
@@ -48,9 +50,19 @@ class ControlServer
     private Mutex _mutex;
     private void delegate() _wakeService;
     private ControlCommand[] _queue;
+    private struct ReloadRequest
+    {
+        long id;
+        string node;
+        ModuleWidget widget;
+        void delegate(string) reply;
+    }
+    private ReloadRequest[] _reloads;
+    private bool _servicingReloads;
     private Thread _reader;
     private bool _running = true;
     private void delegate(string) _mirror;
+    private void delegate(string) _reply;
     private bool _stdoutEnabled = true;
     private HostTooltip _tooltip;
     private string _tooltipNode;
@@ -70,6 +82,8 @@ class ControlServer
 
     void start()
     {
+        if (!_stdoutEnabled)
+            return;
         _reader = new Thread(delegate() { readLoop(); });
         _reader.isDaemon = true;
         _reader.start();
@@ -81,6 +95,7 @@ class ControlServer
      */
     void service(double)
     {
+        if (_reloads.length) serviceReloads();
         if (_window.root is null ||
             _window.root.topmostPopupSurface() !is null)
         {
@@ -162,7 +177,12 @@ class ControlServer
             _queue = [];
         }
         foreach (command; commands)
+        {
+            auto previous = _reply;
+            scope (exit) _reply = previous;
+            _reply = command.reply;
             handle(command.line);
+        }
     }
 
     void eventActivated(string id)
@@ -244,13 +264,13 @@ class ControlServer
         }
     }
 
-    private void enqueue(string line)
+    private void enqueue(string line, void delegate(string) reply = null)
     {
         bool notify;
         synchronized (_mutex)
         {
             notify = _queue.length == 0;
-            _queue ~= ControlCommand(line);
+            _queue ~= ControlCommand(line, reply);
         }
         // One wake per pending batch, shared by every transport. In particular,
         // loopback updates must not wait for an unrelated animation/timer tick.
@@ -259,12 +279,12 @@ class ControlServer
     }
 
     /** Accept a line from another transport, such as the loopback server. */
-    void submit(string line)
+    void submit(string line, void delegate(string) reply = null)
     {
-        enqueue(line);
+        enqueue(line, reply);
     }
 
-    /** Mirror every response and event to another transport. */
+    /** Publish events to all connected observers. */
     void mirror(void delegate(string) sink)
     {
         _mirror = sink;
@@ -280,6 +300,11 @@ class ControlServer
     {
         JSONValue encoded = JSONValue(payload);
         auto line = prefix ~ " " ~ toJSON(encoded);
+        if (prefix == "RESPONSE" && _reply !is null)
+        {
+            _reply(line);
+            return;
+        }
         if (_stdoutEnabled)
         {
             try
@@ -289,7 +314,7 @@ class ControlServer
             }
             catch (Exception) {}
         }
-        if (_mirror !is null)
+        if (prefix == "EVENT" && _mirror !is null)
             _mirror(line);
     }
 
@@ -560,7 +585,8 @@ class ControlServer
                     setMenu(requestId, document);
                     break;
                 case "reload":
-                    reload(requestId);
+                    const conditional = "ifChanged" in document.object;
+                    reload(requestId, conditional !is null && (*conditional).type == JSONType.true_);
                     break;
                 case "getBounds":
                     getBounds(requestId, document);
@@ -725,6 +751,10 @@ class ControlServer
         extra["resizePreparationFallbackReason"] = JSONValue(
             _window.resizePreparationFallbackReason());
         extra["nodes"] = JSONValue(cast(long) _registry.length());
+        extra["scenePath"] = JSONValue(_registry.scenePath);
+        extra["sceneGeneration"] = JSONValue(cast(long) _registry.sceneGeneration);
+        extra["sceneChecks"] = JSONValue(cast(long) _registry.sceneChecks);
+        extra["reloadError"] = JSONValue(_registry.reloadError);
         extra["cursor"] = JSONValue(cast(long) _window.pointerCursor());
 
         JSONValue[string] window;
@@ -1313,20 +1343,28 @@ class ControlServer
         respond(id, true, null, extra);
     }
 
-    private void reload(long id)
+    private void reload(long id, bool ifChanged)
     {
         try
         {
-            const scene = loadScene(_scenePath);
             hideTooltip();
-            applyScene(_window, scene, _registry);
-            _registry.notifySceneReloaded();
+            string description;
+            if (_registry.reloadFromDisk !is null)
+                description = _registry.reloadFromDisk(ifChanged);
+            else
+            {
+                const scene = loadScene(_scenePath);
+                applyScene(_window, scene, _registry);
+                _registry.notifySceneReloaded();
+                description = describeScene(scene);
+            }
             JSONValue[string] extra;
-            extra["scene"] = JSONValue(describeScene(scene));
+            extra["scene"] = JSONValue(description);
             respond(id, true, null, extra);
         }
         catch (Exception error)
         {
+            _registry.reloadError = error.msg;
             respond(id, false, error.msg);
         }
     }
@@ -1349,34 +1387,64 @@ class ControlServer
     {
         const node = requireString(document, "node");
         enforce(_registry.isModule(node), "node is not a UI module");
+        if ("published" in document.object && document["published"].type == JSONType.true_)
+            _registry.moduleWidget(node).publicationHint(_wakeService);
+        reportModule(id, node);
+    }
+
+    private void reportModule(long id, string node)
+    {
         const state = _registry.moduleState(node);
+        auto widget = _registry.moduleWidget(node);
         JSONValue[string] extra;
         extra["node"] = JSONValue(node);
-        extra["generation"] = JSONValue(
-            cast(long) _registry.moduleGeneration(node));
+        extra["generation"] = JSONValue(widget.generation);
         extra["state"] = JSONValue(state);
+        extra["prepareMicros"] = JSONValue(widget.prepareMicros);
+        extra["commitMicros"] = JSONValue(widget.commitMicros);
+        extra["watchedReload"] = JSONValue(widget.watchedReload);
+        extra["reusedFile"] = JSONValue(widget.reusedFile);
+        const popup = widget.popupBounds();
+        if (!popup.empty()) extra["popupRect"] = rectValue(popup);
         respond(id, true, null, extra);
     }
 
     private void moduleReload(long id, JSONValue document)
     {
         const node = requireString(document, "node");
-        enforce(_registry.isModule(node), "node is not a UI module");
-        const ok = _registry.reloadModule(node);
-        const error = _registry.moduleError(node);
-        if (!ok)
+        auto widget = _registry.moduleWidget(node);
+        enforce(widget !is null, "node is not a UI module");
+        widget.requestReload(_wakeService);
+        _reloads ~= ReloadRequest(id, node, widget, _reply);
+    }
+
+    // Preserve the requesting transport until the real swap or rejection.
+    // Other control connections and rendering stay live during preparation.
+    private void serviceReloads()
+    {
+        // Initialization and shutdown can re-enter service via a modal loop.
+        if (_servicingReloads) return;
+        _servicingReloads = true;
+        scope (exit) _servicingReloads = false;
+        foreach_reverse (i; 0 .. _reloads.length)
         {
-            respond(id, false, error.length > 0 ? error
-                : "UI module reload failed");
-            return;
+            auto request = _reloads[i];
+            bool loaded;
+            const attached = request.widget is _registry.moduleWidget(request.node);
+            if (attached && !request.widget.serviceReload(loaded)) continue;
+            _reloads[i] = _reloads[$ - 1];
+            _reloads[$ - 1] = ReloadRequest.init;
+            _reloads = _reloads[0 .. $ - 1];
+            auto previous = _reply;
+            scope (exit) _reply = previous;
+            _reply = request.reply;
+            if (!attached)
+                respond(request.id, false, "UI module detached during reload");
+            else if (!loaded)
+                respond(request.id, false, request.widget.lastError);
+            else
+                reportModule(request.id, request.node);
         }
-        const state = _registry.moduleState(node);
-        JSONValue[string] extra;
-        extra["node"] = JSONValue(node);
-        extra["generation"] = JSONValue(
-            cast(long) _registry.moduleGeneration(node));
-        extra["state"] = JSONValue(state);
-        respond(id, true, null, extra);
     }
 
     private void getTabs(long id, JSONValue document)

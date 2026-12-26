@@ -1,13 +1,17 @@
 """Application state and actions. Windowing and UI rendering belong to the host."""
 
 
+def show_count(host, state):
+    count = state.get("items", 0)
+    host.request("setText", node="item-count", text=f"{count} item" + ("s" if count != 1 else ""))
+
+
 def restore(host, state):
     for node in ("workspace-name", "workspace-notes"):
         if node in state:
             if host.request("getText", node=node)["text"] != state[node]:
                 host.request("setText", node=node, text=state[node], notify=False)
-    count = state.get("items", 0)
-    host.request("setText", node="item-count", text=f"{count} item" + ("s" if count != 1 else ""))
+    show_count(host, state)
 
 
 def handle(host, state, event):
@@ -16,5 +20,4 @@ def handle(host, state, event):
         state[node] = host.request("getText", node=node)["text"]
     if event.get("event") == "action" and event.get("action") == "add-item":
         state["items"] = state.get("items", 0) + 1
-        count = state["items"]
-        host.request("setText", node="item-count", text=f"{count} item" + ("s" if count != 1 else ""))
+        show_count(host, state)

@@ -22,7 +22,7 @@
               {"type": "label", "text": "Workspace name", "height": 24, "textColor": "$text"},
               {"id": "workspace-name", "type": "textField", "height": 36, "text": "Untitled workspace", "events": ["change"]},
               {"type": "label", "text": "Notes", "height": 24, "textColor": "$text"},
-              {"id": "workspace-notes", "type": "textArea", "flex": 1, "events": ["change", "cursor"]},
+              {"id": "workspace-notes", "type": "textArea", "flex": 1, "events": ["change"]},
               {
                 "type": "row", "height": 36, "spacing": 16,
                 "children": [

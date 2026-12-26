@@ -11,8 +11,7 @@ module owned_dialog_module;
 
 import aurorahost.ui_module_abi;
 
-import core.runtime : rt_init;
-import core.memory : GC;
+import aurorahost.module_runtime : initializeModuleRuntime, retireModuleRuntime;
 import core.sys.windows.windows;
 import core.sys.windows.wingdi;
 
@@ -1335,16 +1334,12 @@ export extern(C) int aurora_ui_module_init(const(HostApi)* host)
     if (host !is null) _host = cast(HostApi) (*host);
     if (!_runtimeReady)
     {
-        if (rt_init() == 0)
+        if (!initializeModuleRuntime())
         {
             moduleLog("owned-dialog: rt_init failed");
             return 1;
         }
         _runtimeReady = true;
-        // Module DLLs are never unloaded by the host generation-swap ABI.
-        // Avoid a second GC in the host process collecting across the module
-        // boundary; allocations stay valid for the lifetime of this generation.
-        GC.disable();
     }
     _classReady = false;
     _className = null;
@@ -1381,11 +1376,20 @@ export extern(C) void aurora_ui_module_shutdown()
     if (_classReady && _className.length > 0)
     {
         auto classZ = zW(_className);
-        UnregisterClassW(classZ.ptr, GetModuleHandleW(null));
-        _classReady = false;
+        if (UnregisterClassW(classZ.ptr, GetModuleHandleW(null)))
+            _classReady = false;
     }
     _shuttingDown = false;
     _open = false;
+}
+
+// The registered class owns a WndProc in this image. Windows refuses to
+// unregister it if a window is still alive. Keep the image in that case.
+export extern(C) int aurora_module_retire()
+{
+    if (_classReady) return 0;
+    _runtimeReady = false;
+    return retireModuleRuntime();
 }
 
 private void processCommand(string text)

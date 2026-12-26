@@ -278,7 +278,10 @@ def main() -> int:
         # EXE or disturb the running host.
         if not live_preflight():
             return 1
-        run([DUB, "build", "--config=plugin", f"--compiler={COMPILER}"])
+        from tools.live_dev import build_controller
+        ok, error = build_controller()
+        if not ok:
+            raise RuntimeError(error)
         build_conversation_module()
         build_sessions_module()
         build_commands_module()
@@ -313,6 +316,7 @@ def main() -> int:
     else:
         print("controller is running; using the current executable for tests.",
               flush=True)
+    run([PYTHON, "-B", "tools/row_layout_test.py"])
     run([PYTHON, "-B", "tests/run_live_dev_targets_test.py"])
     run([PYTHON, "-B", "tests/run_run_live_watch_test.py"])
     run([PYTHON, "-B", "tests/run_verify_guard_test.py"])
@@ -325,6 +329,8 @@ def main() -> int:
         run([PYTHON, "-B", "tests/run_sessions_module_test.py"])
         run([PYTHON, "-B", "tests/run_commands_module_test.py"])
         run([PYTHON, "-B", "tests/run_settings_module_test.py"])
+        run([PYTHON, "-B", "tests/run_plugin_bridge_test.py"])
+        run([PYTHON, "-B", "tests/run_showcase_test.py", "--check-controller", "--check-popups"])
         run([PYTHON, "-B", "tests/run_ui_standards_test.py"])
         run([PYTHON, "-B", "tests/run_visual_standards_test.py"])
     run([DUB, "build", "--config=host-cli", f"--compiler={COMPILER}"])
@@ -387,6 +393,9 @@ def main() -> int:
     if unexpected:
         raise RuntimeError("Lite has unexpected imports: " + ", ".join(unexpected))
 
+    run([PYTHON, "-B", "tools/package_lite.py"])
+    run([PYTHON, "-B", "tests/run_showcase_test.py", "--check-popups",
+         "--package", str(APP / "build" / "Aurora-OpenCode-Lite-windows-x64.zip")])
     startup = warm_startup_ms()
     median = statistics.median(startup)
     # The host plus the reloadable conversation module generation is measured;

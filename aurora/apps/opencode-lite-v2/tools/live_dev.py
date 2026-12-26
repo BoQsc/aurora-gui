@@ -22,13 +22,18 @@ import json
 import os
 import pathlib
 import re
-import socket
 import subprocess
 import sys
 import time
+import tempfile
 
 APP = pathlib.Path(__file__).resolve().parents[1]
 AURORA = APP.parents[1]
+sys.path.insert(0, str(AURORA / "aurora-host/tools"))
+from live_files import change_waiter, source_stamp, staging
+from host_session import WatchConnection
+from build_ui_module import LiveModuleBuilder, Superseded, build_batch, prewarm, build_module as compile_module
+
 CORE = AURORA / "aurora-host-core"
 BUILD = APP / "build"
 MODULE = BUILD / "conversation.dll"
@@ -40,7 +45,6 @@ STATUS = BUILD / "live-status.json"
 SCENE = APP / "assets" / "lite.scene.json"
 DUB = os.environ.get("DUB", "dub")
 COMPILER = os.environ.get("DC", "dmd")
-PYTHON = sys.executable
 
 FRAMEWORK_ROOTS = (
     AURORA / "aurora-d" / "source",
@@ -71,17 +75,7 @@ IMPORT_PATTERN = re.compile(
 
 
 def stamp() -> tuple:
-    values = []
-    for root in WATCH_ROOTS:
-        if not root.is_dir():
-            continue
-        for path in sorted(root.rglob("*.d")):
-            try:
-                stat = path.stat()
-            except OSError:
-                continue
-            values.append((str(path), stat.st_mtime_ns, stat.st_size))
-    return tuple(values)
+    return source_stamp(WATCH_ROOTS)
 
 
 def changed_paths(previous: tuple, current: tuple) -> list[pathlib.Path]:
@@ -97,31 +91,37 @@ def changed_paths(previous: tuple, current: tuple) -> list[pathlib.Path]:
     return changed
 
 
-def read_graph() -> tuple[dict[str, pathlib.Path],
+# Retain only the current revision of each file, including its import edges.
+_imports = {}
+
+
+def read_graph(snapshot=None) -> tuple[dict[str, pathlib.Path],
                           dict[pathlib.Path, set[str]]]:
-    files = []
-    for root in WATCH_ROOTS:
-        if root.is_dir():
-            files.extend(sorted(root.rglob("*.d")))
     by_module: dict[str, pathlib.Path] = {}
-    texts: dict[pathlib.Path, str] = {}
-    for path in files:
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        resolved = path.resolve()
-        texts[resolved] = text
-        match = MODULE_PATTERN.search(text)
-        if match:
-            by_module[match.group(1)] = resolved
     edges: dict[pathlib.Path, set[str]] = {}
-    for resolved, text in texts.items():
-        deps: set[str] = set()
-        for match in IMPORT_PATTERN.finditer(text):
-            for name in match.group(1).split(","):
-                deps.add(name.strip())
+    current = {}
+    if snapshot is None:
+        snapshot = stamp()
+    for filename, modified, size in snapshot:
+        key = (filename, modified, size)
+        entry = _imports.get(key)
+        if entry is None:
+            path = pathlib.Path(filename)
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            module = MODULE_PATTERN.search(text)
+            deps = {name.strip() for match in IMPORT_PATTERN.finditer(text)
+                    for name in match.group(1).split(",")}
+            entry = path.resolve(), module.group(1) if module else None, deps
+        current[key] = entry
+        resolved, name, deps = entry
+        if name:
+            by_module[name] = resolved
         edges[resolved] = deps
+    _imports.clear()
+    _imports.update(current)
     return by_module, edges
 
 
@@ -142,8 +142,8 @@ def closure(entries: list[pathlib.Path],
     return seen
 
 
-def target_closures() -> dict[str, set[pathlib.Path]]:
-    by_module, edges = read_graph()
+def target_closures(graph=None) -> dict[str, set[pathlib.Path]]:
+    by_module, edges = graph or read_graph()
     closures: dict[str, set[pathlib.Path]] = {}
     for target, entries in TARGET_ENTRIES.items():
         paths = [APP / "source" / entry for entry in entries]
@@ -160,9 +160,11 @@ def _is_within(path: pathlib.Path, root: pathlib.Path) -> bool:
         return False
 
 
-def affected(changed: list[pathlib.Path]) -> tuple[list[str],
+def affected(changed: list[pathlib.Path], graph=None) -> tuple[list[str],
                                                    list[pathlib.Path]]:
-    closures = target_closures()
+    graph = graph or read_graph()
+    closures = target_closures(graph)
+    host_files = closure([APP / "source" / "hostlite.d"], *graph)
     matched_targets: set[str] = set()
     host_only: list[pathlib.Path] = []
     for path in changed:
@@ -177,11 +179,11 @@ def affected(changed: list[pathlib.Path]) -> tuple[list[str],
             # safe rebuild of every live target surfaces any broken imports.
             matched_targets.update(TARGET_ORDER)
         if any(_is_within(resolved, root) for root in WATCH_ROOTS):
-            # Host-core and framework code is also compiled into the host
-            # executable, so a change there needs a host relink even when a
-            # live target (the controller plugin) is rebuilt too.
-            if not matched or any(
-                    _is_within(resolved, root) for root in HOST_ROOTS):
+            # Popup and module-only helpers live entirely in replaceable DLLs.
+            # The plugin loader itself runs inside the executable.
+            if (not matched or resolved.name == "pluginloader.d" or
+                    (resolved in host_files and any(
+                        _is_within(resolved, root) for root in HOST_ROOTS))):
                 host_only.append(resolved)
     targets = [target for target in TARGET_ORDER if target in matched_targets]
     return targets, host_only
@@ -243,37 +245,19 @@ def write_status(state: str, target: str, error: str = "",
             time.sleep(0.05)
 
 
-def control(port: int, command: str, **fields) -> dict | None:
-    if port == 0:
-        return None
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.5) as sock:
-            payload = {"id": 1, "command": command}
-            payload.update(fields)
-            sock.sendall((json.dumps(payload) + "\n").encode())
-            buffer = b""
-            for line in sock.makefile("rb"):
-                buffer += line
-                while b"\n" in buffer:
-                    raw, buffer = buffer.split(b"\n", 1)
-                    text = raw.decode(errors="replace")
-                    if text.startswith("EVENT "):
-                        continue
-                    if text.startswith("RESPONSE "):
-                        return json.loads(text[9:])
-                    if text:
-                        return json.loads(text)
-    except OSError:
-        return None
-    return None
+def control(port: int | WatchConnection, command: str, **fields) -> dict | None:
+    if isinstance(port, WatchConnection):
+        return port.request(command, **fields)
+    with WatchConnection(port) as client:
+        return client.request(command, **fields)
 
 
 def status_label(port: int, text: str) -> None:
     control(port, "setText", node="live-status", text=text)
 
 
-def module_generation(port: int, node: str) -> int | None:
-    response = control(port, "moduleState", node=node)
+def module_generation(port: int, node: str, published=False) -> int | None:
+    response = control(port, "moduleState", node=node, published=published)
     if response and response.get("ok"):
         generation = response.get("generation")
         if isinstance(generation, int):
@@ -281,75 +265,81 @@ def module_generation(port: int, node: str) -> int | None:
     return None
 
 
-def build_module(probe: bool) -> tuple[bool, str]:
-    command = [PYTHON, "-B", "tools/build_conversation_module.py",
-               "--out", str(MODULE)]
-    if probe:
-        command.append("--probe")
+def activated_generation(port: int, node: str, previous: int | None) -> int | None:
+    """An atomic publish completes before the host's asynchronous reload."""
+    if previous is None:
+        return None
+    deadline = time.monotonic() + .5
+    hint = True
+    while True:
+        current = module_generation(port, node, published=hint)
+        hint = False
+        if current is None or current > previous:
+            return current
+        if time.monotonic() >= deadline:
+            return None  # hidden or busy widget, never advertise a stale number
+        time.sleep(.015)
+
+
+class WatchBuilds:
+    """Keep the current import graph and one support object per live widget."""
+
+    def __init__(self, directory: str, snapshot):
+        self.directory = pathlib.Path(directory)
+        self.snapshot = snapshot
+        self.graph = read_graph(snapshot)
+        self.builders = {}
+
+    def builder(self, target: str, flags: tuple[str, ...]) -> LiveModuleBuilder:
+        source = (APP / "source" / TARGET_ENTRIES[target][0]).resolve()
+        modules, edges = self.graph
+        imports = tuple(sorted({modules[name] for name in edges.get(source, ())
+                                if name in modules}))
+        current = self.builders.get(target)
+        if current is None or current.imports != imports or current.flags != flags:
+            current = LiveModuleBuilder(self.directory / target, source, imports, *flags)
+            self.builders[target] = current
+        return current
+
+
+def build_widget(target: str, *flags: str, builds=None, on_start=None) -> tuple[bool, str]:
     try:
-        completed = subprocess.run(command, cwd=APP, capture_output=True,
-                                   text=True, timeout=300)
-    except Exception as error:
+        if builds is None:
+            compile_module(APP / "source" / TARGET_ENTRIES[target][0],
+                           TARGET_ARTIFACTS[target], *flags)
+        else:
+            builds.builder(target, flags).build(TARGET_ARTIFACTS[target], on_start=on_start)
+        return True, ""
+    except Superseded:
+        raise
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         return False, str(error)
-    if completed.returncode != 0:
-        return False, (completed.stdout + completed.stderr).strip()[-3000:]
-    return True, ""
+
+
+def build_module(probe: bool, builds=None, on_start=None) -> tuple[bool, str]:
+    flags = ["-version=ConversationProbe"] if probe else []
+    return build_widget("conversation", *flags, builds=builds, on_start=on_start)
 
 
 def build_controller() -> tuple[bool, str]:
     try:
-        completed = subprocess.run(
-            [DUB, "build", "--config=plugin", f"--compiler={COMPILER}"],
-            cwd=APP, capture_output=True, text=True, timeout=900)
+        with staging(CONTROLLER) as candidate:
+            completed = subprocess.run(
+                [DUB, "build", "--config=plugin", f"--compiler={COMPILER}",
+                 f"--dest={candidate.parent}"],
+                cwd=APP, capture_output=True, text=True, timeout=900)
+            if completed.returncode != 0:
+                raise RuntimeError((completed.stdout + completed.stderr).strip()[-3000:])
+            # DUB preserves the configured targetPath below --dest.
+            (candidate.parent / "build" / candidate.name).replace(candidate)
     except Exception as error:
         return False, str(error)
-    if completed.returncode != 0:
-        return False, (completed.stdout + completed.stderr).strip()[-3000:]
-    return True, ""
-
-
-def build_sessions() -> tuple[bool, str]:
-    try:
-        completed = subprocess.run(
-            [PYTHON, "-B", "tools/build_sessions_module.py",
-             "--out", str(SESSIONS)],
-            cwd=APP, capture_output=True, text=True, timeout=300)
-    except Exception as error:
-        return False, str(error)
-    if completed.returncode != 0:
-        return False, (completed.stdout + completed.stderr).strip()[-3000:]
-    return True, ""
-
-
-def build_commands() -> tuple[bool, str]:
-    try:
-        completed = subprocess.run(
-            [PYTHON, "-B", "tools/build_commands_module.py",
-             "--out", str(COMMANDS)],
-            cwd=APP, capture_output=True, text=True, timeout=300)
-    except Exception as error:
-        return False, str(error)
-    if completed.returncode != 0:
-        return False, (completed.stdout + completed.stderr).strip()[-3000:]
-    return True, ""
-
-
-def build_settings() -> tuple[bool, str]:
-    try:
-        completed = subprocess.run(
-            [PYTHON, "-B", "tools/build_settings_module.py",
-             "--out", str(SETTINGS)],
-            cwd=APP, capture_output=True, text=True, timeout=300)
-    except Exception as error:
-        return False, str(error)
-    if completed.returncode != 0:
-        return False, (completed.stdout + completed.stderr).strip()[-3000:]
     return True, ""
 
 
 def build_targets(targets: list[str], target_label: str, probe: bool,
                   port: int,
-                  host_only: list[pathlib.Path] | None = None) -> bool:
+                  host_only: list[pathlib.Path] | None = None, builds=None) -> bool:
     host_only = host_only or []
     if host_only:
         names = ", ".join(path.name for path in host_only[:6])
@@ -357,24 +347,41 @@ def build_targets(targets: list[str], target_label: str, probe: bool,
 
     write_status("building", target_label, targets=targets,
                  host_rebuild=[str(path) for path in host_only])
-    status_label(port, "live · building")
+    before = rail_before = None
+
+    def snapshot():
+        nonlocal before, rail_before
+        status_label(port, "live · building")
+        if "conversation" in targets:
+            before = module_generation(port, "conversation-widget")
+        if "sessions" in targets:
+            rail_before = module_generation(port, "session-list")
+
+    overlap = builds is not None and any(name != "controller" for name in targets)
+    if not overlap:
+        snapshot()
     errors = []
-    if "conversation" in targets:
-        ok, error = build_module(probe)
-        if not ok:
-            errors.append("conversation: " + error)
-    if "sessions" in targets:
-        ok, error = build_sessions()
-        if not ok:
-            errors.append("sessions: " + error)
-    if "commands" in targets:
-        ok, error = build_commands()
-        if not ok:
-            errors.append("commands: " + error)
-    if "settings" in targets:
-        ok, error = build_settings()
-        if not ok:
-            errors.append("settings: " + error)
+    widgets = [name for name in targets if name != "controller"]
+    if builds is not None and len(widgets) > 1:
+        jobs = []
+        for name in widgets:
+            flags = ("-version=ConversationProbe",) if probe and name == "conversation" else ()
+            jobs.append((builds.builder(name, flags), TARGET_ARTIFACTS[name]))
+        try:
+            build_batch(jobs, on_start=snapshot, is_current=lambda: stamp() == builds.snapshot)
+        except Superseded:
+            raise
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            errors.append(str(error))
+    else:
+        for name in widgets:
+            callback = snapshot if overlap else None
+            if name == "conversation":
+                ok, error = build_module(probe, builds, callback)
+            else:
+                ok, error = build_widget(name, builds=builds, on_start=callback)
+            if not ok:
+                errors.append(f"{name}: {error}")
     if "controller" in targets:
         ok, error = build_controller()
         if not ok:
@@ -387,10 +394,8 @@ def build_targets(targets: list[str], target_label: str, probe: bool,
         print("[live] build failed:\n" + message, file=sys.stderr)
         return False
 
-    generation = module_generation(port, "conversation-widget") \
-        if "conversation" in targets else None
-    sessions_generation = module_generation(port, "session-list") \
-        if "sessions" in targets else None
+    generation = activated_generation(port, "conversation-widget", before)
+    sessions_generation = activated_generation(port, "session-list", rail_before)
     write_status("live", target_label, "", generation, sessions_generation,
                  targets=targets,
                  host_rebuild=[str(path) for path in host_only])
@@ -420,12 +425,12 @@ def build_targets(targets: list[str], target_label: str, probe: bool,
 
 
 def run_build(target: str, probe: bool, port: int,
-              changed: list[pathlib.Path] | None = None) -> bool:
+              changed: list[pathlib.Path] | None = None, builds=None) -> bool:
     if target == "auto" and changed is None:
         target = "all"
     host_only: list[pathlib.Path] = []
     if target == "auto":
-        targets, host_only = affected(changed or [])
+        targets, host_only = affected(changed or [], builds.graph if builds else None)
         if not targets:
             if host_only:
                 names = ", ".join(path.name for path in host_only[:6])
@@ -442,7 +447,7 @@ def run_build(target: str, probe: bool, port: int,
     else:
         targets = [target]
         target_label = target
-    return build_targets(targets, target_label, probe, port, host_only)
+    return build_targets(targets, target_label, probe, port, host_only, builds)
 
 
 def scene_stamp(path: pathlib.Path):
@@ -461,7 +466,7 @@ def reload_scene(port: int, path: pathlib.Path,
         return None
     last = "scene reload failed"
     for _ in range(attempts):
-        response = control(port, "reload")
+        response = control(port, "reload", ifChanged=True)
         if response is None:
             return None
         if response.get("ok"):
@@ -492,9 +497,9 @@ def handle_scene_change(port: int, path: pathlib.Path) -> None:
 
 
 def watch(target: str, port: int, probe: bool = False,
-          poll: float = 0.25, debounce: float = 0.25,
+          poll: float = 0.25, debounce: float = 0.008,
           seconds: float = 0.0,
-          scene: str | pathlib.Path | None = None) -> int:
+          scene: str | pathlib.Path | None = None, *, ready=None, stop=None) -> int:
     scene_path = pathlib.Path(scene) if scene else SCENE
     if not scene_path.is_absolute():
         scene_path = APP / scene_path
@@ -509,27 +514,52 @@ def watch(target: str, port: int, probe: bool = False,
               "artifacts for an attached or later host", flush=True)
     print(f"[live] watching {APP / 'source'}, {CORE / 'source'}, framework "
           f"sources, and {scene_path.name} (target={target})", flush=True)
-    stale = stale_targets() if target == "auto" else []
-    if stale:
-        print(f"[live] rebuilding stale targets: {', '.join(stale)}",
-              flush=True)
-        build_targets(stale, ",".join(stale), probe, port)
-    while deadline is None or time.monotonic() < deadline:
-        time.sleep(poll)
-        current = stamp()
-        current_scene = scene_stamp(scene_path)
-        if current == previous and current_scene == previous_scene:
-            continue
-        time.sleep(debounce)
-        current = stamp()
-        current_scene = scene_stamp(scene_path)
-        if current != previous:
-            changed = changed_paths(previous, current)
-            previous = current
-            run_build(target, probe, port, changed)
-        if current_scene != previous_scene:
-            previous_scene = current_scene
-            handle_scene_change(port, scene_path)
+    with WatchConnection(port) as client, tempfile.TemporaryDirectory(prefix="aurora-objects-") as directory, \
+            change_waiter((*WATCH_ROOTS, scene_path.parent)) as wait:
+        builds = WatchBuilds(directory, previous)
+        stale = stale_targets() if target == "auto" else []
+        if stale:
+            print(f"[live] rebuilding stale targets: {', '.join(stale)}", flush=True)
+            try:
+                build_targets(stale, ",".join(stale), probe, client, builds=builds)
+            except Superseded:
+                pass  # the loop will pick up the newer save
+        # Both visible views are commonly edited together. Popup widgets
+        # stay lazy unless explicitly targeted.
+        if target != "controller" and APP / "source" in WATCH_ROOTS:
+            names = ("conversation", "sessions") if target in ("auto", "all") else (target,)
+            prewarm([builds.builder(name, ("-version=ConversationProbe",)
+                                    if probe and name == "conversation" else ())
+                     for name in names])
+        if ready is not None:
+            ready(builds)
+        retry = False
+        while deadline is None or time.monotonic() < deadline:
+            if stop is not None and stop.is_set():
+                break
+            if not retry:
+                wait(poll)
+            retry = False
+            current = stamp()
+            current_scene = scene_stamp(scene_path)
+            if current == previous and current_scene == previous_scene:
+                continue
+            time.sleep(debounce)
+            current = stamp()
+            current_scene = scene_stamp(scene_path)
+            if current != previous:
+                changed = changed_paths(previous, current)
+                builds.snapshot = current
+                builds.graph = read_graph(current)
+                try:
+                    run_build(target, probe, client, changed, builds=builds)
+                except Superseded:
+                    retry = True
+                    continue
+                previous = current
+            if current_scene != previous_scene:
+                previous_scene = current_scene
+                handle_scene_change(client, scene_path)
     return 0
 
 
@@ -548,7 +578,7 @@ def main() -> int:
     parser.add_argument("--scene", default=str(SCENE),
                         help="scene file watched for live reload feedback")
     parser.add_argument("--poll", type=float, default=0.25)
-    parser.add_argument("--debounce", type=float, default=0.25)
+    parser.add_argument("--debounce", type=float, default=0.008)
     parser.add_argument("--probe", action="store_true",
                         help="build the visual live-swap probe marker")
     parser.add_argument("--changed", action="append", default=[],

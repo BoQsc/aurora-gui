@@ -12,9 +12,16 @@ python -B aurora/apps/my-app/run.py
 Normal launches show the app. The runner builds an optimized, source-fingerprinted shared
 host when needed, without overwriting a running binary. Edit `scene.json` or
 `app.py`: both reload with the same host PID and preserved application state.
-An invalid application edit retains the last good version and logs its error;
-implementation messages do not replace product chrome. Core host changes take
-one controlled restart; they are not described as an in-process hot reload.
+One controller owns each project. Generation zero means the controller is
+waiting for a successful initial restore. Fix a failed first edit in place.
+A candidate must provide synchronous
+`restore(host, state)` and `handle(host, state, event)` functions. Its restore
+runs with a copy of the saved JSON state. If it fails, the runner retains
+the previous code and asks it to restore the view. A handler exception
+rolls back the JSON state. External effects cannot be undone. Inspect
+`reloadError`, `controllerError` and `generation` in `build/live.json`.
+Native runtime changes require a planned restart. The runner refuses
+to replace a live host.
 
 The starter includes native editable fields and one example action. Replace
 these with product content. Persisted state and live-process diagnostics live

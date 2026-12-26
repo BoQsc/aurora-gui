@@ -496,6 +496,12 @@ final class TextLayoutEngine
     // and every layout option, so hash collisions cannot return a wrong layout.
     private LayoutCacheEntry[][ulong] _layoutCache;
     private size_t _cachedLayoutCount;
+    // Keep only the current long wrapped label across measure/paint calls.
+    // A growing document must never occupy a history of cache entries.
+    private TextLayout _wrappedLabel;
+    private TextLayoutOptions _wrappedOptions;
+    private bool _simpleParagraph;
+    private bool _paintOnly;
 
     this(FontCollection uiFonts = null, FontCollection monospaceFonts = null)
     {
@@ -521,6 +527,8 @@ final class TextLayoutEngine
     {
         _layoutCache = null;
         _cachedLayoutCount = 0;
+        _wrappedLabel = null;
+        _wrappedOptions = TextLayoutOptions.init;
     }
 
     /** Cache short, unwrapped interface strings across repaint-only frames. */
@@ -579,8 +587,43 @@ final class TextLayoutEngine
     TextLayout layoutCachedIfFits(const(dchar)[] text,
         TextLayoutOptions options = TextLayoutOptions())
     {
-        if (!options.wrap || text.length > maxCachedTextLength)
-            return layoutCached(text, options);
+        return cachedLabel(text, options, false);
+    }
+
+    /// The returned layout is borrowed until the next layout request.
+    /// Use only for synchronous measure/draw calls that retain no arrays.
+    TextLayout layoutForPaint(const(dchar)[] text, TextLayoutOptions options)
+    {
+        return cachedLabel(text, options, true);
+    }
+
+    private TextLayout cachedLabel(const(dchar)[] text, TextLayoutOptions options,
+        bool paintOnly)
+    {
+        if (!options.wrap) return layoutCached(text, options);
+        if (text.length > maxCachedTextLength)
+        {
+            if (text.length > 32 * 1024) return layout(text, options);
+            if (_wrappedLabel !is null && options == _wrappedOptions &&
+                _wrappedLabel.text == text)
+            {
+                if (!paintOnly) _paintOnly = false; // a caller may now retain it
+                return _wrappedLabel;
+            }
+            const extending = _wrappedLabel !is null && _paintOnly == paintOnly &&
+                options == _wrappedOptions &&
+                _wrappedLabel.text.length < text.length &&
+                _wrappedLabel.text == text[0 .. _wrappedLabel.text.length];
+            const simple = extending ?
+                (_simpleParagraph && simpleLTR(text[_wrappedLabel.text.length .. $])) :
+                simpleLTR(text);
+            auto next = extending && simple ? extendWrapped(text, options) : null;
+            if (next is null) next = layout(text, options);
+            _paintOnly = paintOnly;
+            _simpleParagraph = simple;
+            _wrappedOptions = options;
+            return _wrappedLabel = next;
+        }
         auto singleLineOptions = options;
         singleLineOptions.wrap = false;
         singleLineOptions.maxWidth = 0;
@@ -589,6 +632,82 @@ final class TextLayoutEngine
             (options.maxWidth <= 0 || singleLine.width <= options.maxWidth))
             return singleLine;
         return layout(text, options);
+    }
+
+    private static bool simpleLTR(const(dchar)[] text)
+    {
+        import aurora.text.unicode.properties : graphemeBreak, GraphemeBreak;
+        foreach (ch; text)
+        {
+            if (ch >= ' ' && ch <= '~') continue;
+            if (graphemeBreak(ch) != GraphemeBreak.other) return false;
+            const cls = bidiClass(ch);
+            if (cls != BidiClass.l && cls != BidiClass.en &&
+                cls != BidiClass.on && cls != BidiClass.ws) return false;
+            const sc = script(ch);
+            if (sc != Script.common && sc != Script.latin && sc != Script.han &&
+                sc != Script.greek && sc != Script.cyrillic &&
+                sc != Script.katakana && sc != Script.hiragana) return false;
+        }
+        return true;
+    }
+
+    // The host measures, then paints, an append-only reply repeatedly. Keep
+    // completed visual lines immutable. Reflow the last two lines with one
+    // extra line of shaping context, falling back on a changed break. Only
+    // simple LTR paragraphs qualify: bidi, combining marks, joiners, controls
+    // and contextual scripts need the original paragraph analysis.
+    private TextLayout extendWrapped(const(dchar)[] text, TextLayoutOptions options)
+    {
+        auto old = _wrappedLabel;
+        if (old.lines.length < 5 || options.pixelSize < 1 || options.tabSpaces < 1 ||
+            options.paragraphDirection == ParagraphDirection.rightToLeft)
+            return null;
+
+        const cut = old.lines.length - 2;
+        const start = old.lines[cut - 1].logicalStart;
+        const boundary = old.lines[cut].logicalStart;
+        if (old.text.length - boundary < 32) return null;
+        // Common punctuation inherits the script of preceding characters.
+        // Require a known script before the first retained soft break.
+        bool hasScript;
+        foreach (ch; text[start .. boundary])
+            if (script(ch) != Script.common) { hasScript = true; break; }
+        if (!hasScript) return null;
+        auto paragraph = prepareParagraph(text, start, text.length, text.length, options);
+        auto ranges = breakParagraph(paragraph, options);
+        if (ranges.length < 2 || paragraph.clusters[ranges[1][0]].start != boundary)
+            return null;
+
+        auto next = new TextLayout(text);
+        // A fresh object also drops the previous visibility index.
+        next.lines = old.lines[0 .. cut];
+        next.runs = old.runs[0 .. old.lines[cut].runStart];
+        next.glyphs = old.glyphs[0 .. old.lines[cut].glyphStart];
+        size_t clusters = old.visualClusters.length, carets = old.carets.length;
+        while (clusters && old.visualClusters[clusters - 1].lineIndex >= cut) --clusters;
+        while (carets && old.carets[carets - 1].lineIndex >= cut) --carets;
+        next.visualClusters = old.visualClusters[0 .. clusters];
+        next.carets = old.carets[0 .. carets];
+        if (_paintOnly)
+        {
+            // Only the synchronous paint path has exclusive ownership.
+            // Retained layouts use normal copy-on-append and stay immutable.
+            _wrappedLabel = null;
+            assumeSafeAppend(next.lines);
+            assumeSafeAppend(next.runs);
+            assumeSafeAppend(next.glyphs);
+            assumeSafeAppend(next.visualClusters);
+            assumeSafeAppend(next.carets);
+        }
+        next.pixelSize = options.pixelSize;
+        double y = old.lines[cut].y;
+        foreach (range; ranges[1 .. $])
+            buildLine(next, text, paragraph, range[0], range[1], y, options);
+        next.height = y;
+        foreach (line; next.lines) next.width = max(next.width, line.width);
+        normalizeCarets(next, carets);
+        return next;
     }
 
     private static ulong hashCacheKey(LayoutCacheKey key)
@@ -1067,16 +1186,19 @@ final class TextLayoutEngine
     {
         size_t[] result;
         if (runs.length == 0) return result;
+        if (runs.length == 1) return [cast(size_t) 0];
+        // Alternating fallback fonts can produce one run per cluster.
+        // Index them once instead of scanning the entire line per character.
+        auto runAt = new size_t[clusters.length];
+        foreach (index, run; runs)
+            runAt[run.firstCluster .. run.endCluster] = index;
         auto order = reorderLine(text, paragraph, lineStart, lineEnd);
         foreach (logical; order)
         {
             const global = paragraph.start + logical;
             const cluster = findCluster(clusters, global, 0, clusters.length);
             if (cluster >= clusters.length) continue;
-            size_t runIndex;
-            foreach (i, run; runs)
-                if (cluster >= run.firstCluster && cluster < run.endCluster)
-                { runIndex = i; break; }
+            const runIndex = runAt[cluster];
             if (result.length == 0 || result[$ - 1] != runIndex)
                 result ~= runIndex;
         }
@@ -1186,6 +1308,13 @@ final class TextLayoutEngine
         while (end < clusters.length && clusters[end].start < glyph.clusterEnd)
             ++end;
         const count = max(cast(size_t) 1, end - first);
+        if (count == 1)
+        {
+            const edge = origin + glyph.advanceX;
+            clusters[first].xMin = min(clusters[first].xMin, min(origin, edge));
+            clusters[first].xMax = max(clusters[first].xMax, max(origin, edge));
+            return;
+        }
         double[] physical;
         physical ~= origin;
         auto ligature = shaper.ligatureCarets(glyph.glyphIndex, pixelSize);
@@ -1198,8 +1327,6 @@ final class TextLayoutEngine
                 physical ~= origin + glyph.advanceX * cast(double) i / count;
         physical ~= origin + glyph.advanceX;
         physical.sort();
-        // Remove accidental duplicate final entries from count==1 construction.
-        while (physical.length > count + 1) physical.length = physical.length - 1;
         foreach (i; 0 .. count)
         {
             const logical = rtl ? count - 1 - i : i;
@@ -1272,21 +1399,21 @@ final class TextLayoutEngine
         }
     }
 
-    private static void normalizeCarets(TextLayout layout)
+    private static void normalizeCarets(TextLayout layout, size_t prefix = 0)
     {
         // buildLine already emits line-major physical order.  Do not sort here:
         // equal-x logical states at a bidi boundary have a meaningful crossing
         // order inherited from the adjacent visual clusters.
-        CaretPosition[] unique;
-        foreach (caret; layout.carets)
+        size_t count = prefix;
+        foreach (caret; layout.carets[prefix .. $])
         {
-            if (unique.length && unique[$ - 1].logicalIndex == caret.logicalIndex &&
-                unique[$ - 1].lineIndex == caret.lineIndex &&
-                abs(unique[$ - 1].x - caret.x) < 0.01)
+            if (count && layout.carets[count - 1].logicalIndex == caret.logicalIndex &&
+                layout.carets[count - 1].lineIndex == caret.lineIndex &&
+                abs(layout.carets[count - 1].x - caret.x) < 0.01)
                 continue;
-            unique ~= caret;
+            layout.carets[count++] = caret;
         }
-        layout.carets = unique;
+        layout.carets = layout.carets[0 .. count];
     }
 }
 
@@ -1322,6 +1449,46 @@ unittest
     auto wideLabel = engine.layoutCachedIfFits("Paste or reference code"d, wrappedOptions);
     wrappedOptions.maxWidth = 500;
     assert(wideLabel is engine.layoutCachedIfFits("Paste or reference code"d, wrappedOptions));
+
+    // Streaming measure and paint reuse one layout. Every append, including
+    // switching to contextual text, must match a cold layout at the same width.
+    dstring stream;
+    foreach (i; 0 .. 64) stream ~= "<42:\u754c\U0001f30d>"d;
+    wrappedOptions.maxWidth = 370;
+    auto first = engine.layoutCachedIfFits(stream, wrappedOptions);
+    auto saved = first.glyphs.dup;
+    foreach (suffix; ["<43:\u754c\U0001f30d>"d, " abc office"d, "\u0301"d,
+        "\u05d0\u05d1"d, "\nnext"d])
+    {
+        stream ~= suffix;
+        auto warm = engine.layoutCachedIfFits(stream, wrappedOptions);
+        auto cold = engine.layout(stream, wrappedOptions);
+        assert(warm is engine.layoutCachedIfFits(stream, wrappedOptions));
+        assert(warm.lines == cold.lines && warm.glyphs == cold.glyphs);
+        assert(warm.visualClusters == cold.visualClusters && warm.carets == cold.carets);
+        assert(warm.runs == cold.runs && warm.measuredSize == cold.measuredSize);
+        assert(first.glyphs == saved);
+    }
+    dstring growing;
+    foreach (i; 0 .. 64) growing ~= "<42:\u754c\U0001f30d>"d;
+    foreach (i; 0 .. 12)
+    {
+        auto painted = engine.layoutForPaint(growing, wrappedOptions);
+        auto cold = engine.layout(growing, wrappedOptions);
+        assert(painted.lines == cold.lines && painted.glyphs == cold.glyphs);
+        assert(painted.visualClusters == cold.visualClusters && painted.carets == cold.carets);
+        assert(painted.runs == cold.runs && painted.measuredSize == cold.measuredSize);
+        growing ~= " new text"d;
+    }
+    auto borrowed = engine.layoutForPaint(growing, wrappedOptions);
+    auto retained = engine.layoutCachedIfFits(growing, wrappedOptions);
+    auto frozen = retained.glyphs.dup;
+    engine.layoutForPaint(growing ~ " appended"d, wrappedOptions);
+    assert(borrowed is retained && retained.glyphs == frozen);
+
+    auto beforeClear = engine.layoutCachedIfFits(stream, wrappedOptions);
+    engine.clearLayoutCache();
+    assert(beforeClear !is engine.layoutCachedIfFits(stream, wrappedOptions));
 
     auto latin = engine.layout("office A\u0301"d, options);
     assert(latin.lines.length == 1);

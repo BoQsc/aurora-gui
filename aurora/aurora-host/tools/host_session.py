@@ -20,12 +20,13 @@ class LiveWorkflowViolation(RuntimeError):
 
 
 class Host:
-    def __init__(self, scene: Path, exe: Path = EXE, watch: bool = False,
+    def __init__(self, scene: Path | None, exe: Path = EXE, watch: bool = False,
                  minimized: bool = True, extra_args: tuple[str, ...] = (),
-                 disposable: bool = True) -> None:
+                 disposable: bool = True, dev: bool = False) -> None:
         self.exe = exe
         self.disposable = bool(disposable)
-        arguments = [str(exe), "--run", str(scene), "--control"]
+        entry = ["--app"] if scene is None else ["--dev" if dev else "--run", str(scene)]
+        arguments = [str(exe), *entry, "--control"]
         if disposable:
             arguments.append("--allow-termination")
         if watch:
@@ -47,8 +48,7 @@ class Host:
         self.lines: queue.Queue[str] = queue.Queue()
         self.events: list[dict] = []
         self.errors: list[str] = []
-        # stdout and TCP observers share the host's response broadcast. Give
-        # this client its own JSON-safe ID range and ignore foreign responses.
+        # Also work with earlier runtimes that broadcast replies to observers.
         self.next_id = int.from_bytes(os.urandom(4), "big") << 20
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._read_err, daemon=True).start()
@@ -184,7 +184,8 @@ class AttachedHost:
     """
 
     def __init__(self, port: int, executable: Path | str | None = None,
-                 host_pid: int = 0, timeout: float = 5.0) -> None:
+                 host_pid: int = 0, timeout: float = 5.0, *, capture_events: bool = True) -> None:
+        self._capture_events = capture_events
         self.port = int(port)
         self.exe = Path(executable) if executable else None
         self.host_pid = int(host_pid or 0)
@@ -203,6 +204,8 @@ class AttachedHost:
     def _read(self) -> None:
         try:
             for line in self._reader:
+                if not self._capture_events and line.startswith("EVENT "):
+                    continue
                 self.lines.put(line.rstrip("\r\n"))
         except Exception:
             pass
@@ -236,11 +239,7 @@ class AttachedHost:
         self.next_id += 1
         request_id = self.next_id
         payload = {"id": request_id, "command": command, **fields}
-        self._writer.write(json.dumps(payload, ensure_ascii=False) + "\n")
-        self._writer.flush()
-        response = self.read()
-        while response.get("id") != request_id:
-            response = self.read()
+        response = self.exchange(payload)
         if not response.get("ok"):
             raise RuntimeError(f"{command} failed: {response.get('error')}")
         return response
@@ -289,6 +288,15 @@ class AttachedHost:
             elif line:
                 self.errors.append(line)
 
+    def exchange(self, payload: dict, timeout: float = 5.0) -> dict:
+        """One sequential protocol exchange, including a possible error reply."""
+        self._writer.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        self._writer.flush()
+        response = self.read(timeout)
+        while response.get("id") != payload["id"]:
+            response = self.read(timeout)
+        return response
+
     def close(self, close_host: bool = False) -> None:
         if close_host:
             raise LiveWorkflowViolation(
@@ -307,6 +315,40 @@ class AttachedHost:
             self._socket.close()
         except OSError:
             pass
+
+
+class WatchConnection:
+    """One bounded, reconnectable control connection for a long-lived watcher."""
+
+    def __init__(self, port: int):
+        self.port = port
+        self.host = None
+        self.serial = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        if self.host is not None:
+            self.host.close()
+            self.host = None
+
+    def request(self, command, **fields):
+        if not self.port:
+            return None
+        try:
+            if self.host is None or self.host.process.poll() is not None:
+                self.close()
+                self.host = AttachedHost(self.port, timeout=.5, capture_events=False)
+            self.serial += 1
+            return self.host.exchange(dict(id=self.serial, command=command, **fields), timeout=.5)
+        except OSError:
+            # Drop a timed-out channel. Never replay a possibly applied command.
+            self.close()
+            return None
 
 
 def read_ppm(path: Path) -> tuple[int, int, bytes]:

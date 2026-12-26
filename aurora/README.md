@@ -41,6 +41,12 @@ Why this layout:
 
 ## Start with aurora-host
 
+For a first design, open `aurora-host.exe --dev` in a writable folder.
+Type a title in the preview and press Enter. Edit the same scene in the
+source panel or your editor. **Export scene** creates a Windows folder you
+can move and run. See [the live workflow](aurora-host/LIVE-BUILDING.md)
+and [the Host improvement plan and measurements](HOST-ROADMAP.md).
+
 The canonical application starter is [`apps/host-template`](apps/host-template/README.md).
 Generate native, reflowing UI and a live application controller:
 

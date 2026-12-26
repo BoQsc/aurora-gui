@@ -19,8 +19,9 @@ import aurorahost.surface : SurfaceInfo, SurfaceSpec, SurfaceWidget;
 import aurorahost.ui_module : ModuleWidget;
 import aurorahost.protocol : MaxSceneDepth, MaxSceneNodes, NodeTypes,
     MaxCanvasCommands, MaxInputEvents, MaxSurfacePixels, SchemaVersion;
+import aurorahost.scene_actions : SceneActions, parseActions;
 import aurorahost.scene_icon : decodeSceneIcon, sceneIconPath;
-import std.algorithm : canFind, max;
+import std.algorithm : canFind, max, startsWith;
 import std.conv : to;
 import std.exception : enforce;
 import std.file : readText;
@@ -319,6 +320,7 @@ class NodeRegistry
     private bool[string] _assignedTexts;
     private string[string] _tooltips;
     private string[string] _actions;
+    private SceneActions _localActions;
     private bool[string] _quiet;
     private string[] _order;
     private bool[string] _allowTextClip;
@@ -372,8 +374,15 @@ class NodeRegistry
     void delegate(string) onActivate;
     void delegate(string node, string action) onAction;
     void delegate(HostEvent) onEvent;
+    /// Optional development shell around the application tree.
+    Widget delegate(Widget root, int minimumWidth) presentRoot;
     void delegate() onAfterApply;
     void delegate() onSceneReloaded;
+    string delegate(bool ifChanged) reloadFromDisk;
+    string scenePath;
+    string reloadError;
+    ulong sceneGeneration;
+    ulong sceneChecks;
     void delegate(double) onService;
 
     void reset()
@@ -495,6 +504,13 @@ class NodeRegistry
     {
         auto found = id in _widgets;
         return found is null ? null : *found;
+    }
+
+    void disposeModules()
+    {
+        foreach (widget; _widgets)
+            if (auto component = cast(ModuleWidget) widget)
+                component.dispose();
     }
 
     ModuleWidget moduleWidget(string id)
@@ -1421,6 +1437,9 @@ class NodeRegistry
 
     void dispatchAction(string node, string action)
     {
+        if (auto steps = action in _localActions)
+            foreach (ref step; *steps)
+                step.run(this);
         if (onAction !is null)
         {
             try
@@ -1432,6 +1451,8 @@ class NodeRegistry
 
     void notifySceneReloaded()
     {
+        ++sceneGeneration;
+        reloadError = null;
         if (onSceneReloaded !is null)
         {
             try
@@ -1675,6 +1696,7 @@ struct Scene
     SceneThemeOverrides themeOverrides;
     SceneDesign design;
     SceneNode root;
+    SceneActions actions;
 }
 
 private bool hasField(JSONValue object, string key)
@@ -1762,6 +1784,7 @@ private bool isSceneField(string name)
         case "window":
         case "themeOverrides":
         case "design":
+        case "actions":
         case "root":
             return true;
         default:
@@ -2249,6 +2272,7 @@ private SceneNode parseNode(JSONValue value, ref int count, int depth,
     SceneNode node;
     node.id = readString(value, "id", fallbackId, label);
     enforce(node.id.length > 0, label ~ ".id must not be empty");
+    enforce(!node.id.startsWith("aurora.dev."), label ~ ".id is reserved by the developer panel");
     node.type = readString(value, "type", "", label);
     enforce(node.type.length > 0, label ~ ".type is required");
     enforce(NodeTypes.canFind(node.type),
@@ -2454,7 +2478,13 @@ private SceneNode parseNode(JSONValue value, ref int count, int depth,
 
 Scene loadScene(string path)
 {
-    const JSONValue document = parseJSON(readText(path));
+    return parseScene(readText(path), path);
+}
+
+/// Parse in memory, resolving relative assets against the intended project path.
+Scene parseScene(string source, string path)
+{
+    const JSONValue document = parseJSON(source);
     enforce(document.type == JSONType.object, "scene root must be an object");
     foreach (name, ignored; document.object)
         enforce(isSceneField(name),
@@ -2522,15 +2552,17 @@ Scene loadScene(string path)
     scene.root = parseNode(*rootValue, count, 0, "scene.root", "root",
         scene.assetBase);
     applySceneDesign(scene);
-    bool[string] ids;
+    string[string] ids;
     validateUniqueIds(scene.root, ids);
+    if (auto actions = "actions" in document.object)
+        scene.actions = parseActions(*actions, ids);
     return scene;
 }
 
-private void validateUniqueIds(const SceneNode node, ref bool[string] seen)
+private void validateUniqueIds(const SceneNode node, ref string[string] seen)
 {
     enforce((node.id in seen) is null, "duplicate node id: " ~ node.id);
-    seen[node.id] = true;
+    seen[node.id] = node.type;
     foreach (child; node.children)
         validateUniqueIds(child, seen);
 }
@@ -2847,288 +2879,52 @@ private ContextMenuItem[] buildCommandItems(NodeRegistry registry, string selfId
 
 Widget buildWidget(const SceneNode node, NodeRegistry registry)
 {
-    switch (node.type)
+    return reconcileWidget(node, registry, null, null);
+}
+
+private Widget createComponent(const SceneNode node, NodeRegistry registry)
+{
+    return registry.components.create(node.component,
+        ComponentContext(registry.window, registry.assetBase,
+            delegate(string action) { registry.dispatchAction(node.id, action); },
+            registry.iconImage, registry.palette,
+            delegate Color(string value) { return registry.designColor(value); },
+            delegate int(string value) { return registry.designMetric(value); }),
+        node.props);
+}
+
+// Factories can reject props or tokens. Resolve every replacement before
+// resetting the registry, mutating retained widgets or publishing a file.
+private void prepareComponents(const SceneNode node, NodeRegistry registry,
+    ref Widget[string] prepared, bool newProject, bool designChanged = false)
+{
+    const styled = node.component == "host.card" || node.component == "host.stat" ||
+        node.component == "host.badge" || node.component == "host.divider";
+    if (node.type == "component" && (newProject || (designChanged && styled) ||
+        registry.type(node.id) != "component" ||
+        !registry.matchesComponentSignature(node.id, node.component, toJSON(node.props))))
+        prepared[node.id] = createComponent(node, registry);
+    foreach (child; node.children)
+        prepareComponents(child, registry, prepared, newProject, designChanged);
+}
+
+/// Validate the stock host's component properties without changing a live view.
+/// Notepad accepts optional strings and only constructs with a native window.
+void validateComponents(const Scene scene)
+{
+    auto registry = new NodeRegistry();
+    registry.assetBase = scene.assetBase;
+    registry.palette = themeWithOverrides(scene);
+    registry.design = copySceneDesign(scene.design);
+    registry.iconImage = cast(RgbaImage) scene.window.iconImage;
+    void validate(const SceneNode node)
     {
-        case "column":
-        {
-            auto column = new VBox(node.spacing, Insets(node.padding));
-            applyPanelChrome(column, node);
-            applyHints(column, node);
-            registry.registerNode(node.id, node.type, column, node.text);
-            foreach (child; node.children)
-                column.add(buildWidget(child, registry));
-            return column;
-        }
-        case "row":
-        {
-            auto row = new HBox(node.spacing, Insets(node.padding));
-            if (node.height == 0)
-                row.layoutHints().preferredHeight = 44;
-            applyPanelChrome(row, node);
-            applyHints(row, node);
-            registry.registerNode(node.id, node.type, row, node.text);
-            foreach (child; node.children)
-                row.add(buildWidget(child, registry));
-            return row;
-        }
-        case "label":
-        {
-            auto label = new Label(node.text);
-            if (node.fontSize > 0)
-                label.setPixelSize(node.fontSize);
-            else
-                label.setScale(node.scale);
-            if (node.hasTextColor)
-                label.setColor(node.textColor);
-            if (node.textAlign == "center")
-                label.setAlignment(HorizontalAlign.center);
-            else if (node.textAlign == "right")
-                label.setAlignment(HorizontalAlign.right);
-            applyHints(label, node);
-            registry.registerNode(node.id, node.type, label, node.text);
-            return label;
-        }
-        case "button":
-        {
-            auto button = new ChromeButton(node.text, iconForName(node.icon),
-                parseChromeStyle(node.style));
-            if (node.fontSize > 0)
-                button.setPixelSize(node.fontSize);
-            if (node.active)
-                button.setActive(true);
-            if (node.hasTextColor)
-                button.setTextColor(node.textColor);
-            if (node.width == 0)
-                button.layoutHints().preferredWidth = 96;
-            if (node.height == 0)
-                button.layoutHints().preferredHeight = 36;
-            applyHints(button, node);
-            registry.registerNode(node.id, node.type, button, node.text);
-            if (node.action.length > 0)
-            {
-                registry.setAction(node.id, node.action);
-                button.onClick = delegate()
-                {
-                    registry.dispatchAction(node.id, node.action);
-                };
-            }
-            else
-                button.onClick = delegate() { registry.notifyActivated(node.id); };
-            return button;
-        }
-        case "menu":
-        {
-            auto button = new HostMenuButton(node.text,
-                parseChromeStyle(node.style, ChromeStyle.menu));
-            if (node.fontSize > 0)
-                button.setPixelSize(node.fontSize);
-            if (node.hasTextColor)
-                button.setTextColor(node.textColor);
-            applyHints(button, node);
-            registry.registerNode(node.id, node.type, button, node.text);
-            if (node.commandLine)
-            {
-                button.onClick = delegate()
-                {
-                    button.setItems(buildCommandItems(registry, node.id));
-                    button.open();
-                };
-                return button;
-            }
-            auto items = buildMenuItems(node.menuItems, registry, node.id);
-            button.setItems(items);
-            button.onEmpty = delegate() { registry.notifyActivated(node.id); };
-            button.onClick = delegate() { button.open(); };
-            return button;
-        }
-        case "tabs":
-        {
-            TabItem[] tabs;
-            foreach (item; node.tabItems)
-                tabs ~= TabItem(toUTF8(item.label), toUTF8(item.action),
-                    item.active, item.dirty);
-            auto strip = new TabStrip(tabs);
-            applyHints(strip, node);
-            registry.registerNode(node.id, node.type, strip, "");
-            strip.onAction = delegate(string action)
-            {
-                registry.dispatchAction(node.id, action);
-            };
-            return strip;
-        }
-        case "separator":
-        {
-            auto separator = new Separator(node.orientation == "vertical" ?
-                Orientation.vertical : Orientation.horizontal);
-            applyHints(separator, node);
-            registry.registerNode(node.id, node.type, separator, "");
-            return separator;
-        }
-        case "textArea":
-        {
-            HostTextEditor editor = node.menuItems.length > 0 ?
-                new ContextHostTextArea(node.text,
-                    buildMenuItems(node.menuItems, registry, node.id)) :
-                new HostTextArea(node.text);
-            if (node.hasTextColor)
-                editor.setTextColor(node.textColor);
-            editor.setLineNumbers(node.lineNumbers);
-            editor.setCurrentLineHighlight(node.highlightCurrentLine);
-            editor.setReadOnly(node.readOnly);
-            if (node.fontSize > 0)
-                editor.setFontPixelSize(node.fontSize);
-            if (node.placeholder.length > 0)
-                editor.setPlaceholder(node.placeholder);
-            // A text area defaults to filling the remaining space, but an
-            // explicit height/flex must win so a fixed transcript can coexist
-            // with a footer or composer below it.
-            if (node.flex > 0 || node.height > 0)
-                editor.layoutHints().flex = cast(double) node.flex;
-            else
-                editor.layoutHints().flex = 1.0;
-            applyHints(editor, node);
-            registry.registerNode(node.id, node.type, editor, node.text);
-            wireEditorEvents(editor, node, registry);
-            if (node.submitAction.length > 0)
-                editor.onSubmitted = delegate()
-                {
-                    registry.dispatchAction(node.id, node.submitAction);
-                };
-            return editor;
-        }
-        case "textField":
-        {
-            TextEditor field = node.menuItems.length > 0 ?
-                new ContextTextField(node.text,
-                    buildMenuItems(node.menuItems, registry, node.id)) :
-                new TextField(node.text);
-            if (node.hasTextColor)
-                field.setTextColor(node.textColor);
-            if (node.fontSize > 0)
-                field.setPixelSizeOverride(node.fontSize);
-            if (node.width == 0)
-                field.layoutHints().preferredWidth = 180;
-            applyHints(field, node);
-            registry.registerNode(node.id, node.type, field, node.text);
-            if (node.placeholder.length > 0)
-                field.setPlaceholder(node.placeholder);
-            wireEditorEvents(field, node, registry);
-            if (node.submitAction.length > 0)
-                field.onSubmitted = delegate()
-                {
-                    registry.dispatchAction(node.id, node.submitAction);
-                };
-            return field;
-        }
-        case "titleBar":
-        {
-            if (registry.decorated)
-            {
-                auto spacer = new Spacer(0.0);
-                registry.registerNode(node.id, node.type, spacer, node.text);
-                return spacer;
-            }
-            enforce(registry.window !is null,
-                "titleBar requires a window host");
-            auto bar = new StandardCaptionBar(registry.window);
-            bar.setTitle(node.text);
-            bar.setShowIcon(true);
-            if (registry.iconImage !is null)
-                bar.setIconImage(registry.iconImage);
-            if (node.height > 0)
-                bar.setBarHeight(node.height);
-            if (node.hasBackground)
-                bar.setBackground(node.background);
-            if (node.hasBorder)
-                bar.setBorderColor(node.border);
-            if (node.hasTextColor)
-                bar.setTextColor(node.textColor);
-            if (node.radius > 0)
-                bar.setCornerRadius(node.radius);
-            applyHints(bar, node);
-            registry.registerNode(node.id, node.type, bar, node.text);
-            return bar;
-        }
-        case "component":
-        {
-            auto widget = registry.components.create(node.component,
-                ComponentContext(registry.window, registry.assetBase,
-                    delegate(string action)
-                    {
-                        registry.dispatchAction(node.id, action);
-                    }, registry.iconImage, registry.palette,
-                    delegate Color(string value)
-                    {
-                        return registry.designColor(value);
-                    },
-                    delegate int(string value)
-                    {
-                        return registry.designMetric(value);
-                    }), node.props);
-            applyHints(widget, node);
-            registry.registerNode(node.id, node.type, widget, node.text);
-            return widget;
-        }
-        case "canvas":
-        {
-            auto canvas = new CanvasWidget(node.canvas);
-            const eventNode = node.id;
-            canvas.onInput = delegate(HostEvent event)
-            {
-                event.node = eventNode;
-                if (registry.onEvent !is null)
-                {
-                    try
-                        registry.onEvent(event);
-                    catch (Throwable error)
-                        reportCallback("canvas event", error);
-                }
-            };
-            applyHints(canvas, node);
-            registry.registerNode(node.id, node.type, canvas, "");
-            return canvas;
-        }
-        case "image":
-        {
-            auto source = cast(SceneNode) node;
-            auto image = new ImageWidget(source.image, source.width,
-                source.height, source.flex, source.hasBackground,
-                source.background);
-            applyHints(image, node);
-            registry.registerNode(source.id, source.type, image, source.src);
-            return image;
-        }
-        case "surface":
-        {
-            auto source = cast(SceneNode) node;
-            auto surface = new SurfaceWidget(source.surface);
-            const eventNode = source.id;
-            surface.onInput = delegate(HostEvent event)
-            {
-                event.node = eventNode;
-                if (registry.onEvent !is null)
-                {
-                    try
-                        registry.onEvent(event);
-                    catch (Throwable error)
-                        reportCallback("surface event", error);
-                }
-            };
-            applyHints(surface, node);
-            registry.registerNode(source.id, source.type, surface,
-                source.surface.path);
-            return surface;
-        }
-        case "spacer":
-        {
-            auto spacer = new Spacer();
-            applyHints(spacer, node);
-            registry.registerNode(node.id, node.type, spacer, node.text);
-            return spacer;
-        }
-        default:
-            throw new Exception("Unsupported node type: " ~ node.type);
+        if (node.type == "component" && node.component != "notepad.win10")
+            createComponent(node, registry);
+        foreach (ref child; node.children)
+            validate(child);
     }
+    validate(scene.root);
 }
 
 private void updatePanelChrome(Widget widget, const SceneNode node)
@@ -3148,18 +2944,19 @@ private void updatePanelChrome(Widget widget, const SceneNode node)
 
 private void reconcileChildWidgets(Box box, const SceneNode node,
     NodeRegistry registry, Widget[string] previousWidgets,
-    string[string] previousTypes)
+    string[string] previousTypes, Widget[string] prepared)
 {
     Widget[] desired;
     desired.reserve(node.children.length);
     foreach (child; node.children)
         desired ~= reconcileWidget(child, registry, previousWidgets,
-            previousTypes);
+            previousTypes, prepared);
     box.reconcileChildren(desired);
 }
 
 Widget reconcileWidget(const SceneNode node, NodeRegistry registry,
-    Widget[string] previousWidgets, string[string] previousTypes)
+    Widget[string] previousWidgets, string[string] previousTypes,
+    Widget[string] prepared = null)
 {
     Widget existing;
     if (auto previous = node.id in previousWidgets)
@@ -3191,7 +2988,7 @@ Widget reconcileWidget(const SceneNode node, NodeRegistry registry,
             applyHints(column, node);
             registry.registerNode(node.id, node.type, column, node.text);
             reconcileChildWidgets(column, node, registry, previousWidgets,
-                previousTypes);
+                previousTypes, prepared);
             return column;
         }
         case "row":
@@ -3217,7 +3014,7 @@ Widget reconcileWidget(const SceneNode node, NodeRegistry registry,
             applyHints(row, node);
             registry.registerNode(node.id, node.type, row, node.text);
             reconcileChildWidgets(row, node, registry, previousWidgets,
-                previousTypes);
+                previousTypes, prepared);
             return row;
         }
         case "label":
@@ -3565,7 +3362,8 @@ Widget reconcileWidget(const SceneNode node, NodeRegistry registry,
         {
             const propsText = toJSON(node.props);
             Widget widget = null;
-            const reused = previousType == "component" && existing !is null &&
+            const reused = (node.id in prepared) is null &&
+                previousType == "component" && existing !is null &&
                 registry.matchesComponentSignature(node.id, node.component,
                     propsText);
             if (reused)
@@ -3575,20 +3373,8 @@ Widget reconcileWidget(const SceneNode node, NodeRegistry registry,
             }
             else
             {
-                widget = registry.components.create(node.component,
-                    ComponentContext(registry.window, registry.assetBase,
-                        delegate(string action)
-                        {
-                            registry.dispatchAction(node.id, action);
-                        }, registry.iconImage, registry.palette,
-                        delegate Color(string value)
-                        {
-                            return registry.designColor(value);
-                        },
-                        delegate int(string value)
-                        {
-                            return registry.designMetric(value);
-                        }), node.props);
+                auto candidate = node.id in prepared;
+                widget = candidate is null ? createComponent(node, registry) : *candidate;
                 registry.rememberBaseHints(node.id, widget);
                 registry.rememberComponentSignature(node.id,
                     node.component, propsText);
@@ -3756,27 +3542,59 @@ GuiWindow createWindow(const Scene scene, NodeRegistry registry,
     registry.iconPath = iconPath;
     registry.iconImage = cast(RgbaImage) scene.window.iconImage;
     applyScene(window, scene, registry);
+    registry.sceneGeneration = 1;
     return window;
 }
 
-void applyScene(GuiWindow window, const Scene scene, NodeRegistry registry)
+void applyScene(GuiWindow window, const Scene scene, NodeRegistry registry,
+    void delegate() beforeCommit = null, bool newProject = false)
 {
-    Widget[string] previousWidgets;
-    string[string] previousTypes;
-    foreach (id; registry.order())
+    // Keep references to the original maps. reset() replaces them, so copying
+    // every id and widget into a second pair of maps is unnecessary.
+    auto originalWidgets = registry._widgets;
+    auto previousWidgets = newProject ? null : originalWidgets;
+    auto previousTypes = newProject ? null : registry._types;
+    Widget[string] prepared;
     {
-        previousWidgets[id] = registry.widget(id);
-        previousTypes[id] = registry.type(id);
+        const oldBase = registry.assetBase;
+        auto oldPalette = registry.palette;
+        auto oldDesign = registry.design;
+        auto oldIcon = registry.iconImage;
+        scope (failure)
+        {
+            foreach (widget; prepared)
+                if (auto component = cast(ModuleWidget) widget)
+                    component.dispose();
+            registry.assetBase = oldBase;
+            registry.palette = oldPalette;
+            registry.design = oldDesign;
+            registry.iconImage = oldIcon;
+        }
+        registry.assetBase = scene.assetBase;
+        registry.palette = themeWithOverrides(scene);
+        registry.design = copySceneDesign(scene.design);
+        registry.iconImage = cast(RgbaImage) scene.window.iconImage;
+        const designChanged = oldDesign.colors != registry.design.colors ||
+            oldDesign.metrics != registry.design.metrics;
+        prepareComponents(scene.root, registry, prepared,
+            newProject || oldBase != scene.assetBase, designChanged);
+        if (beforeCommit !is null)
+            beforeCommit();
     }
-    registry.captureKeyedState();
+    if (newProject)
+    {
+        registry._keyedState = null;
+        registry._baseHints = null;
+        registry._componentNames = null;
+        registry._componentProps = null;
+    }
+    else
+        registry.captureKeyedState();
     auto previousRoot = window.root();
     registry.window = window;
     registry.reset();
-    registry.assetBase = scene.assetBase;
-    registry.palette = themeWithOverrides(scene);
-    registry.design = copySceneDesign(scene.design);
+    registry._localActions = scene.actions.dup;
     registry.decorated = scene.window.decorated;
-    registry.iconImage = cast(RgbaImage) scene.window.iconImage;
     auto iconPath = sceneIconPath(scene.window.iconData);
     if (iconPath.length == 0)
         iconPath = applicationIconPath();
@@ -3784,10 +3602,13 @@ void applyScene(GuiWindow window, const Scene scene, NodeRegistry registry)
         window.setIconPath(iconPath))
         registry.iconPath = iconPath;
     auto root = reconcileWidget(scene.root, registry, previousWidgets,
-        previousTypes);
+        previousTypes, prepared);
     collectTextClipPolicy(scene.root, registry);
     registerTooltips(scene.root, registry);
-    window.setMinimumSize(scene.window.minWidth, scene.window.minHeight);
+    if (registry.presentRoot !is null)
+        root = registry.presentRoot(root, scene.window.minWidth);
+    window.setMinimumSize(max(registry.presentRoot is null ? 0 : 552, scene.window.minWidth),
+        max(registry.presentRoot is null ? 0 : 540, scene.window.minHeight));
     if (previousRoot !is root)
         window.setRoot(root);
     else
@@ -3795,10 +3616,14 @@ void applyScene(GuiWindow window, const Scene scene, NodeRegistry registry)
         root.layoutTree();
         window.invalidateComposition();
     }
+    foreach (id, widget; originalWidgets)
+        if (auto component = cast(ModuleWidget) widget)
+            if (registry.widget(id) !is component)
+                component.dispose();
     window.setTitle(scene.window.title);
     window.setDecorated(scene.window.decorated);
     window.setFrameDark(scene.window.theme == "dark");
-    window.setTheme(themeWithOverrides(scene));
+    window.setTheme(registry.palette);
     if (registry.onAfterApply !is null)
     {
         try

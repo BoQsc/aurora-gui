@@ -159,11 +159,11 @@ The host itself now carries a single-executable development mode:
 aurora-host.exe --dev
 ```
 
-It creates `aurora-scene.json` from an embedded starter when no path is given
-and opens the host-owned scene source panel. No Python or external IDE is
-required. Live is on by default: edits apply after a short pause, and the Live
-button pauses or resumes automatic application. See
-[LIVE-BUILDING.md](LIVE-BUILDING.md).
+The host opens `aurora-scene.json` in the working directory and creates it
+if missing. Edit JSON beside its preview or change the file on disk. Live
+applies valid edits after a pause. The [starter](../aurora-host-core/assets/starter.scene.json)
+uses local actions for renaming a page and showing a tip. See
+[LIVE-BUILDING.md](LIVE-BUILDING.md) for conflict recovery and export.
 
 The panel has two modes. **Source** edits the scene JSON. **Styles** inspects
 the design system through three tabs:
@@ -183,9 +183,10 @@ a generation without closing the window. See
 [aurora-host-core/UI-MODULES.md](../aurora-host-core/UI-MODULES.md) and
 `samples/ui-module/module.d`.
 
-Double-clicking `aurora-host.exe` does the same thing: no arguments means
-`--dev` with the embedded starter in the current folder. The host has no
-argument-free mode that silently prints usage and exits.
+Use **Export scene** or run `aurora-host.exe --export aurora-scene.json --out MyApp`.
+Keep `MyApp.exe`, `MyApp.scene.json` and the exported assets together.
+With no arguments, the windowed host runs its matching scene if present
+and otherwise opens the developer panel.
 
 The host also exposes the JSON-lines control channel directly:
 
@@ -194,7 +195,7 @@ aurora-host.exe --dev samples/live-lab.scene.json --listen 8795
 python -B tools/live_cli.py --port 8795 '{"command":"ping"}'
 ```
 
-`--listen` removes the need for the Python bridge in automation.
+`--listen` sends each reply to its requester and shares events with connected observers.
 
 `samples/notepad-icon.scene.json` embeds the notepad ICO as base64. Replace
 `window.icon` or regenerate the scene from an ICO with:

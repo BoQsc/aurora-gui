@@ -1,6 +1,7 @@
 module opencodelite.settings;
 
-import std.file : exists, mkdirRecurse, readText, tempDir, write;
+import aurorahost.atomic_file : publishFile, readPublishedText;
+import std.file : exists, mkdirRecurse, readText, tempDir;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.path : buildPath, dirName;
 import std.process : environment;
@@ -61,13 +62,14 @@ string defaultSettingsPath()
 LiteSettings loadSettings(string path = null)
 {
     LiteSettings settings;
+    const firstRun = !path.length && !environment.get("AURORA_LITE_STATE_DIR", "").length;
     if (path.length == 0)
         path = defaultSettingsPath();
     if (exists(path))
     {
         try
         {
-            const document = parseJSON(readText(path));
+            const document = parseJSON(readPublishedText(path));
             if ("baseUrl" in document.object)
                 settings.baseUrl = document["baseUrl"].str;
             if ("model" in document.object)
@@ -116,7 +118,7 @@ LiteSettings loadSettings(string path = null)
     {
         if (settings.openCodeKey.length == 0 && settings.apiKey.length > 0)
             settings.openCodeKey = settings.apiKey;
-        if (settings.openCodeKey.length == 0)
+        if (firstRun && !exists(path) && settings.openCodeKey.length == 0)
             settings.openCodeKey = legacyOpenCodeKey();
         if (settings.apiKey.length == 0)
             settings.apiKey = settings.openCodeKey;
@@ -143,7 +145,7 @@ private string legacyOpenCodeKey()
             continue;
         try
         {
-            const document = parseJSON(readText(path));
+            const document = parseJSON(readPublishedText(path));
             if (document.type != JSONType.object)
                 continue;
             if (auto key = "apiKey" in document.object)
@@ -254,5 +256,5 @@ void saveSettings(in LiteSettings settings, string path = null)
     document["thinkingOn"] = JSONValue(settings.thinkingOn);
     document["toolsOn"] = JSONValue(settings.toolsOn);
     document["planOn"] = JSONValue(settings.planOn);
-    write(path, document.toString() ~ "\n");
+    publishFile(path, document.toString() ~ "\n", true);
 }

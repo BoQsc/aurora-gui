@@ -121,9 +121,27 @@ aurora-host.exe --dev samples/hello.scene.json
 aurora-host.exe --dev samples/hello.scene.json --listen 8795
 ```
 
-`--dev` is the developer mode: it opens the host-owned scene source panel and,
-with no scene path, creates `aurora-scene.json` from the embedded starter in
-the current directory. It needs no Python or external IDE.
+The windowed host opens the developer panel by default. It creates
+`aurora-scene.json` in the working directory if missing. The panel and an
+external editor can both drive the preview. If they conflict, use **Save As**
+for the panel draft or **Open** to discard it and load the disk version.
+
+### Export a scene application
+
+Choose **Export scene** or run the following in a writable folder.
+
+```text
+aurora-host.exe --export samples/image.scene.json --out ImagePreview
+ImagePreview\ImagePreview.exe
+```
+
+The folder must be new. Keep the executable, matching `.scene.json` file
+and relative assets together. Double-clicking an executable with a matching
+scene starts that application. Use `--app --watch` to edit its file live.
+The export includes declared image and canvas assets and direct UI module
+DLLs. It omits controllers, runtime state, indirect DLL dependencies and
+the host package's documentation and notices. Include the relevant notices
+when distributing an app. Shared surfaces need an external producer.
 
 `--check`, `--render`, and `--run` accept a path relative to the current
 directory or an absolute path. `--run --control` writes `READY` when the control

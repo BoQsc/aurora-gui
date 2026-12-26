@@ -3,22 +3,21 @@ module opencodelite.pluginloader;
 import aurorahost.scene : NodeRegistry;
 import aurorahost.console : errLine;
 import aurora : FileDialogMode, FileDialogOptions, Theme, runFileDialogWindow;
-import core.sys.windows.windows : FreeLibrary, GetCurrentProcessId, GetProcAddress,
-    HMODULE, LoadLibraryW, SetErrorMode;
+import aurorahost.live_library : LiveLibrary, ReloadSource;
+import core.sys.windows.windows : GetCurrentProcessId;
 import std.conv : to;
-import std.datetime : SysTime;
-import std.file : copy, exists, read, remove, tempDir, timeLastModified;
+import std.file : tempDir;
 import std.json : JSONValue, parseJSON;
 import std.path : buildPath;
 
 import std.string : fromStringz, toStringz;
-import std.utf : toUTF16z;
 
 alias PluginInit = extern(C) int function(LitePluginApi*);
 alias PluginAction = extern(C) void function(const(char)*, const(char)*);
 alias PluginTick = extern(C) void function();
 alias PluginRefresh = extern(C) void function();
 alias PluginShutdown = extern(C) void function();
+alias PluginCanReload = extern(C) int function();
 
 struct LitePluginApi
 {
@@ -140,23 +139,22 @@ extern(C) private void pluginCloseHost(void* context)
 final class LitePlugin
 {
     NodeRegistry registry;
-    private string _path;
-    private HMODULE _module;
-    private string _loadedPath;
-    private SysTime _stamp;
-    private size_t _serial;
+    private LiveLibrary _module;
+    private ReloadSource _reload;
     private string _lastError;
     private LitePluginApi _api;
     private PluginAction _action;
     private PluginTick _tick;
     private PluginRefresh _refresh;
-    private PluginShutdown _shutdown;
+    private PluginCanReload _canReload;
     string textBuffer;
 
     this(NodeRegistry registry, string path)
     {
         this.registry = registry;
-        _path = path;
+        _reload = new ReloadSource(path, buildPath(tempDir(),
+            "aurora-lite-controller-" ~ to!string(GetCurrentProcessId())),
+            registry.window is null ? null : registry.window.serviceWake());
         _api.context = cast(void*) this;
         _api.setText = &pluginSetText;
         _api.getText = &pluginGetText;
@@ -168,16 +166,13 @@ final class LitePlugin
         _api.setMenu = &pluginSetMenu;
         _api.pickFile = &pluginPickFile;
         _api.closeHost = &pluginCloseHost;
-        // A malformed DLL must be rejected without Windows showing a loader
-        // error dialog over the running host.
-        SetErrorMode(0x0001 | 0x8000);
-        _stamp = sourceStamp();
         if (!loadCandidate())
             throw new Exception(_lastError);
         registry.onAction = delegate(string node, string action)
         {
             if (_action is null)
                 return;
+            auto call = _module.enter();
             try
                 _action(toStringz(node), toStringz(action));
             catch (Throwable error)
@@ -187,6 +182,7 @@ final class LitePlugin
         {
             if (_tick !is null)
             {
+                auto call = _module.enter();
                 try
                     _tick();
                 catch (Throwable error)
@@ -198,6 +194,7 @@ final class LitePlugin
         {
             if (_refresh is null)
                 return;
+            auto call = _module.enter();
             try
                 _refresh();
             catch (Throwable error)
@@ -205,142 +202,58 @@ final class LitePlugin
         };
     }
 
-    private SysTime sourceStamp()
+    void dispose()
     {
-        try
-            return timeLastModified(_path);
-        catch (Exception)
-            return SysTime.init;
+        registry.onAction = null;
+        registry.onService = null;
+        registry.onAfterApply = null;
+        _reload.dispose();
+        // Never unload a controller that is still doing I/O at process exit.
+        if (_canReload is null || _canReload()) _module.close();
     }
 
-    private bool loadCandidate()
+    private bool loadCandidate(bool watched = false)
     {
-        if (!exists(_path))
-        {
-            _lastError = "controller plugin is missing: " ~ _path;
-            return false;
-        }
-        const stamp = sourceStamp();
-        string cachePath;
-        HMODULE candidate;
+        LiveLibrary candidate;
+        scope (exit) if (candidate !is null) candidate.close();
         try
         {
-            cachePath = buildPath(tempDir(),
-                "aurora-lite-controller-" ~ to!string(GetCurrentProcessId()) ~
-                "-" ~ to!string(++_serial) ~ ".dll");
-            copy(_path, cachePath);
-            if (!validImage(cachePath))
-            {
-                remove(cachePath);
-                _lastError = "controller plugin is not a valid DLL image";
-                stampAndReport();
-                return false;
-            }
-            candidate = LoadLibraryW(toUTF16z(cachePath));
-            if (candidate is null)
-            {
-                _lastError = "cannot load controller plugin: " ~ _path;
-                stampAndReport();
-                return false;
-            }
+            import std.exception : enforce;
+            candidate = _reload.next(watched);
+            if (candidate is null) return false;
+            auto init = candidate.symbol!PluginInit("aurora_lite_plugin_init");
+            auto action = candidate.symbol!PluginAction("aurora_lite_plugin_action");
+            auto tick = candidate.symbol!PluginTick("aurora_lite_plugin_tick");
+            auto refresh = candidate.symbol!PluginRefresh("aurora_lite_plugin_refresh");
+            auto shutdown = candidate.symbol!PluginShutdown("aurora_lite_plugin_shutdown");
+            auto canReload = candidate.symbol!PluginCanReload("aurora_lite_plugin_can_reload");
+            enforce(init !is null && action !is null && tick !is null &&
+                refresh !is null, "controller plugin exports are incomplete");
+            candidate.begin(shutdown);
+            enforce(init(&_api) == 0, "controller plugin init failed");
 
-            auto init = cast(PluginInit) GetProcAddress(candidate,
-                "aurora_lite_plugin_init".ptr);
-            auto action = cast(PluginAction) GetProcAddress(candidate,
-                "aurora_lite_plugin_action".ptr);
-            auto tick = cast(PluginTick) GetProcAddress(candidate,
-                "aurora_lite_plugin_tick".ptr);
-            auto refresh = cast(PluginRefresh) GetProcAddress(candidate,
-                "aurora_lite_plugin_refresh".ptr);
-            auto shutdown = cast(PluginShutdown) GetProcAddress(candidate,
-                "aurora_lite_plugin_shutdown".ptr);
-            if (init is null || action is null || tick is null
-                    || refresh is null)
-            {
-                FreeLibrary(candidate);
-                remove(cachePath);
-                _lastError = "controller plugin exports are incomplete";
-                stampAndReport();
-                return false;
-            }
-            if (init(&_api) != 0)
-            {
-                if (shutdown !is null)
-                    shutdown();
-                FreeLibrary(candidate);
-                remove(cachePath);
-                _lastError = "controller plugin init failed";
-                stampAndReport();
-                return false;
-            }
-
-            // Swap in the initialized candidate. The old module is retired
-            // without unloading while the process may still have a worker
-            // thread; its cache file remains valid until process exit.
-            auto oldShutdown = _shutdown;
+            auto old = _module;
             _module = candidate;
-            _loadedPath = cachePath;
+            candidate = null;
             _action = action;
             _tick = tick;
             _refresh = refresh;
-            _shutdown = shutdown;
-            if (oldShutdown !is null)
-            {
-                try
-                    oldShutdown();
-                catch (Throwable)
-                {
-                }
-            }
+            _canReload = canReload;
+            _reload.accept(old);
             _lastError = "";
-            _stamp = stamp;
             return true;
         }
         catch (Exception error)
         {
-            if (candidate !is null)
-                FreeLibrary(candidate);
-            if (cachePath.length != 0 && exists(cachePath))
-                remove(cachePath);
+            _reload.reject();
             _lastError = "controller plugin load failed: " ~ error.msg;
             stampAndReport();
             return false;
         }
     }
 
-    private bool validImage(string path)
-    {
-        try
-        {
-            const bytes = cast(const(ubyte)[]) read(path);
-            if (bytes.length < 0x40 || bytes[0] != 'M' || bytes[1] != 'Z')
-                return false;
-            const pe = cast(size_t) bytes[0x3C] |
-                cast(size_t) bytes[0x3D] << 8 |
-                cast(size_t) bytes[0x3E] << 16 |
-                cast(size_t) bytes[0x3F] << 24;
-            if (pe + 24 + 2 > bytes.length ||
-                bytes[pe] != 'P' || bytes[pe + 1] != 'E' ||
-                bytes[pe + 2] != 0 || bytes[pe + 3] != 0)
-                return false;
-            const machine = cast(ushort) (bytes[pe + 4] |
-                bytes[pe + 5] << 8);
-            const characteristics = cast(ushort) (bytes[pe + 22] |
-                bytes[pe + 23] << 8);
-            const magic = cast(ushort) (bytes[pe + 24] |
-                bytes[pe + 25] << 8);
-            return machine == 0x8664 && (characteristics & 0x2000) != 0 &&
-                magic == 0x20B;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-    }
-
     private void stampAndReport()
     {
-        _stamp = sourceStamp();
         errLine("aurora-host: " ~ _lastError);
         registry.setText("lite-status", "Controller error: " ~ _lastError);
     }
@@ -354,9 +267,8 @@ final class LitePlugin
 
     private void poll()
     {
-        const stamp = sourceStamp();
-        if (stamp == _stamp)
-            return;
-        loadCandidate();
+        // Leave an in-flight reply and its approval UI with their owner.
+        if (_module.busy() || (_canReload !is null && !_canReload())) return;
+        loadCandidate(true);
     }
 }

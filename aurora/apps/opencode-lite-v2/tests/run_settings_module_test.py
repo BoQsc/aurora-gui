@@ -66,7 +66,7 @@ def main() -> int:
     host = subprocess.Popen(
         [str(HOST), "--scene", str(SCENE), "--state-dir", str(state),
          "--no-single-instance", "--instance-group", "settings-module",
-         "--no-activate", "--embedded-controller", "--no-plugin",
+         "--start-minimized", "--no-activate", "--embedded-controller", "--no-plugin",
          "--control-port", str(port), "--allow-termination"],
         cwd=str(APP), env=env, stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE, text=True)
@@ -80,6 +80,7 @@ def main() -> int:
                 time.sleep(0.05)
         else:
             raise RuntimeError("control port did not open")
+        request(port, {"id": 9, "command": "restoreWindow"})
 
         status = request(port, {"id": 1, "command": "status"})
         window = status.get("window", {})

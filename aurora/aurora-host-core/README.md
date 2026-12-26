@@ -16,6 +16,25 @@ may depend on `aurora-host-core` for the standard GUI, but must not depend on
 the `aurora-host` CLI package. Application domain policy stays in the app and
 updates scenes through the host APIs; it does not get copied into core.
 
+## Choosing a runtime API
+
+- Use the scene's optional `actions` object for local interactions.
+  A button with `"action":"rename"` can run
+  `"actions":{"rename":[{"command":"setText","node":"heading","from":"name"}]}`.
+  Steps run in order before controller notification. Text steps accept
+  either `text` or `from`. Other commands are `focus`, `toggleVisible`,
+  `setVisible` with `visible`, and `setEnabled` with `enabled`. Only IDs
+  declared in this scene can be addressed. See the [starter](assets/starter.scene.json).
+- Use a [controller](../apps/host-template/README.md) for persistence,
+  application policy and I/O. Use a [UI module](UI-MODULES.md) for custom
+  live drawing. Independently linked DMD/MSVCRT UI DLLs can call
+  `aurorahost.module_runtime.initializeModuleRuntime()` once on the UI
+  thread to initialize their own runtime with serial garbage collection.
+- For variable-height lists, append measured heights to
+  `aurorahost.rows.RowLayout`. Start drawing at `firstVisible(scroll)` and
+  stop at the viewport bottom. Call `invalidateFrom(index)` on a changed
+  suffix or clear all heights when the width or typography changes.
+
 ## Live reload contract and limitation
 
 A live scene reload reconciles the retained widget tree by key: same-type
@@ -68,7 +87,9 @@ component props, and the custom-component API. The showcase scene is
 generation without recreating the window. The host keeps the window, input,
 fonts, scene engine, and renderer; the module draws through callbacks and
 exports/imports JSON state. See [UI-MODULES.md](UI-MODULES.md) for the ABI,
-generation lifecycle, build recipe, and the no-unload tradeoff.
+generation lifecycle, build recipe, and opt-in retirement contract. The
+shared loader releases old images and cache files once callbacks and workers
+have finished. Legacy images without the retirement hook stay mapped.
 
 Build:
 

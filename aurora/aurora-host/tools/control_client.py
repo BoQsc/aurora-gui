@@ -42,8 +42,11 @@ class HostSession:
     def __init__(self, scene: str):
         if not EXE.is_file():
             raise RuntimeError(f"build the host first: {EXE}")
+        args = [str(EXE), "--run", scene, "--control", "--allow-termination"]
+        if os.environ.get("AURORA_HOST_BACKGROUND_TEST") == "1":
+            args.append("--no-activate")
         self.process = subprocess.Popen(
-            [str(EXE), "--run", scene, "--control", "--allow-termination"],
+            args,
             cwd=ROOT,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

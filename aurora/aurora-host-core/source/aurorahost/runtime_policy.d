@@ -1,7 +1,8 @@
 module aurorahost.runtime_policy;
 
 import std.datetime : SysTime;
-import std.file : exists, readText, timeLastModified;
+import aurorahost.file_watch : FileWatch;
+import std.file : readText, timeLastModified;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.path : buildPath;
 import std.process : environment;
@@ -23,7 +24,7 @@ final class FileRuntimePolicy : RuntimePolicyModule
 {
     private string _path;
     private RuntimePolicy _policy;
-    private SysTime _mtime;
+    private FileWatch _watch;
 
     this(string path = "")
     {
@@ -35,10 +36,10 @@ final class FileRuntimePolicy : RuntimePolicyModule
 
     bool reload()
     {
-        if (!exists(_path))
-            return false;
+        SysTime stamp;
         try
         {
+            stamp = timeLastModified(_path);
             const parsed = parseJSON(readText(_path));
             RuntimePolicy next;
             if (auto value = "protectHost" in parsed.object)
@@ -48,20 +49,20 @@ final class FileRuntimePolicy : RuntimePolicyModule
             if (auto value = "clampGeometry" in parsed.object)
                 next.clampGeometry = value.get!bool;
             _policy = next;
-            _mtime = timeLastModified(_path);
+            _watch.accept(stamp);
             return true;
         }
         catch (Exception)
         {
+            _watch.reject(stamp);
             return false;
         }
     }
 
     bool changed()
     {
-        if (!exists(_path))
-            return false;
-        return _mtime != timeLastModified(_path);
+        SysTime stamp;
+        return _watch.changed(_path, stamp, 500);
     }
 
     private static string defaultPolicyPath()

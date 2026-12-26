@@ -16,6 +16,7 @@ import time
 
 APP = pathlib.Path(__file__).resolve().parents[1]
 HOST = APP / "build" / "aurora-opencode-lite-v2-host.exe"
+NEXT_HOST = APP / "build" / "next-host" / "build" / HOST.name
 PLUGIN = APP / "build" / "opencode-lite-v2-controller.dll"
 SCENE = APP / "assets" / "lite.scene.json"
 MODULES = ["conversation.dll", "sessions.dll", "commands.dll", "settings.dll"]
@@ -36,16 +37,30 @@ def host_reachable(port: int) -> bool:
     return bool(response and response.get("ok"))
 
 
+def newest_host() -> pathlib.Path:
+    if NEXT_HOST.is_file() and (not HOST.is_file() or
+                                NEXT_HOST.stat().st_mtime_ns > HOST.stat().st_mtime_ns):
+        return NEXT_HOST
+    return HOST
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scene", default=str(SCENE))
     parser.add_argument("--state-dir", default="")
     parser.add_argument("--control-port", default="8792")
+    parser.add_argument("--stage-host", action="store_true",
+                        help="build the native host for the next launch without touching the live EXE")
     parser.add_argument("--watch", action="store_true",
                         help="also watch sources and rebuild live targets; "
                              "attaches to an already-running host")
     parser.add_argument("args", nargs=argparse.REMAINDER)
     options = parser.parse_args()
+    if options.stage_host:
+        dev = _live_dev()
+        return subprocess.call([dev.DUB, "build", "--config=host-lite",
+                                f"--compiler={dev.COMPILER}", f"--dest={NEXT_HOST.parents[1]}"],
+                               cwd=APP)
     try:
         port = int(options.control_port)
     except ValueError:
@@ -57,6 +72,12 @@ def main() -> int:
             return _live_dev().watch("auto", port, scene=options.scene)
         except KeyboardInterrupt:
             return 0
+    # Keep @exe sidecars beside the normal host. Promotion is atomic and
+    # happens only at launch, never while attaching to a working window.
+    if newest_host() == NEXT_HOST and not host_reachable(port):
+        from windows_processes import running_image_at
+        if not running_image_at(HOST):
+            NEXT_HOST.replace(HOST)
     for path in [HOST, PLUGIN, *[APP / "build" / name for name in MODULES]]:
         if not path.is_file():
             print(f"missing live artifact: {path}", file=sys.stderr)
@@ -71,7 +92,9 @@ def main() -> int:
     if options.state_dir:
         command += ["--state-dir", options.state_dir]
     command += options.args
-    host = subprocess.Popen(command, cwd=str(APP))
+    # Let the source watcher detach without propagating Ctrl+C to the app.
+    host = subprocess.Popen(command, cwd=str(APP),
+                            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
 
     def start_watcher() -> None:
         deadline = time.monotonic() + 5.0
@@ -89,13 +112,6 @@ def main() -> int:
         return host.wait()
     except KeyboardInterrupt:
         return 0
-    finally:
-        if host.poll() is None:
-            host.terminate()
-            try:
-                host.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                host.kill()
 
 
 if __name__ == "__main__":

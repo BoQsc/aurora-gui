@@ -2,6 +2,7 @@ module aurorahost.ui_module;
 
 import aurorahost.console : errLine;
 import aurorahost.ui_module_abi;
+import aurorahost.live_library : LiveLibrary, ReloadSource;
 
 import aurora : Canvas, Color, CursorKind, Event, FileDialogOptions, FontRole,
     GuiWindow, HorizontalAlign, Point, Rect, Size, TextLayout,
@@ -10,13 +11,10 @@ import aurora : Canvas, Color, CursorKind, Event, FileDialogOptions, FontRole,
 import aurora.widgets.texteditor : TextArea;
 import aurora.widgets.popup : PopupOverlay, PopupPlacement, showPopup;
 import core.time : MonoTime, msecs;
-import core.sys.windows.windows : FreeLibrary, GetProcAddress, HMODULE,
-    GetCurrentProcessId, LoadLibraryW, SetErrorMode, WinExec;
+import core.sys.windows.windows : GetCurrentProcessId, WinExec;
 import std.conv : to;
-import std.datetime : SysTime;
 import std.exception : enforce;
-import std.file : copy, exists, removeFile = remove, tempDir,
-    thisExePath, timeLastModified;
+import std.file : tempDir, thisExePath;
 import std.path : baseName, buildPath, dirName, isAbsolute;
 import std.string : fromStringz, replace, startsWith, toStringz;
 import std.utf : toUTF16z, toUTF32, toUTF8;
@@ -172,16 +170,20 @@ private extern(C) void moduleSetCursor(void* context, int cursor)
 final class ModuleWidget : Widget
 {
     private string _sourcePath;
-    private string _cachePrefix;
-    private HMODULE _handle;
-    private ModuleVersion _version;
-    private ModuleInit _init;
-    private ModuleShutdown _shutdown;
+    private ReloadSource _reload;
+    private LiveLibrary _library;
+    private bool _disposed;
     private ModulePaint _paint;
     private ModuleTick _tick;
     private ModuleInput _input;
     private ModuleState _state;
     private ModuleRestore _restore;
+    // Optional ABI v3 extension. Only modules explicitly supporting reset can
+    // be retained after dismissal. One private instance per anchor.
+    private alias PopupReset = extern(C) void function();
+    private PopupReset _popupReset;
+    private ModuleWidget _popupContent;
+    private string _popupPath;
     private HostApi _hostApi;
     private Color delegate(string) _token;
     private void delegate(string) _dispatch;
@@ -190,8 +192,10 @@ final class ModuleWidget : Widget
     private PopupOverlay _popup;
     private GuiWindow _window;
     private static long _instanceSerial;
-    private SysTime _stamp;
     private long _generation;
+    private long _commitMicros;
+    private bool _watched;
+    private bool _requested;
     private bool _loading;
     private bool _needsInitialLoad = true;
     private MonoTime _loadStart;
@@ -213,9 +217,11 @@ final class ModuleWidget : Widget
         _initialState = initialState;
         _window = window;
         ++_instanceSerial;
-        _cachePrefix = buildPath(tempDir(), "aurora-ui-module-" ~
+        auto prefix = buildPath(tempDir(), "aurora-ui-module-" ~
             to!string(GetCurrentProcessId()) ~ "-" ~ baseName(_sourcePath) ~
             "-" ~ to!string(_instanceSerial));
+        _reload = new ReloadSource(_sourcePath, prefix,
+            window is null ? null : window.serviceWake());
         _hostApi.context = cast(void*) this;
         _hostApi.log = &moduleLog;
         _hostApi.copyText = &moduleCopyText;
@@ -242,6 +248,22 @@ final class ModuleWidget : Widget
     {
         return _generation;
     }
+
+    long prepareMicros() const { return _library is null ? 0 : _library.prepareMicros; }
+    long commitMicros() const { return _commitMicros; }
+    bool watchedReload() const { return _watched; }
+
+    /// The inspector needs only the bounds of an open popup. Never expose
+    /// form contents or the popup's private state over the control channel.
+    Rect popupBounds()
+    {
+        if (_popupContent is null || _popup is null || _popup.dismissed())
+            return Rect.init;
+        const origin = _popupContent.globalOrigin();
+        const size = _popupContent.bounds();
+        return Rect(origin.x, origin.y, size.width, size.height);
+    }
+    bool reusedFile() const { return _library !is null && _library.reused; }
 
     string lastError() const
     {
@@ -279,6 +301,7 @@ final class ModuleWidget : Widget
         const height = bounds().height;
         if (width <= 0 || height <= 0)
             return false;
+        auto call = _library.enter();
         const changed = _input(ModuleInputKind.pointerDown, width / 2,
             height / 2, 1, 0, width, height, 0, 0);
         if (changed != 0)
@@ -288,16 +311,55 @@ final class ModuleWidget : Widget
 
     bool openModulePopup(string path, int width, int height, string state)
     {
-        auto popupWidget = new ModuleWidget(path, _assetBase, _token, _dispatch,
-            state, _window);
+        if (_popup !is null && !_popup.dismissed()) return false;
+        auto popupWidget = _popupContent;
+        if (popupWidget !is null && _popupPath == path && popupWidget._popupReset !is null)
+        {
+            if (popupWidget._reload.changed())
+                popupWidget.reload();
+            auto call = popupWidget._library.enter();
+            popupWidget._restore(toStringz(state));
+        }
+        else
+        {
+            if (popupWidget !is null) popupWidget.dispose();
+            _popupContent = null;
+            popupWidget = new ModuleWidget(path, _assetBase, _token, _dispatch,
+                state, _window);
+            popupWidget.ensureLoaded();
+            if (!popupWidget.loaded()) return false;
+            _popupContent = popupWidget;
+            _popupPath = path;
+        }
         popupWidget.layoutHints().preferredWidth = width;
         popupWidget.layoutHints().preferredHeight = height;
         auto overlay = showPopup(this, Rect(0, 0, 1, 1), popupWidget,
             PopupPlacement.below, Size(width, height));
         if (overlay is null)
+        {
+            popupWidget.dispose();
+            _popupContent = null;
             return false;
+        }
         _popup = overlay;
         popupWidget._popup = overlay;
+        overlay.onDismissed = delegate()
+        {
+            overlay.onDismissed = null;
+            overlay.setContent(null);
+            if (_popup is overlay) _popup = null;
+            if (popupWidget._popup is overlay) popupWidget._popup = null;
+            if (popupWidget._popupReset !is null)
+            {
+                auto call = popupWidget._library.enter();
+                popupWidget._popupReset();
+            }
+            else
+            {
+                popupWidget.dispose();
+                _popupContent = null;
+            }
+        };
         popupWidget.requestFocus();
         return true;
     }
@@ -342,73 +404,66 @@ final class ModuleWidget : Widget
         ensureLoaded();
         if (_state is null)
             return "";
+        auto call = _library.enter();
         const text = _state();
         return text is null ? "" : fromStringz(text).idup;
     }
 
-    /**
-     * Load the next generation from the source path. The previous generation is
-     * shut down but deliberately left mapped: D runtime state cannot be safely
-     * unloaded while other code may still hold module-owned resources. The host
-     * window and the rest of the process never restart.
-     */
-    bool reload()
+    /// Control requests complete from the UI service callback even if this
+    /// widget is hidden. Normal ticks keep serving the previous generation.
+    void publicationHint(void delegate() wake)
     {
+        if (!_disposed && !_requested && !_loading && loaded())
+            _reload.published(wake);
+    }
+
+    void requestReload(void delegate() wake)
+    {
+        enforce(!_disposed && !_requested && !_loading, "module reload already pending");
+        _reload.request(wake);
         _needsInitialLoad = false;
-        if (_popup !is null)
-        {
-            _popup.dismiss();
-            _popup = null;
-        }
-        if (_loading)
+        _requested = true;
+    }
+
+    bool serviceReload(out bool loaded)
+    {
+        if (_loading || (_library !is null && _library.busy())) return false;
+        loaded = reload(true);
+        if (_reload.pending) return false;
+        _requested = false;
+        return true;
+    }
+
+    /// Publish only after validation, initialization and state transfer.
+    bool reload(bool watched = false)
+    {
+        if (_disposed || _loading || (_library !is null && _library.busy()))
             return false;
+        _needsInitialLoad = false;
         _loading = true;
         scope (exit) _loading = false;
-        const previous = state();
+        LiveLibrary candidate;
+        scope (exit) if (candidate !is null) candidate.close();
         try
         {
-            _stamp = timeLastModified(_sourcePath);
-        }
-        catch (Exception error)
-        {
-            _lastError = "cannot stat UI module: " ~ error.msg;
-            errLine("ui-module: " ~ _lastError);
-            return false;
-        }
-
-        const cachePath = _cachePrefix ~ "-" ~ to!string(_generation + 1) ~
-            ".dll";
-        HMODULE candidate;
-        try
-        {
-            if (exists(cachePath))
-                removeFile(cachePath);
-            copy(_sourcePath, cachePath);
-            SetErrorMode(0x0001 | 0x8000);
-            candidate = LoadLibraryW(toUTF16z(cachePath));
-            enforce(candidate !is null,
-                "could not load UI module: " ~ _sourcePath);
-            auto versionFn = cast(ModuleVersion) GetProcAddress(candidate,
-                "aurora_ui_module_version".ptr);
-            auto init = cast(ModuleInit) GetProcAddress(candidate,
-                "aurora_ui_module_init".ptr);
-            auto shutdown = cast(ModuleShutdown) GetProcAddress(candidate,
-                "aurora_ui_module_shutdown".ptr);
-            auto paint = cast(ModulePaint) GetProcAddress(candidate,
-                "aurora_ui_module_paint".ptr);
-            auto tick = cast(ModuleTick) GetProcAddress(candidate,
-                "aurora_ui_module_tick".ptr);
-            auto input = cast(ModuleInput) GetProcAddress(candidate,
-                "aurora_ui_module_input".ptr);
-            auto stateFn = cast(ModuleState) GetProcAddress(candidate,
-                "aurora_ui_module_state".ptr);
-            auto restore = cast(ModuleRestore) GetProcAddress(candidate,
-                "aurora_ui_module_restore".ptr);
+            const start = MonoTime.currTime;
+            candidate = _reload.next(watched, _requested);
+            if (candidate is null) return false;
+            const previous = state();
+            auto versionFn = candidate.symbol!ModuleVersion("aurora_ui_module_version");
+            auto init = candidate.symbol!ModuleInit("aurora_ui_module_init");
+            auto shutdown = candidate.symbol!ModuleShutdown("aurora_ui_module_shutdown");
+            auto paint = candidate.symbol!ModulePaint("aurora_ui_module_paint");
+            auto tick = candidate.symbol!ModuleTick("aurora_ui_module_tick");
+            auto input = candidate.symbol!ModuleInput("aurora_ui_module_input");
+            auto stateFn = candidate.symbol!ModuleState("aurora_ui_module_state");
+            auto restore = candidate.symbol!ModuleRestore("aurora_ui_module_restore");
             enforce(versionFn !is null && init !is null && shutdown !is null &&
                 paint !is null && input !is null && stateFn !is null &&
                 restore !is null, "UI module exports are incomplete");
             enforce(versionFn() == ModuleAbiVersion,
                 "unsupported UI module ABI version");
+            candidate.begin(shutdown);
             enforce(init(&_hostApi) == 0, "UI module init failed");
 
             if (previous.length > 0)
@@ -418,18 +473,19 @@ final class ModuleWidget : Widget
                 restore(toStringz(_initialState));
                 _initialState = "";
             }
-            if (_shutdown !is null)
-                _shutdown();
-
-            _handle = candidate;
-            _version = versionFn;
-            _init = init;
-            _shutdown = shutdown;
+            enforce(!_disposed, "UI module detached during load");
+            auto old = _library;
+            _library = candidate;
             _paint = paint;
             _tick = tick;
             _input = input;
             _state = stateFn;
             _restore = restore;
+            _popupReset = candidate.symbol!PopupReset("aurora_ui_module_popup_reset");
+            candidate = null;
+            _reload.accept(old);
+            _commitMicros = (MonoTime.currTime - start).total!"usecs";
+            _watched = watched && !_requested;
             ++_generation;
             _lastError = "";
             invalidate();
@@ -437,10 +493,10 @@ final class ModuleWidget : Widget
         }
         catch (Exception error)
         {
-            if (candidate !is null)
-                FreeLibrary(candidate);
+            _reload.reject();
+            if (_lastError != error.msg)
+                errLine("ui-module: " ~ error.msg);
             _lastError = error.msg;
-            errLine("ui-module: " ~ _lastError);
             return false;
         }
     }
@@ -456,7 +512,7 @@ final class ModuleWidget : Widget
         options.pixelSize = pixelSize > 0 ? pixelSize : 15;
         options.wrap = wrap != 0;
         options.maxWidth = options.wrap ? maxInt(1, rect.width) : 0;
-        auto layout = fontSystem().textEngine.layoutCachedIfFits(toUTF32(text), options);
+        auto layout = fontSystem().textEngine.layoutForPaint(toUTF32(text), options);
         const measured = layout.measuredSize();
         int x = rect.x;
         if (alignment == 1)
@@ -475,7 +531,7 @@ final class ModuleWidget : Widget
         options.pixelSize = pixelSize > 0 ? pixelSize : 15;
         options.wrap = wrap != 0;
         options.maxWidth = options.wrap ? maxInt(1, maxWidth) : 0;
-        auto layout = fontSystem().textEngine.layoutCachedIfFits(toUTF32(text), options);
+        auto layout = fontSystem().textEngine.layoutForPaint(toUTF32(text), options);
         const measured = layout.measuredSize();
         if (outWidth !is null)
             *outWidth = measured.width;
@@ -513,6 +569,7 @@ final class ModuleWidget : Widget
         api.roundedRect = &moduleRoundedRect;
         api.text = &moduleText;
         api.measureText = &moduleMeasureText;
+        auto call = _library.enter();
         _paint(&api, width, height);
     }
 
@@ -521,6 +578,7 @@ final class ModuleWidget : Widget
         ensureLoaded();
         if (_input is null)
             return false;
+        auto call = _library.enter();
         const changed = _input(kind, event.position.x, event.position.y,
             cast(int) event.button, event.wheelY, bounds().width,
             bounds().height, cast(int) event.key, cast(uint) event.modifiers);
@@ -562,24 +620,20 @@ final class ModuleWidget : Widget
 
     protected override void onTick(double deltaSeconds)
     {
+        if (_disposed) return;
         if (_needsInitialLoad)
         {
             if (MonoTime.currTime - _loadStart < 500.msecs)
                 return;
             ensureLoaded();
         }
-        SysTime stamp;
-        try
-            stamp = timeLastModified(_sourcePath);
-        catch (Exception)
-            return;
-        if (stamp == _stamp)
+        if (!_requested) reload(true);
+        // Keep servicing the last generation even if the DLL is being replaced.
+        if (_tick !is null)
         {
-            if (_tick !is null && _tick(deltaSeconds) != 0)
-                invalidate();
-            return;
+            auto call = _library.enter();
+            if (_tick(deltaSeconds) != 0) invalidate();
         }
-        reload();
     }
 
     private void ensureLoaded()
@@ -590,12 +644,23 @@ final class ModuleWidget : Widget
         reload();
     }
 
-    ~this()
+    /// Run on the UI thread, never from a GC finalizer.
+    void dispose()
     {
-        if (_popup !is null)
-            _popup.dismiss();
-        if (_shutdown !is null)
-            _shutdown();
-        // The module handle is intentionally not freed. See reload().
+        if (_disposed) return;
+        _disposed = true;
+        _needsInitialLoad = false;
+        closeModulePopup();
+        if (_popupContent !is null) _popupContent.dispose();
+        _popupContent = null;
+        _paint = null;
+        _tick = null;
+        _input = null;
+        _state = null;
+        _restore = null;
+        _popupReset = null;
+        _reload.dispose();
+        if (_library !is null) _library.close();
+        _library = null;
     }
 }

@@ -888,10 +888,12 @@ class HostTextEditor : Widget
     private void drawRow(ref Canvas canvas, size_t start, size_t end,
         TextLayout layout, int x, int y, Color foreground)
     {
-        foreach (style; _textStyles)
+        const firstStyle = firstStyleAt(start);
+        for (size_t index = firstStyle;
+            index < _textStyles.length && _textStyles[index].start < end; ++index)
         {
-            if (!style.hasBackground || style.end <= start ||
-                style.start >= end)
+            const style = _textStyles[index];
+            if (!style.hasBackground)
                 continue;
             canvas.fillRect(Rect(0, y, bounds().width,
                 measuredRowHeight()), style.background);
@@ -906,7 +908,7 @@ class HostTextEditor : Widget
         }
 
         size_t cursor = start;
-        for (size_t index = firstStyleAt(start);
+        for (size_t index = firstStyle;
             index < _textStyles.length && _textStyles[index].start < end;
             ++index)
         {
@@ -1150,10 +1152,14 @@ class HostTextEditor : Widget
             content.fillRect(Rect(_gutterWidth - 1, 0, 1, bounds().height),
                 palette.border);
 
+        // Horizontal scrolling must never draw text, selection or caret over
+        // the line numbers. Keep the gutter in the original coordinate space.
+        auto body = content.clipped(Rect(_gutterWidth, 0,
+            maxInt(0, bounds().width - _gutterWidth), bounds().height));
         if (_buffer.length == 0 && _placeholder.length > 0 && !focused())
         {
             auto placeholder = shapeText(_placeholder);
-            content.drawLayout(Point(textOriginX(), textOriginY(0, placeholder)),
+            body.drawLayout(Point(textOriginX(), textOriginY(0, placeholder)),
                 placeholder, palette.textMuted);
         }
 
@@ -1174,10 +1180,10 @@ class HostTextEditor : Widget
                 const localStart = max(selectionStart, start) - start;
                 const localEnd = min(selectionEnd, end) - start;
                 foreach (rect; layout.selectionRects(localStart, localEnd))
-                    content.fillRect(rect.translated(x, y), palette.selection);
+                    body.fillRect(rect.translated(x, y), palette.selection);
             }
             if (layout.lines.length > 0)
-                drawRow(content, start, end, layout, x, y, foreground);
+                drawRow(body, start, end, layout, x, y, foreground);
             if (_gutterWidth > 0 && subline == 0)
             {
                 auto number = shapeText(toUTF32(to!string(line + 1)));
@@ -1207,13 +1213,13 @@ class HostTextEditor : Widget
                 const y = textOriginY(row, layout) +
                     cast(int) floor(caret.y + 1.0);
                 const height = maxInt(2, cast(int) ceil(caret.height) - 2);
-                content.fillRect(Rect(x, y, 1, height), foreground);
+                body.fillRect(Rect(x, y, 1, height), foreground);
             }
             else
             {
                 const x = textOriginX();
                 const y = textOriginY(row, layout);
-                content.fillRect(Rect(x, y + 1, 1,
+                body.fillRect(Rect(x, y + 1, 1,
                     maxInt(2, measuredRowHeight() - 4)), foreground);
             }
         }

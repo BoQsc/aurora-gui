@@ -1,7 +1,9 @@
 module opencodelite.session;
 
+import aurorahost.text_preview : utf8Prefix, utf8Suffix;
 import core.sync.mutex : Mutex;
 import core.sync.condition : Condition;
+import aurorahost.background : WorkerGroup;
 import core.thread : Thread;
 import core.time : msecs;
 import std.array : join;
@@ -111,7 +113,9 @@ final class ChatSession
     private Mutex _mutex;
     private SessionEvent[] _events;
     private Cancellation _cancellation;
-    private Thread _worker;
+    private static WorkerGroup workers;
+
+    static bool workersIdle() { return workers.idle(); }
     private bool _busy;
     private int _promptTokens;
     private int _completionTokens;
@@ -173,7 +177,7 @@ final class ChatSession
     {
         synchronized (_mutex)
         {
-            auto copy = _events.dup;
+            auto copy = _events;
             _events = null;
             return copy;
         }
@@ -241,9 +245,7 @@ final class ChatSession
             _busy = true;
             _cancellation = new Cancellation();
         }
-        _worker = new Thread(&runStream);
-        _worker.isDaemon = true;
-        _worker.start();
+        workers.start(&runStream);
     }
 
     private void emit(SessionEventKind kind, string text)
@@ -519,7 +521,7 @@ final class ChatSession
                     return "File not found.";
                 auto content = readText(path);
                 if (content.length > 64000)
-                    content = content[0 .. 64000] ~ "\n[truncated]";
+                    content = utf8Prefix(content, 64000) ~ "\n[truncated]";
                 return content;
             }
             if (name == "search_files")
@@ -566,7 +568,7 @@ final class ChatSession
                 const content = field("content");
                 const preview = (exists(path) ? "Overwrite " : "Create ") ~
                     requested ~ "\n\n" ~ (content.length > 800
-                        ? content[0 .. 800] ~ "\n[truncated]" : content);
+                        ? utf8Prefix(content, 800) ~ "\n[truncated]" : content);
                 if (!requestWriteApproval(preview))
                     return "Write denied by user.";
                 const parent = dirName(path);
@@ -758,8 +760,8 @@ final class ChatSession
             output = "(could not read command output: " ~ error.msg ~ ")";
         output = output.strip;
         if (output.length > 8000)
-            output = output[0 .. 6000] ~ "\n…[middle truncated]…\n" ~
-                output[$ - 1800 .. $];
+            output = utf8Prefix(output, 6000) ~ "\n…[middle truncated]…\n" ~
+                utf8Suffix(output, 1800);
         if (canceled)
             return "Command canceled.\n" ~ (output.length > 0 ? output : "");
         if (timedOut)
@@ -773,7 +775,7 @@ final class ChatSession
     {
         auto shown = result;
         if (shown.length > 1600)
-            shown = shown[0 .. 1600] ~ "\n[truncated]";
+            shown = utf8Prefix(shown, 1600) ~ "\n[truncated]";
         return "\n\n**Tool · " ~ name ~ "**\n\n```text\n" ~
             argumentsJson ~ "\n" ~ shown ~ "\n```\n";
     }
@@ -786,13 +788,18 @@ final class ChatSession
         }
         catch (Throwable error)
         {
-            synchronized (_mutex)
-            {
-                _busy = false;
-                _cancellation = null;
-            }
-            emit(SessionEventKind.failed, error.msg.length > 0
+            complete(SessionEventKind.failed, error.msg.length > 0
                 ? error.msg : "Request failed");
+        }
+    }
+
+    private void complete(SessionEventKind kind, string text)
+    {
+        synchronized (_mutex)
+        {
+            _events ~= SessionEvent(kind, text);
+            _busy = false;
+            _cancellation = null;
         }
     }
 
@@ -1004,18 +1011,13 @@ final class ChatSession
                 hitStepLimit = true;
         }
 
-        synchronized (_mutex)
-        {
-            _busy = false;
-            _cancellation = null;
-        }
         if (canceled)
-            emit(SessionEventKind.done, "Stopped");
+            complete(SessionEventKind.done, "Stopped");
         else if (failure.length > 0)
-            emit(SessionEventKind.failed, failure);
+            complete(SessionEventKind.failed, failure);
         else if (hitStepLimit)
-            emit(SessionEventKind.done, "Step limit reached");
+            complete(SessionEventKind.done, "Step limit reached");
         else
-            emit(SessionEventKind.done, "Complete");
+            complete(SessionEventKind.done, "Complete");
     }
 }

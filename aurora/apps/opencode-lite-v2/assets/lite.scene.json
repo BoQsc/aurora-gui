@@ -10,23 +10,23 @@
     "decorated": false
   },
   "themeOverrides": {
-    "windowBackground": "#11141b",
-    "panelBackground": "#161b24",
-    "panelElevated": "#1c2330",
-    "text": "#eef2f8",
-    "textMuted": "#9aa6b8",
-    "border": "#4c5e78",
-    "accent": "#2563eb",
-    "accentHover": "#3070e6",
-    "accentPressed": "#1d4ed8",
-    "selection": "#223650",
+    "windowBackground": "#111218",
+    "panelBackground": "#181921",
+    "panelElevated": "#1d1e29",
+    "text": "#f2f2fa",
+    "textMuted": "#a4a6ba",
+    "border": "#495065",
+    "accent": "#6555d9",
+    "accentHover": "#7565eb",
+    "accentPressed": "#5342c2",
+    "selection": "#38315d",
     "selectionText": "#ffffff",
-    "fieldBackground": "#0e131b",
-    "buttonBackground": "#1b2431",
-    "buttonHover": "#263447",
-    "buttonPressed": "#141c27",
-    "disabled": "#627084",
-    "danger": "#e06c6c",
+    "fieldBackground": "#15161f",
+    "buttonBackground": "#242633",
+    "buttonHover": "#303345",
+    "buttonPressed": "#2a2b3c",
+    "disabled": "#85869b",
+    "danger": "#f38b9d",
     "cornerRadius": 8,
     "borderWidth": 1,
     "controlHeight": 34,
@@ -34,30 +34,30 @@
   },
   "design": {
     "colors": {
-      "canvas": "#11141b",
-      "menubar": "#0c0f15",
-      "panel": "#161b24",
-      "panelRaised": "#1c2330",
-      "rail": "#131821",
-      "railSelection": "#223650",
-      "selection": "#2b5fa8",
-      "border": "#3a4a61",
-      "borderSoft": "#273244",
-      "text": "#eef2f8",
-      "muted": "#9aa6b8",
-      "faint": "#8693a7",
-      "accent": "#6aa5ff",
-      "accentStrong": "#2563eb",
-      "accentHover": "#3070e6",
-      "accentPressed": "#1d4ed8",
+      "canvas": "#111218",
+      "menubar": "#171820",
+      "panel": "#191a24",
+      "panelRaised": "#1e202d",
+      "rail": "#171820",
+      "railSelection": "#302c4a",
+      "selection": "#443b71",
+      "border": "#383b50",
+      "borderSoft": "#303244",
+      "text": "#f2f2fa",
+      "muted": "#acafc3",
+      "faint": "#9598b0",
+      "accent": "#b1a3ff",
+      "accentStrong": "#6555d9",
+      "accentHover": "#7565eb",
+      "accentPressed": "#5342c2",
       "onAccent": "#ffffff",
-      "danger": "#f08a8a",
+      "danger": "#f38b9d",
       "success": "#6fd6ad",
-      "userBubble": "#171e2a",
-      "codeText": "#9fe8c8",
-      "codeBg": "#1b2a26",
-      "codePanel": "#141922",
-      "link": "#9b8cff",
+      "userBubble": "#222332",
+      "codeText": "#88e3d3",
+      "codeBg": "#1c2530",
+      "codePanel": "#191b26",
+      "link": "#aea1ff",
       "quote": "#a8b0bf",
       "rule": "#273244",
       "tableBorder": "#3a4a61",
@@ -72,7 +72,11 @@
       "widgetBg": "#17222d",
       "widgetBorder": "#2d3d4d",
       "widgetText": "#e8eef6",
-      "widgetMuted": "#8ea0b5"
+      "widgetMuted": "#8ea0b5",
+      "buttonHover": "#303345",
+      "surfaceHover": "#282b3c",
+      "aqua": "#70d6ca",
+      "apricot": "#f0b78c"
     },
     "metrics": {
       "space": 8,
@@ -212,33 +216,15 @@
                 "action": "about"
               }
             ]
-          }
-        ],
-        "preset": "menubar"
-      },
-      {
-        "type": "row",
-        "height": 56,
-        "padding": 12,
-        "spacing": 8,
-        "children": [
-          {
-            "id": "app-status",
-            "type": "label",
-            "text": "Ready",
-            "flex": 1,
-            "height": 24,
-            "fontSize": 13,
-            "allowTextClip": true,
-            "preset": "muted"
           },
           {
-            "id": "status-kind",
+            "id": "live-status",
             "type": "label",
             "text": "",
             "width": 0,
             "height": 0,
             "fontSize": 8,
+            "allowTextClip": true,
             "preset": "faint"
           },
           {
@@ -252,140 +238,16 @@
             "preset": "faint"
           },
           {
-            "id": "live-status",
+            "id": "status-kind",
             "type": "label",
             "text": "",
             "width": 0,
             "height": 0,
             "fontSize": 8,
-            "allowTextClip": true,
             "preset": "faint"
-          },
-          {
-            "id": "model-menu",
-            "type": "menu",
-            "text": "deepseek-v4.1-flash",
-            "tooltip": "Choose the active model",
-            "width": 200,
-            "height": 32,
-            "fontSize": 12,
-            "style": "standard",
-            "items": [
-              {
-                "label": "Refresh model list",
-                "action": "refresh-models"
-              }
-            ]
-          },
-          {
-            "id": "commands-button",
-            "type": "component",
-            "component": "host.module",
-            "tooltip": "Searchable commands and actions",
-            "width": 108,
-            "height": 32,
-            "props": {
-              "path": "@exe/commands.dll"
-            }
-          },
-          {
-            "id": "new-session",
-            "type": "button",
-            "text": "New chat",
-            "tooltip": "Start a new conversation",
-            "action": "session-new",
-            "width": 108,
-            "height": 32,
-            "style": "standard",
-            "fontSize": 12,
-            "icon": "newDocument"
-          },
-          {
-            "id": "settings-button",
-            "type": "component",
-            "component": "host.module",
-            "tooltip": "Provider, key, and workspace settings",
-            "width": 108,
-            "height": 32,
-            "props": {
-              "path": "@exe/settings.dll"
-            }
           }
         ],
-        "preset": "panel"
-      },
-      {
-        "id": "session-bar",
-        "type": "row",
-        "height": 52,
-        "padding": 8,
-        "spacing": 8,
-        "children": [
-          {
-            "id": "session-controls-label",
-            "type": "label",
-            "text": "Mode",
-            "width": 44,
-            "height": 24,
-            "scale": 1,
-            "preset": "muted"
-          },
-          {
-            "id": "thinking-toggle",
-            "type": "button",
-            "text": "Thinking: On",
-            "tooltip": "Show or hide model reasoning",
-            "action": "toggle-thinking",
-            "width": 112,
-            "height": 34,
-            "style": "toggle"
-          },
-          {
-            "id": "tools-toggle",
-            "type": "button",
-            "text": "Tools: Off",
-            "tooltip": "Enable workspace tools (read, edit, commands)",
-            "action": "toggle-tools",
-            "width": 92,
-            "height": 34,
-            "style": "toggle"
-          },
-          {
-            "id": "write-toggle",
-            "type": "button",
-            "text": "Writes: Off",
-            "tooltip": "Allow approved workspace writes and edits; unavailable in Plan mode",
-            "action": "toggle-writes",
-            "width": 104,
-            "height": 34,
-            "style": "toggle"
-          },
-          {
-            "id": "commands-toggle",
-            "type": "button",
-            "text": "Commands: Off",
-            "tooltip": "Allow approved shell commands in the workspace; unavailable in Plan mode",
-            "action": "toggle-commands",
-            "width": 116,
-            "height": 34,
-            "style": "toggle"
-          },
-          {
-            "id": "plan-toggle",
-            "type": "button",
-            "text": "Plan: Off",
-            "tooltip": "Read-only planning: inspect without editing files or running commands",
-            "action": "toggle-plan",
-            "width": 88,
-            "height": 34,
-            "style": "toggle"
-          },
-          {
-            "type": "spacer",
-            "flex": 1
-          }
-        ],
-        "preset": "rail"
+        "preset": "menubar"
       },
       {
         "type": "row",
@@ -396,37 +258,32 @@
         "children": [
           {
             "type": "column",
-            "width": 296,
-            "padding": 12,
-            "spacing": 8,
+            "width": 262,
+            "padding": 14,
+            "spacing": 10,
             "children": [
               {
                 "type": "row",
-                "height": 24,
-                "spacing": 8,
+                "height": 34,
                 "children": [
                   {
-                    "type": "label",
-                    "text": "Conversations",
-                    "flex": 1,
-                    "height": 24,
-                    "scale": 2,
-                    "preset": "title"
-                  },
-                  {
-                    "id": "session-count",
-                    "type": "label",
-                    "text": "1 conversation",
-                    "height": 20,
-                    "fontSize": 11,
-                    "align": "right",
-                    "preset": "muted"
+                    "id": "new-session",
+                    "type": "button",
+                    "text": "New chat",
+                    "tooltip": "Start a new conversation",
+                    "action": "session-new",
+                    "width": 140,
+                    "height": 34,
+                    "style": "standard",
+                    "fontSize": 13,
+                    "icon": "newDocument",
+                    "flex": 1
                   }
                 ]
               },
               {
                 "type": "row",
-                "height": 32,
+                "height": 34,
                 "spacing": 4,
                 "children": [
                   {
@@ -435,8 +292,8 @@
                     "text": "",
                     "tooltip": "Search conversations",
                     "flex": 1,
-                    "height": 32,
-                    "placeholder": "Search conversations",
+                    "height": 34,
+                    "placeholder": "Search chats",
                     "submitAction": "session-search",
                     "fontSize": 12
                   },
@@ -454,18 +311,43 @@
                 ]
               },
               {
+                "type": "row",
+                "height": 26,
+                "spacing": 8,
+                "children": [
+                  {
+                    "type": "label",
+                    "text": "Chats",
+                    "flex": 1,
+                    "height": 24,
+                    "scale": 2,
+                    "preset": "title",
+                    "fontSize": 14
+                  },
+                  {
+                    "id": "session-count",
+                    "type": "label",
+                    "text": "1 conversation",
+                    "height": 20,
+                    "fontSize": 11,
+                    "align": "right",
+                    "preset": "muted"
+                  }
+                ]
+              },
+              {
                 "id": "search-results",
                 "type": "label",
                 "text": "",
                 "height": 16,
                 "scale": 1,
                 "allowTextClip": true,
-                "preset": "muted"
+                "preset": "muted",
+                "fontSize": 11
               },
               {
                 "id": "session-list",
                 "type": "component",
-                "tooltip": "Conversations; right-click to pin, archive, duplicate, rename, or delete",
                 "component": "host.module",
                 "flex": 1,
                 "props": {
@@ -480,11 +362,11 @@
                 "id": "connection-card",
                 "type": "column",
                 "height": 142,
-                "padding": 10,
-                "spacing": 6,
-                "radius": 12,
-                "background": "$panelRaised",
-                "border": "$border",
+                "padding": 8,
+                "spacing": 5,
+                "radius": 10,
+                "background": "$panel",
+                "border": "$borderSoft",
                 "children": [
                   {
                     "type": "row",
@@ -499,7 +381,8 @@
                         "height": 20,
                         "scale": 2,
                         "allowTextClip": true,
-                        "preset": "title"
+                        "preset": "title",
+                        "fontSize": 13
                       },
                       {
                         "id": "connection-details",
@@ -510,7 +393,8 @@
                         "width": 78,
                         "height": 24,
                         "fontSize": 11,
-                        "style": "flat"
+                        "style": "flat",
+                        "textColor": "$accent"
                       }
                     ]
                   },
@@ -519,7 +403,7 @@
                     "type": "label",
                     "text": "Add an API key to start.",
                     "height": 18,
-                    "fontSize": 12,
+                    "fontSize": 11,
                     "allowTextClip": true,
                     "preset": "muted"
                   },
@@ -528,7 +412,7 @@
                     "type": "label",
                     "text": "No workspace",
                     "height": 16,
-                    "fontSize": 11,
+                    "fontSize": 12,
                     "allowTextClip": true,
                     "preset": "faint"
                   },
@@ -552,10 +436,12 @@
                         "text": "Set workspace",
                         "tooltip": "Open Settings to choose a workspace folder",
                         "action": "settings-open",
-                        "width": 146,
+                        "width": 160,
                         "height": 30,
                         "fontSize": 12,
-                        "style": "standard"
+                        "style": "toolbar",
+                        "icon": "folder",
+                        "textColor": "$softText"
                       },
                       {
                         "type": "spacer",
@@ -654,7 +540,8 @@
                 ]
               }
             ],
-            "preset": "rail"
+            "preset": "rail",
+            "id": "sidebar"
           },
           {
             "type": "separator",
@@ -667,10 +554,73 @@
             "spacing": 0,
             "children": [
               {
+                "type": "row",
+                "height": 60,
+                "padding": 14,
+                "spacing": 8,
+                "children": [
+                  {
+                    "id": "model-menu",
+                    "type": "menu",
+                    "text": "deepseek-v4.1-flash",
+                    "tooltip": "Choose the active model",
+                    "width": 198,
+                    "height": 32,
+                    "fontSize": 13,
+                    "style": "standard",
+                    "items": [
+                      {
+                        "label": "Refresh model list",
+                        "action": "refresh-models"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "app-status",
+                    "type": "label",
+                    "text": "Ready",
+                    "flex": 1,
+                    "height": 24,
+                    "fontSize": 12,
+                    "allowTextClip": true,
+                    "preset": "muted",
+                    "align": "right"
+                  },
+                  {
+                    "id": "commands-button",
+                    "type": "component",
+                    "component": "host.module",
+                    "tooltip": "Searchable commands and actions",
+                    "width": 104,
+                    "height": 32,
+                    "props": {
+                      "path": "@exe/commands.dll"
+                    }
+                  },
+                  {
+                    "id": "settings-button",
+                    "type": "component",
+                    "component": "host.module",
+                    "tooltip": "Provider, key, and workspace settings",
+                    "width": 88,
+                    "height": 32,
+                    "props": {
+                      "path": "@exe/settings.dll"
+                    }
+                  }
+                ],
+                "preset": "page",
+                "id": "chat-toolbar"
+              },
+              {
+                "type": "separator",
+                "orientation": "horizontal"
+              },
+              {
                 "id": "session-header",
                 "type": "column",
-                "height": 64,
-                "padding": 14,
+                "height": 62,
+                "padding": 10,
                 "spacing": 2,
                 "children": [
                   {
@@ -680,7 +630,8 @@
                     "scale": 2,
                     "height": 26,
                     "allowTextClip": true,
-                    "preset": "title"
+                    "preset": "title",
+                    "fontSize": 16
                   },
                   {
                     "id": "session-meta",
@@ -704,116 +655,9 @@
                 "preset": "page"
               },
               {
-                "id": "empty-starters",
-                "type": "row",
-                "height": 108,
-                "padding": 0,
-                "spacing": 12,
-                "children": [
-                  {
-                    "type": "spacer",
-                    "flex": 1
-                  },
-                  {
-                    "type": "column",
-                    "width": 214,
-                    "padding": 12,
-                    "spacing": 8,
-                    "preset": "card",
-                    "children": [
-                      {
-                        "id": "starter-explain",
-                        "type": "button",
-                        "text": "Explain this code",
-                        "tooltip": "Fill the composer with a starter task",
-                        "action": "starter-prompt:Explain this code",
-                        "icon": "terminal",
-                        "height": 32,
-                        "fontSize": 12,
-                        "style": "standard"
-                      },
-                      {
-                        "type": "label",
-                        "text": "Paste or reference code",
-                        "align": "center",
-                        "height": 18,
-                        "fontSize": 11,
-                        "allowTextClip": true,
-                        "preset": "muted"
-                      }
-                    ]
-                  },
-                  {
-                    "type": "column",
-                    "width": 214,
-                    "padding": 12,
-                    "spacing": 8,
-                    "preset": "card",
-                    "children": [
-                      {
-                        "id": "starter-plan",
-                        "type": "button",
-                        "text": "Draft a plan",
-                        "tooltip": "Fill the composer with a planning task",
-                        "action": "starter-prompt:Draft a plan for this task",
-                        "icon": "newDocument",
-                        "height": 32,
-                        "fontSize": 12,
-                        "style": "standard"
-                      },
-                      {
-                        "type": "label",
-                        "text": "Turn a goal into steps",
-                        "align": "center",
-                        "height": 18,
-                        "fontSize": 11,
-                        "allowTextClip": true,
-                        "preset": "muted"
-                      }
-                    ]
-                  },
-                  {
-                    "type": "column",
-                    "width": 214,
-                    "padding": 12,
-                    "spacing": 8,
-                    "preset": "card",
-                    "children": [
-                      {
-                        "id": "starter-summarize",
-                        "type": "button",
-                        "text": "Summarize a file",
-                        "tooltip": "Set a workspace or summarize a file",
-                        "action": "starter-prompt:Summarize this file",
-                        "icon": "file",
-                        "height": 32,
-                        "fontSize": 12,
-                        "style": "standard"
-                      },
-                      {
-                        "id": "starter-summarize-note",
-                        "type": "label",
-                        "text": "Needs a workspace",
-                        "align": "center",
-                        "height": 18,
-                        "fontSize": 11,
-                        "allowTextClip": true,
-                        "preset": "muted"
-                      }
-                    ]
-                  },
-                  {
-                    "type": "spacer",
-                    "flex": 1
-                  }
-                ],
-                "preset": "page"
-              },
-              {
                 "id": "conversation-widget",
                 "type": "component",
                 "component": "host.module",
-                "tooltip": "Conversation; PageUp/PageDown scrolls",
                 "flex": 1,
                 "props": {
                   "path": "@exe/conversation.dll"
@@ -821,8 +665,8 @@
               },
               {
                 "type": "row",
-                "height": 176,
-                "padding": 12,
+                "height": 198,
+                "padding": 16,
                 "spacing": 0,
                 "preset": "page",
                 "children": [
@@ -833,10 +677,10 @@
                   {
                     "type": "column",
                     "width": 640,
-                    "height": 152,
+                    "height": 166,
                     "padding": 10,
-                    "spacing": 8,
-                    "radius": 12,
+                    "spacing": 6,
+                    "radius": 14,
                     "background": "$panelRaised",
                     "border": "$border",
                     "children": [
@@ -884,10 +728,10 @@
                         "id": "lite-input",
                         "type": "textArea",
                         "text": "",
-                        "height": 70,
+                        "height": 46,
                         "flex": 1,
                         "fontSize": 14,
-                        "placeholder": "Message Aurora…",
+                        "placeholder": "Ask Aurora anything…",
                         "submitAction": "send",
                         "menu": [
                           {
@@ -897,10 +741,91 @@
                         ]
                       },
                       {
+                        "id": "session-bar",
                         "type": "row",
-                        "height": 34,
+                        "height": 28,
                         "padding": 0,
                         "spacing": 8,
+                        "children": [
+                          {
+                            "id": "session-controls-label",
+                            "type": "label",
+                            "text": "Mode",
+                            "width": 40,
+                            "height": 24,
+                            "scale": 1,
+                            "preset": "muted",
+                            "fontSize": 11
+                          },
+                          {
+                            "id": "thinking-toggle",
+                            "type": "button",
+                            "text": "Thinking: On",
+                            "tooltip": "Show or hide model reasoning",
+                            "action": "toggle-thinking",
+                            "width": 100,
+                            "height": 28,
+                            "style": "toolbar",
+                            "fontSize": 12
+                          },
+                          {
+                            "id": "tools-toggle",
+                            "type": "button",
+                            "text": "Tools: Off",
+                            "tooltip": "Enable workspace tools (read, edit, commands)",
+                            "action": "toggle-tools",
+                            "width": 80,
+                            "height": 28,
+                            "style": "toolbar",
+                            "fontSize": 12
+                          },
+                          {
+                            "id": "write-toggle",
+                            "type": "button",
+                            "text": "Writes: Off",
+                            "tooltip": "Allow approved workspace writes and edits; unavailable in Plan mode",
+                            "action": "toggle-writes",
+                            "width": 92,
+                            "height": 28,
+                            "style": "toolbar",
+                            "fontSize": 12
+                          },
+                          {
+                            "id": "commands-toggle",
+                            "type": "button",
+                            "text": "Commands: Off",
+                            "tooltip": "Allow approved shell commands in the workspace; unavailable in Plan mode",
+                            "action": "toggle-commands",
+                            "width": 116,
+                            "height": 28,
+                            "style": "toolbar",
+                            "fontSize": 12
+                          },
+                          {
+                            "id": "plan-toggle",
+                            "type": "button",
+                            "text": "Plan: Off",
+                            "tooltip": "Read-only planning: inspect without editing files or running commands",
+                            "action": "toggle-plan",
+                            "width": 84,
+                            "height": 28,
+                            "style": "toolbar",
+                            "fontSize": 12
+                          },
+                          {
+                            "type": "spacer",
+                            "flex": 1
+                          }
+                        ],
+                        "preset": "raised",
+                        "background": "$panelRaised",
+                        "border": "$panelRaised"
+                      },
+                      {
+                        "type": "row",
+                        "height": 32,
+                        "padding": 0,
+                        "spacing": 6,
                         "children": [
                           {
                             "id": "composer-hint",
@@ -928,10 +853,10 @@
                             "type": "menu",
                             "text": "More",
                             "tooltip": "Export the transcript",
-                            "width": 72,
+                            "width": 64,
                             "height": 30,
                             "fontSize": 12,
-                            "style": "standard",
+                            "style": "toolbar",
                             "items": [
                               {
                                 "label": "Export transcript",
@@ -966,21 +891,23 @@
                             "type": "button",
                             "text": "Send",
                             "action": "send",
-                            "width": 92,
+                            "width": 88,
                             "height": 32,
-                            "fontSize": 12,
+                            "fontSize": 13,
                             "style": "primary"
                           }
                         ]
                       }
-                    ]
+                    ],
+                    "id": "composer",
+                    "flex": 1
                   },
                   {
                     "type": "spacer",
                     "flex": 1
                   }
                 ],
-                "preset": "page"
+                "id": "composer-area"
               }
             ],
             "preset": "page"

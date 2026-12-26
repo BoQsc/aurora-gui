@@ -1,26 +1,17 @@
 module opencodelite.store;
 
+public import opencodelite.messages : LiteMessage;
 import opencodelite.messages : parseTranscript;
 import opencodelite.settings : defaultSettingsPath;
 import std.algorithm.sorting : sort;
 import std.conv : to;
 import std.datetime : Clock, SysTime;
-import std.file : exists, mkdirRecurse, readText, remove, rename, write;
+import aurorahost.atomic_file : publishFile, readPublishedText;
+import aurorahost.text_preview : previewText;
+import std.file : exists, mkdirRecurse;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.path : buildPath, dirName;
-import std.string : splitLines, strip;
-
-/// One stored turn. Content is the raw Markdown the user/model produced.
-struct LiteMessage
-{
-    string id;
-    string role;       // user, assistant, system
-    string timestamp;  // display timestamp
-    string content;
-    string reasoning;
-    string status;     // streaming, done, failed, stopped
-    string error;      // provider/detail text for failed turns
-}
+import std.string : splitLines, startsWith, strip;
 
 /// A named conversation. Sessions are the product's unit of history; they are
 /// not fixed workspace slots.
@@ -119,7 +110,7 @@ string sessionTitle(const ref LiteSession session)
             const text = line.strip;
             if (text.length == 0)
                 continue;
-            return text.length > 42 ? text[0 .. 42] ~ "…" : text;
+            return previewText(text, 42);
         }
     }
     return session.name.length > 0 ? session.name : "New chat";
@@ -127,6 +118,8 @@ string sessionTitle(const ref LiteSession session)
 
 string sessionPreview(const ref LiteSession session)
 {
+    if (session.draft.strip.length)
+        return "Draft · " ~ previewText(session.draft.strip.splitLines[0], 72);
     string statusPrefix;
     if (session.messages.length > 0)
     {
@@ -143,11 +136,16 @@ string sessionPreview(const ref LiteSession session)
         const message = session.messages[index];
         foreach (line; message.content.splitLines)
         {
-            const text = line.strip;
-            if (text.length == 0)
-                continue;
+            auto text = line.strip;
+            if (text.startsWith("```")) continue;
+            if (text.startsWith("#"))
+            {
+                const title = text.strip("#");
+                if (title.startsWith(" ")) text = title.strip;
+            }
+            if (!text.length) continue;
             return statusPrefix ~ (message.role == "user" ? "You: " : "") ~
-                (text.length > 72 ? text[0 .. 72] ~ "…" : text);
+                previewText(text, 72);
         }
     }
     return statusPrefix.length > 0
@@ -197,11 +195,7 @@ void saveStore(ref SessionStore store)
         encodedSessions ~= JSONValue(encoded);
     }
     document["sessions"] = JSONValue(encodedSessions);
-    const temporary = path ~ ".tmp";
-    write(temporary, document.toString() ~ "\n");
-    if (exists(path))
-        remove(path);
-    rename(temporary, path);
+    publishFile(path, document.toString() ~ "\n", true);
 }
 
 private LiteMessage messageFromJson(JSONValue value)
@@ -286,7 +280,7 @@ private void migrateLegacy(ref SessionStore store)
         return;
     try
     {
-        const document = parseJSON(readText(path));
+        const document = parseJSON(readPublishedText(path));
         if (auto rows = "slots" in document.object)
             if (rows.type == JSONType.array)
             {
@@ -334,7 +328,7 @@ private void migrateLegacy(ref SessionStore store)
     }
 }
 
-SessionStore loadStore()
+SessionStore loadStore(bool strict = false)
 {
     SessionStore store;
     const path = sessionsPath();
@@ -342,7 +336,11 @@ SessionStore loadStore()
     {
         try
         {
-            const document = parseJSON(readText(path));
+            const document = parseJSON(readPublishedText(path));
+            if (strict && (document.type != JSONType.object ||
+                ("sessions" in document.object) is null ||
+                document["sessions"].type != JSONType.array))
+                throw new Exception("Invalid session store");
             if (auto active = "activeId" in document.object)
                 if (active.type == JSONType.string)
                     store.activeId = active.str;
@@ -359,13 +357,17 @@ SessionStore loadStore()
                             store.sessions ~= session;
                     }
         }
-        catch (Exception)
+        catch (Exception error)
         {
+            if (strict)
+                throw error;
             store = SessionStore.init;
         }
     }
     else
     {
+        if (strict)
+            throw new Exception("Missing session store");
         migrateLegacy(store);
     }
     if (store.sessions.length == 0)

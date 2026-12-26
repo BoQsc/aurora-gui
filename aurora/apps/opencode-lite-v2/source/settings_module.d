@@ -1,6 +1,12 @@
 module settings_module;
 
+import aurorahost.module_runtime : initializeModuleRuntime, releaseModuleMemory,
+    RetirableModule;
+
+mixin RetirableModule;
 import aurorahost.ui_module_abi;
+import aurorahost.module_ui;
+mixin ModuleControls;
 import opencodelite.settings : LiteSettings, loadSettings, openAiBaseUrl,
     openAiModel, openCodeBaseUrl, openCodeModel, isOpenAiBaseUrl,
     isOpenCodeBaseUrl, saveSettings;
@@ -17,16 +23,10 @@ private enum int FieldKey = 3;
 private enum int FieldProfile = 4;
 private enum int FieldCount = 5;
 
-private struct Hit
-{
-    int kind;
-    int x, y, width, height;
-    string data;
-}
 
-private __gshared const(HostApi)* host;
 private __gshared int mode;
 private __gshared int focus;
+private __gshared ModuleLineEdit editor;
 private __gshared string[FieldCount] values;
 private __gshared bool keySet;
 private __gshared bool thinkingOn;
@@ -37,73 +37,6 @@ private __gshared string[] recent;
 private __gshared string[] profiles;
 
 private __gshared string stateText;
-private __gshared Hit[] hits;
-
-private uint color(string name, uint fallback)
-{
-    if (host !is null && host.color !is null)
-    {
-        const value = host.color(cast(void*) host.context, name.ptr);
-        if (value != 0)
-            return value;
-    }
-    return fallback;
-}
-
-private void text(CanvasApi* canvas, int x, int y, int width, int height,
-    string value, uint argb, int pixelSize, ModuleAlignment alignment)
-{
-    if (canvas is null || canvas.text is null || value.length == 0)
-        return;
-    canvas.text(canvas.context, x, y, width, height, toStringz(value), argb,
-        pixelSize, cast(int) alignment, 0, 0);
-}
-
-private void addHit(int kind, int x, int y, int width, int height,
-    string data = "")
-{
-    if (width > 0 && height > 0)
-        hits ~= Hit(kind, x, y, width, height, data);
-}
-
-private bool contains(const Hit hit, int x, int y)
-{
-    return x >= hit.x && y >= hit.y && x < hit.x + hit.width &&
-        y < hit.y + hit.height;
-}
-
-private void requestCursor(int kind)
-{
-    if (host !is null && host.setCursor !is null)
-        host.setCursor(cast(void*) host.context, kind);
-}
-
-private void updateCursor(int x, int y)
-{
-    foreach (hit; hits)
-        if (contains(hit, x, y))
-        {
-            if (hit.kind >= 10 && hit.kind < 10 + FieldCount)
-                requestCursor(2);
-            else
-                requestCursor(1);
-            return;
-        }
-    requestCursor(0);
-}
-
-private void dispatch(string action)
-{
-    if (host !is null && host.dispatch !is null)
-        host.dispatch(cast(void*) host.context, toStringz(action));
-}
-
-
-private void closePopup()
-{
-    if (host !is null && host.popupClose !is null)
-        host.popupClose(cast(void*) host.context);
-}
 
 private void loadForm()
 {
@@ -141,7 +74,11 @@ private void loadForm()
 private void save()
 {
     auto settings = loadSettings();
-    settings.baseUrl = values[FieldBase].strip;
+    const base = values[FieldBase].strip;
+    if (base != settings.baseUrl)
+        settings.apiKey = isOpenCodeBaseUrl(base) ? settings.openCodeKey :
+            isOpenAiBaseUrl(base) ? settings.openAiKey : "";
+    settings.baseUrl = base;
     settings.model = values[FieldModel].strip;
     settings.workspace = values[FieldWorkspace].strip;
     if (values[FieldKey].strip.length > 0)
@@ -165,8 +102,8 @@ private void clearKey()
 {
     auto settings = loadSettings();
     settings.apiKey = "";
-    settings.openCodeKey = "";
-    settings.openAiKey = "";
+    if (isOpenCodeBaseUrl(settings.baseUrl)) settings.openCodeKey = "";
+    if (isOpenAiBaseUrl(settings.baseUrl)) settings.openAiKey = "";
     saveSettings(settings);
     keySet = false;
     values[FieldKey] = "";
@@ -203,34 +140,6 @@ private void saveProfile()
     dispatch("settings-changed");
 }
 
-private char keyChar(int key, uint modifiers)
-{
-    const shift = (modifiers & ModuleModifier.shift) != 0;
-    if (key >= 26 && key <= 51)
-    {
-        char value = cast(char) ('a' + key - 26);
-        return shift ? cast(char) (value - 'a' + 'A') : value;
-    }
-    if (key >= 16 && key <= 25)
-        return cast(char) ('0' + key - 16);
-    switch (key)
-    {
-        case ModuleKey.space: return ' ';
-        case 64: return shift ? '_' : '-';
-        case 65: return shift ? '+' : '=';
-        case 66: return shift ? '{' : '[';
-        case 67: return shift ? '}' : ']';
-        case 68: return shift ? '|' : '\\';
-        case 69: return shift ? ':' : ';';
-        case 70: return shift ? '"' : '\'';
-        case 71: return shift ? '~' : '`';
-        case 72: return shift ? '<' : ',';
-        case 73: return shift ? '>' : '.';
-        case 74: return shift ? '?' : '/';
-        default: return 0;
-    }
-}
-
 private void drawField(CanvasApi* canvas, int x, int y, int width, int field,
     string value, bool secret)
 {
@@ -239,15 +148,15 @@ private void drawField(CanvasApi* canvas, int x, int y, int width, int field,
         color("$canvas", 0xff0f1117),
         active ? color("$accent", 0xff4f8cff)
                : color("$border", 0xff3a3a45), 1);
-    string shown = value;
-    if (secret)
-    {
-        shown = "";
-        foreach (_; 0 .. value.length)
-            shown ~= "•";
-    }
+    string shown = secret && value.length ? "••••••••" : value;
     if (active)
-        shown ~= "|";
+    {
+        if (editor.selected())
+            canvas.fillRect(canvas.context, x + 5, y + 4, width - 10, 24,
+                color("$railSelection", 0xff302c4a));
+        shown = editor.display(value, secret);
+    }
+    shown = fitText(canvas, shown, width - 16, 12, active);
     if (shown.length == 0)
         shown = field == FieldKey && keySet ? "Key set — blank keeps it" :
             field == FieldWorkspace ? "Folder for read/write tools" : "";
@@ -255,7 +164,7 @@ private void drawField(CanvasApi* canvas, int x, int y, int width, int field,
         field == FieldKey && keySet && value.length == 0
             ? color("$faint", 0xff5f6878)
             : color("$text", 0xffe8ecf4), 12, ModuleAlignment.left);
-    addHit(10 + field, x, y, width, 32);
+    addHit(10 + field, x, y, width, 32, "", 2);
 }
 
 private void drawToggle(CanvasApi* canvas, int y, int kind, bool value,
@@ -278,11 +187,12 @@ private void drawButton(CanvasApi* canvas, int x, int y, int width, int height,
     int kind, string label, bool accent, string data = "")
 {
     canvas.roundedRect(canvas.context, x, y, width, height, 8,
-        accent ? color("$accentStrong", 0xff4f8cff)
+        hover.kind == kind ? color(accent ? "$accentHover" : "$buttonHover", 0xff303345)
+               : accent ? color("$accentStrong", 0xff4f8cff)
                : color("$panelRaised", 0xff151b25),
         accent ? color("$accentStrong", 0xff4f8cff)
                : color("$border", 0xff3a3a45), 1);
-    text(canvas, x, y, width, height, label,
+    text(canvas, x, y, width, height, fitText(canvas, label, width - 8, 12),
         accent ? color("$white", 0xffffffff)
                : color("$text", 0xffe8ecf4),
         12, ModuleAlignment.center);
@@ -296,14 +206,30 @@ export extern(C) int aurora_ui_module_version()
 
 export extern(C) int aurora_ui_module_init(const(HostApi)* api)
 {
+    if (!initializeModuleRuntime()) return 1;
     host = api;
     mode = ButtonMode;
-    loadForm();
     return 0;
+}
+
+export extern(C) void aurora_ui_module_popup_reset()
+{
+    mode = ButtonMode;
+    focus = FieldBase;
+    editor.reset();
+    values[] = null;
+    recent = null;
+    profiles = null;
+    keySet = false;
+    hover = Hit.init;
+    hits = null;
 }
 
 export extern(C) void aurora_ui_module_shutdown()
 {
+    aurora_ui_module_popup_reset();
+    host = null;
+    releaseModuleMemory();
 }
 
 export extern(C) const(char)* aurora_ui_module_state()
@@ -324,6 +250,7 @@ export extern(C) void aurora_ui_module_restore(const(char)* state)
         if (auto value = "mode" in document.object)
             if (value.type == JSONType.integer)
                 mode = cast(int) value.integer;
+        if (mode == SettingsMode) loadForm();
     }
     catch (Exception)
     {
@@ -345,7 +272,7 @@ export extern(C) void aurora_ui_module_paint(const(CanvasApi)* api,
     if (mode == ButtonMode)
     {
         canvas.roundedRect(canvas.context, 0, 0, width, height, 8,
-            color("$panelRaised", 0xff151b25),
+            hover.kind == 1 ? color("$buttonHover", 0xff303345) : color("$panelRaised", 0xff151b25),
             color("$border", 0xff3a3a45), 1);
         text(canvas, 8, 0, width - 16, height, "Settings",
             color("$text", 0xffe8ecf4), 12, ModuleAlignment.center);
@@ -423,17 +350,19 @@ export extern(C) void aurora_ui_module_paint(const(CanvasApi)* api,
     drawButton(canvas, width - 88, height - 42, 70, 30, 43, "Save", true);
 }
 
-export extern(C) int aurora_ui_module_input(int kind, int x, int y,
+mixin ModuleInputHandler!handleInput;
+
+private int handleInput(int kind, int x, int y,
     int button, int wheel, int width, int height, int key, uint modifiers)
 {
     if (kind == ModuleInputKind.pointerMove)
     {
-        updateCursor(x, y);
-        return 0;
+        return updateCursor(x, y);
     }
     if (mode == ButtonMode)
     {
-        if (kind == ModuleInputKind.pointerDown && button == 1)
+        if ((kind == ModuleInputKind.pointerDown && button == 1) ||
+            (kind == ModuleInputKind.keyDown && (key == ModuleKey.enter || key == ModuleKey.space)))
         {
             if (host !is null && host.popupOpen !is null)
             {
@@ -454,7 +383,8 @@ export extern(C) int aurora_ui_module_input(int kind, int x, int y,
         }
         if (key == ModuleKey.tab)
         {
-            focus = (focus + 1) % FieldCount;
+            focus = (focus + ((modifiers & ModuleModifier.shift) ? FieldCount - 1 : 1)) % FieldCount;
+            editor.reset();
             return 1;
         }
         if (key == ModuleKey.enter)
@@ -462,26 +392,21 @@ export extern(C) int aurora_ui_module_input(int kind, int x, int y,
             save();
             return 1;
         }
-        const field = focus;
-        if (key == ModuleKey.backspace)
+        const before = values[focus];
+        if (!editor.input(values[focus], key, modifiers)) return 0;
+        if (focus == FieldBase && values[focus] != before)
         {
-            if (values[field].length > 0)
-                values[field] = values[field][0 .. $ - 1];
-            return 1;
+            keySet = false;
+            values[FieldKey] = "";
         }
-        const character = keyChar(key, modifiers);
-        if (character != 0)
-        {
-            values[field] ~= character;
-            return 1;
-        }
-        return 0;
+        return 1;
     }
     if (kind == ModuleInputKind.pointerDown && button == 1)
     {
         foreach (hit; hits)
-            if (contains(hit, x, y))
+            if (hit.contains(x, y))
             {
+                editor.reset();
                 if (hit.kind >= 10 && hit.kind < 10 + FieldCount)
                     focus = hit.kind - 10;
                 else if (hit.kind == 1)
@@ -494,6 +419,7 @@ export extern(C) int aurora_ui_module_input(int kind, int x, int y,
                 {
                     values[FieldBase] = openCodeBaseUrl;
                     values[FieldModel] = openCodeModel;
+                    values[FieldKey] = "";
                     keySet = loadSettings().openCodeKey.length > 0;
                     focus = FieldBase;
                 }
@@ -501,6 +427,7 @@ export extern(C) int aurora_ui_module_input(int kind, int x, int y,
                 {
                     values[FieldBase] = openAiBaseUrl;
                     values[FieldModel] = openAiModel;
+                    values[FieldKey] = "";
                     keySet = loadSettings().openAiKey.length > 0;
                     focus = FieldBase;
                 }
@@ -535,6 +462,8 @@ export extern(C) int aurora_ui_module_input(int kind, int x, int y,
                         const fields = profiles[cast(size_t) index].split("|");
                         if (fields.length >= 3)
                         {
+                            values[FieldKey] = "";
+                            keySet = false;
                             values[FieldBase] = fields[1];
                             values[FieldModel] = fields[2];
                             focus = FieldBase;

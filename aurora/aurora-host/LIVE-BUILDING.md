@@ -11,63 +11,76 @@ Copy `aurora-host.exe` anywhere and run:
 aurora-host.exe --dev
 ```
 
-With no scene argument, the executable writes `aurora-scene.json` from its
-embedded starter scene in the current directory and opens it. Pass a path to
-open an existing scene:
+Run this in a writable folder. The host opens `aurora-scene.json` and creates
+it from the embedded [scratchpad](../aurora-host-core/assets/starter.scene.json)
+if missing. To work on another scene use `aurora-host.exe --dev my.scene.json`.
+
+If the file already contains a syntax or component error, the editor opens
+with the original text, an error and a paused preview. The first valid
+apply starts the preview in the same window.
+
+Try renaming the preview page with Enter. Edit a color or a caption in
+**Source**, or use **Styles** to edit tokens. The preview sits beside the
+editor when the window has room. On narrow windows the panel floats over
+the scene. **Hide** gives the preview the full width.
+
+- **Live** watches disk saves and applies panel edits after a 250 ms pause.
+  Turn it off to pause both. **Reload** applies and saves the panel text.
+- **Save** validates and writes the source without forcing an apply.
+  **Save As** switches to a new path. **New** creates a fresh scratchpad
+  at an unused path. Changing projects clears the previous project's drafts.
+- **Browse** fills the path field. **Open** loads the file without writing
+  to it and discards any pending panel edits. If disk and editor both
+  change, use **Save As** to keep your draft or **Open** to accept disk.
+- Parsing, action checks and component preparation precede live publication.
+  Invalid edits stay visible for correction while the previous view runs.
+  A same-directory rename publishes valid edits. Keep stable node IDs
+  to retain focus, drafts and selection across structural changes.
+
+### Take a scene with you
+
+**Export scene** uses the panel text and creates a new sibling folder ending
+in `-portable`. The command-line form takes a saved scene and a new folder.
 
 ```text
-aurora-host.exe --dev samples/live-lab.scene.json
+aurora-host.exe --export aurora-scene.json --out MyApp
+MyApp\MyApp.exe
 ```
 
-The host-owned `DEV · SCENE SOURCE` panel floats on the right. It survives a
-reload:
+Move the folder as a unit. The windowed executable starts its matching
+`MyApp.scene.json` without arguments. Use `--app` when adding options such
+as `--watch`. Without a matching scene, double-click opens the developer
+panel. The exporter stages the executable, scene, relative image and canvas
+assets and declared `host.module` DLLs. Module paths beginning with `@exe/`
+resolve beside the source executable. An existing output folder is never
+replaced. The package excludes Python controllers, runtime state, indirect
+DLL dependencies and module-specific data. Shared surfaces require a
+separate producer and cannot be exported this way.
 
-- The **project path** field is the project selector. Type or paste a path and
-  use **New** (creates the starter there), **Open** (reads and applies it), or
-  **Save As** (writes the current source there and makes it the project).
-- **Live** is on by default: edits apply about 250 ms after you stop typing. No
-  Reload click is required for gradual scene building.
-- **Reload** writes the editor source to the scene file and applies it.
-- **Save** writes the editor source without applying it.
-- **Live** can be toggled off when a deterministic manual Reload is wanted.
-- Errors are reported in the panel; an invalid reload leaves the previous tree
-  visible.
-
-Live edits are validated in a temporary file before the real scene file is
-written. A partial or invalid edit therefore cannot corrupt the project or
-replace the last valid tree. Focus and caret in the source editor are restored
-after each apply.
-
-`--dev --control` exposes the panel through the existing control channel:
-`aurora.dev.source`, `aurora.dev.path`, `aurora.dev.reload`, `aurora.dev.save`,
-`aurora.dev.new`, `aurora.dev.open`, and `aurora.dev.saveas`. No Python, browser,
-D compiler, or IDE is required to use `--dev`.
-
-For automation, the host itself can expose the same JSON-lines protocol on a
-loopback socket:
+### Control a running editor
 
 ```text
-aurora-host.exe --dev samples/live-lab.scene.json --listen 8795
-python -B tools/live_cli.py --port 8795 '{"command":"ping"}'
+aurora-host.exe --dev my.scene.json --listen 8795
+python -B tools/live_cli.py --port 8795 status
 ```
 
-`--listen` mirrors the normal `RESPONSE {...}` and `EVENT {...}` stream. The
-Python bridge is now optional legacy tooling; it is not required for the live
-loop, screenshots, or control.
+Use the existing port if a window is already running. The host supports
+multiple loopback connections. Each `RESPONSE` returns to the submitting
+channel with its request ID. `EVENT` messages reach every subscriber.
+Slow TCP observers can be disconnected when their output queue fills.
+`status` includes `scenePath`, `sceneGeneration`, `sceneChecks` and
+`reloadError`. For `--run --watch`, `{"command":"reload","ifChanged":true}`
+skips a revision accepted by the file watcher.
 
-The scene file is the program. The executable creates the first one; you edit
-and save it in the panel.
-
-The project path is deliberate instead of a modal file dialog: it is keyboard
-driven, visible, and testable through the same control channel. A native file
-browser is a later UI addition, not a runtime dependency.
+The panel exposes `aurora.dev.source`, `aurora.dev.path`, `aurora.dev.browse`,
+`aurora.dev.new`, `aurora.dev.open`, `aurora.dev.save`, `aurora.dev.saveas`,
+`aurora.dev.reload` and `aurora.dev.export` through the same protocol.
+Use `--control` for standard input/output.
 
 ### Current limits
 
 - The package target is Windows 10/11 x64. Do not claim other hosts without a
   separate port and verification.
-- The panel is an overlay on the right, not a split-pane editor; **Hide** collapses
-  it to a small **DEV** tab so the scene can be viewed full-width.
 - A live apply reconciles the retained widgets by node id and type: unchanged
   widgets are updated in place and child lists are reconciled by key through
   `reconcileChildren`. Keyed runtime state survives reloads, node removals and
@@ -86,24 +99,6 @@ browser is a later UI addition, not a runtime dependency.
   need live UI code should use a `host.module` component instead; it draws
   through a stable C ABI and swaps generations without closing the window. See
   [aurora-host-core/UI-MODULES.md](../aurora-host-core/UI-MODULES.md).
-- Project selection is the editable path field, not a native file browser. The
-  path, New, Open, and Save As actions are host-owned and testable.
-
-## Scope boundary
-
-The host is a Windows 10/11 x64 scene runner with a compile-time component set.
-These are deliberate boundaries, not silent gaps:
-
-- **Custom D widgets/components:** there is no dynamic widget ABI. A component
-  is compiled into the host. Programs that render themselves use the shared
-  surface instead of a plugin DLL.
-- **Cross-platform packaging:** only Windows 10/11 x64 is built and verified
-  here. Linux/macOS packaging needs separate platform builds and test receipts.
-- **Single-file project container:** the executable creates a scene file next to
-  it. A project bundle/container is a separate storage design.
-
-Changing any of these is an architectural extension with its own verification,
-not a switch in the scene schema.
 
 ## Pieces
 
@@ -197,8 +192,8 @@ python -B tools/live_cli.py '{"command":"shutdown"}'
 
 - The socket binds to `127.0.0.1` only. This is a local development tool, not a
   security boundary.
-- `--listen` accepts one loopback client at a time; commands are serialized
-  through the same UI-thread queue as stdin.
+- Socket and stdin commands use the same UI-thread queue. Socket writers run
+  independently of the rendering thread.
 - The bridge copies the executable into `build/live-harness/run/<stamp>/` so the
   build output stays unlocked.
 - The scene is tracked; screenshots, logs, pid file, and run copies live under

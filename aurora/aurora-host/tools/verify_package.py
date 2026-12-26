@@ -118,7 +118,8 @@ def verify_ppm(path: Path) -> tuple[int, int]:
 class HostSession:
     def __init__(self, executable: Path, root: Path):
         self.process = subprocess.Popen(
-            [str(executable), "--run", "samples/hello.scene.json", "--control"],
+            [str(executable), "--run", "samples/hello.scene.json", "--control",
+             "--minimized", "--no-activate", "--allow-termination"],
             cwd=root,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -256,6 +257,13 @@ def verify_package(package: Path) -> None:
             width, height = verify_ppm(output)
             print(f"render: {scene} {width}x{height}")
 
+        run(executable, ["--export", "samples/image.scene.json", "--out", "ImagePreview"], root)
+        moved = (root / "ImagePreview").rename(extraction / "Moved app")
+        exported = moved / "ImagePreview.exe"
+        if sha256(exported) != sha256(executable):
+            raise VerificationError("export did not carry the packaged executable")
+        run(exported, ["--check", "ImagePreview.scene.json"], moved)
+        print("export: verified relocated scene with relative asset")
         verify_control(executable, root)
         print("CRT imports: Windows msvcrt.dll only")
         print(f"icon: embedded RT_GROUP_ICON with {icon_frames} frames")

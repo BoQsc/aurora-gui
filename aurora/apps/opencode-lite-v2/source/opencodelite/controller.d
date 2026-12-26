@@ -9,12 +9,14 @@ import opencodelite.settings : LiteSettings, isOpenAiBaseUrl,
 import opencodelite.workspaceopen : openWorkspace;
 import opencodelite.store : LiteMessage, LiteSession, SessionStore,
     activeIndex, activeSessionId, loadStore, makeMessage, makeSession,
-    saveStore, sessionIndex, sessionTitle, touchSession;
+    saveStore, sessionIndex, sessionsPath, sessionTitle, touchSession;
 import opencodelite.http : ModelsResult, fetchModels;
 import std.conv : to;
 import std.datetime : Clock;
-import std.datetime.stopwatch : StopWatch;
-import std.file : exists, mkdirRecurse, readText, write;
+import aurorahost.background : BackgroundTask;
+import aurorahost.text_preview : previewText;
+import core.time : MonoTime, msecs;
+import std.file : FileException, exists, mkdirRecurse, readText, write;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.path : baseName, buildPath, dirName, extension, stripExtension;
 import std.string : indexOf, join, splitLines, startsWith, strip, toLower;
@@ -34,11 +36,7 @@ interface LiteView
     bool closeHost();
 }
 
-/**
- * Aurora OpenCode Lite is a focused chat client: real sessions, real provider
- * settings, structured messages, Markdown rendering, and streaming. It is not a
- * tool-executing agent; that remains the Pro product.
- */
+/// Owns the active chat. Worker threads hand results back through service().
 final class LiteController
 {
     private LiteView _view;
@@ -46,7 +44,6 @@ final class LiteController
     private ChatSession _session;
     private SessionStore _store;
     private string _status = "Ready";
-    private string _lastPrompt;
     private bool _lastFailed;
     private string _streamingId;
     private string _toolActivity;
@@ -61,22 +58,41 @@ final class LiteController
     private string _queuedPrompt;
     private string _approvalText;
     private string _modelFilter;
+    private BackgroundTask!ModelsResult _modelsJob;
     private bool _testingConnection;
+    private bool _verified;
+    private string _lookupBase, _lookupKey;
+    private MonoTime _lookupStart;
+    private MonoTime _nextFlush, _nextDraftCheck;
+    private bool _pendingStream;
+    private bool _savePending;
+    private MonoTime _retrySave;
+    private bool _watchDraft;
+    private string _observedDraft;
     private bool _connectionDetails;
 
-    this(LiteView view, LiteSettings settings)
+    this(LiteView view, LiteSettings settings, bool watchDraft = true)
     {
         _view = view;
         _settings = settings;
-        _store = loadStore();
-        // Materialize the migrated (or first) session document so the host-side
-        // message list sees the same history as the controller.
-        persist();
+        _watchDraft = watchDraft;
+        const existing = exists(sessionsPath());
+        _store = loadStore(existing);
+        // A replaced controller cannot inherit a worker or approval request.
+        bool recovered;
+        foreach (ref chat; _store.sessions)
+            if (chat.messages.length && chat.messages[$ - 1].status == "streaming")
+            {
+                chat.messages[$ - 1].status = "stopped";
+                recovered = true;
+            }
+        if (!existing || recovered) persist();
         applyActivePreferences();
         _session = new ChatSession(_settings);
         restoreHistory();
         int restored = active();
-        if (restored >= 0 && _store.sessions[cast(size_t) restored].draft.length > 0)
+        if (restored >= 0 && _store.sessions[cast(size_t) restored].draft.length > 0 &&
+            !safeText("lite-input").length)
             safeSetText("lite-input",
                 _store.sessions[cast(size_t) restored].draft);
         if (_settings.apiKey.length == 0)
@@ -213,7 +229,7 @@ final class LiteController
         int index = active();
         if (index < 0)
             return null;
-        foreach (ref message; _store.sessions[cast(size_t) index].messages)
+        foreach_reverse (ref message; _store.sessions[cast(size_t) index].messages)
             if (message.id == id)
                 return &message;
         return null;
@@ -232,9 +248,101 @@ final class LiteController
         _toolActivity = "";
     }
 
+    bool busy()
+    {
+        // The worker can finish before service() drains its last event.
+        return _streamingId.length != 0 || _session.busy();
+    }
+
+    bool canReload()
+    {
+        return !_savePending && !busy() && _modelsJob is null && ChatSession.workersIdle();
+    }
+
+    private string draftText()
+    {
+        const input = safeText("lite-input");
+        if (!_queuedPrompt.length) return input;
+        return _queuedPrompt ~ (input.length ? "\n\n" ~ input : "");
+    }
+
+    private void restoreQueue()
+    {
+        if (!_queuedPrompt.length) return;
+        const text = draftText();
+        _queuedPrompt = "";
+        safeSetText("lite-input", text);
+        const index = active();
+        if (index >= 0) _store.sessions[cast(size_t) index].draft = text;
+    }
+
+    private void leaveChat()
+    {
+        const index = active();
+        if (index >= 0)
+        {
+            _store.sessions[cast(size_t) index].draft = draftText();
+            saveActivePreferences();
+        }
+        if (busy()) _session.cancel();
+        markStreamingStopped();
+        _pendingStream = false;
+        _promptHistory = null;
+        _historyIndex = 0;
+        _lastFailed = false;
+        _queuedPrompt = "";
+        _approvalText = "";
+        _toolActivity = "";
+        _observedDraft = "";
+    }
+
+    private void enterChat(string status)
+    {
+        applyActivePreferences();
+        persist();
+        _session = new ChatSession(_settings);
+        restoreHistory();
+        const index = active();
+        safeSetText("lite-input", index >= 0
+            ? _store.sessions[cast(size_t) index].draft : "");
+        setStatus(status);
+        refreshView();
+    }
+
+    private void checkDraft(MonoTime now)
+    {
+        if (!_watchDraft || now < _nextDraftCheck) return;
+        _nextDraftCheck = now + 300.msecs;
+        const index = active();
+        if (index < 0) return;
+        const draft = draftText();
+        if (draft != _observedDraft)
+        {
+            _observedDraft = draft;
+            return;
+        }
+        ref chat = _store.sessions[cast(size_t) index];
+        if (draft == chat.draft) return;
+        chat.draft = draft;
+        persist();
+    }
+
     private void persist()
     {
-        saveStore(_store);
+        try
+        {
+            saveStore(_store);
+            if (_savePending && _status == "Save pending") setStatus("Saved");
+            _savePending = false;
+        }
+        catch (FileException error)
+        {
+            // An external reader may still deny replacement. Retain the newest
+            // in-memory revision and delay controller retirement until commit.
+            _savePending = true;
+            _retrySave = MonoTime.currTime + 500.msecs;
+            setStatus("Save pending");
+        }
     }
 
     void handleAction(string node, string action)
@@ -243,7 +351,9 @@ final class LiteController
             _clearAllPending = false;
         if (action == "send")
         {
-            if (_session.busy())
+            if (busy() && node == "lite-input")
+                queuePrompt();
+            else if (busy())
                 stop();
             else
                 send();
@@ -394,7 +504,10 @@ final class LiteController
             applyPreset(false);
         else if (action == "settings-changed")
         {
-            _settings = loadSettings();
+            auto next = loadSettings();
+            if (next.baseUrl != _settings.baseUrl || next.apiKey != _settings.apiKey)
+                resetConnection();
+            _settings = next;
             saveActivePreferences();
             persist();
             _session.updateSettings(_settings);
@@ -417,6 +530,8 @@ final class LiteController
     private void searchSessions()
     {
         const query = safeText("lite-search").strip;
+        safeSetVisible("search-clear", query.length != 0);
+        safeSetVisible("search-results", query.length != 0);
         if (_store.search != query)
         {
             _store.search = query;
@@ -470,74 +585,83 @@ final class LiteController
         setStatus("Search: " ~ query);
     }
 
-    private void loadModels()
+    private void resetConnection()
     {
-        if (_settings.apiKey.length == 0)
-        {
-            setStatus("Add an API key before loading models");
-            return;
-        }
-        setStatus("Loading models…");
-        const result = fetchModels(_settings.baseUrl, _settings.apiKey);
-        if (result.error.length > 0)
-        {
-            setStatus("Model list failed: " ~ result.error);
-            return;
-        }
-        _availableModels = result.models.dup;
-        refreshModelMenu();
-        setStatus("Loaded " ~ to!string(_availableModels.length) ~ " models");
+        _verified = false;
+        _availableModels = null;
+        _modelFilter = "";
+        safeSetText("model-filter", "");
+        safeSetText("connection-latency", "Connection untested");
     }
 
-    private void testConnection()
+    private void loadModels() { startLookup(false); }
+    private void testConnection() { startLookup(true); }
+
+    private void startLookup(bool test)
     {
-        if (_testingConnection)
-            return;
-        if (_settings.apiKey.length == 0)
+        if (_modelsJob !is null) return;
+        const base = _settings.baseUrl;
+        const key = _settings.apiKey;
+        if (!key.length)
         {
-            setStatus("Add an API key before testing the connection");
+            setStatus(test ? "Add an API key before testing the connection"
+                : "Add an API key before loading models");
             return;
         }
-        _testingConnection = true;
+        _lookupStart = MonoTime.currTime;
+        _modelsJob = new BackgroundTask!ModelsResult(delegate ModelsResult()
+        {
+            return fetchModels(base, key);
+        });
+        _lookupBase = base;
+        _lookupKey = key;
+        _testingConnection = test;
         safeSetEnabled("connection-test", false);
-        safeSetText("connection-test", "Testing…");
-        safeSetText("connection-latency", "Testing connection…");
-        setStatus("Testing connection…");
-        StopWatch watch;
-        watch.start();
+        if (test)
+        {
+            safeSetText("connection-test", "Testing…");
+            safeSetText("connection-latency", "Testing connection…");
+        }
+        setStatus(test ? "Testing connection…" : "Loading models…");
+    }
+
+    private void serviceLookup()
+    {
+        if (_modelsJob is null) return;
+        ModelsResult result;
         try
         {
-            const result = fetchModels(_settings.baseUrl, _settings.apiKey);
-            const elapsed = watch.peek.total!"msecs";
-            if (result.error.length > 0)
-            {
-                safeSetText("connection-latency",
-                    "Failed in " ~ to!string(elapsed) ~ " ms");
-                setStatus("Connection failed: " ~ result.error);
-                return;
-            }
-            _availableModels = result.models.dup;
-            refreshModelMenu();
-            safeSetText("connection-latency",
-                "Connected in " ~ to!string(elapsed) ~ " ms");
-            setStatus("Connected · " ~ to!string(result.models.length) ~ " models");
+            if (!_modelsJob.take(result)) return;
         }
         catch (Exception error)
+            result.error = error.msg;
+        _modelsJob = null;
+        const current = _lookupBase == _settings.baseUrl && _lookupKey == _settings.apiKey;
+        _lookupKey = null;
+        const test = _testingConnection;
+        _testingConnection = false;
+        safeSetText("connection-test", "Test connection");
+        if (current)
         {
-            safeSetText("connection-latency",
-                "Failed in " ~ to!string(watch.peek.total!"msecs") ~ " ms");
-            setStatus("Connection failed: " ~ error.msg);
+            _verified = !result.error.length;
+            const elapsed = (MonoTime.currTime - _lookupStart).total!"msecs";
+            safeSetText("connection-latency", (_verified ? "Connected in " : "Failed in ")
+                ~ to!string(elapsed) ~ " ms");
+            if (_verified)
+            {
+                _availableModels = result.models;
+                setStatus((test ? "Connected · " : "Loaded ") ~
+                    to!string(result.models.length) ~ " models");
+            }
+            else
+                setStatus((test ? "Connection failed: " : "Model list failed: ") ~ result.error);
         }
-        finally
-        {
-            _testingConnection = false;
-            safeSetText("connection-test", "Test connection");
-            refreshView();
-        }
+        refreshView();
     }
 
     private void applyPreset(bool openCode)
     {
+        resetConnection();
         if (openCode)
         {
             _settings.baseUrl = openCodeBaseUrl;
@@ -688,7 +812,7 @@ final class LiteController
 
     private void queuePrompt()
     {
-        if (!_session.busy())
+        if (!busy())
         {
             send();
             return;
@@ -696,6 +820,11 @@ final class LiteController
         const prompt = safeText("lite-input").strip;
         if (prompt.length == 0)
             return;
+        if (_queuedPrompt.length)
+        {
+            setStatus("One follow-up is queued. Clear it to replace it.");
+            return;
+        }
         _queuedPrompt = prompt;
         safeSetText("lite-input", "");
         setStatus("Follow-up queued; it will send after this reply");
@@ -828,6 +957,8 @@ final class LiteController
         }
         safeSetText("search-results", "");
         safeSetText("lite-search", "");
+        safeSetVisible("search-results", false);
+        safeSetVisible("search-clear", false);
         setStatus("Search cleared");
     }
 
@@ -836,6 +967,7 @@ final class LiteController
         int removed;
         SessionStore next;
         next.activeId = _store.activeId;
+        next.search = _store.search;
         foreach (session; _store.sessions)
         {
             const blank = session.messages.length == 0 &&
@@ -869,8 +1001,7 @@ final class LiteController
             return;
         }
         _clearAllPending = false;
-        if (_session.busy())
-            _session.cancel();
+        leaveChat();
         auto fresh = makeSession();
         fresh.model = _settings.model;
         fresh.thinkingOn = _settings.thinkingOn;
@@ -883,18 +1014,9 @@ final class LiteController
         _lastSearch = "";
         _searchIndex = 0;
         _searchTotal = 0;
-        _queuedPrompt = "";
-        _lastFailed = false;
-        _toolActivity = "";
-        _approvalText = "";
-        _streamingId = "";
-        _session = new ChatSession(_settings);
         safeSetText("lite-search", "");
         safeSetText("search-results", "");
-        safeSetText("lite-input", "");
-        persist();
-        refreshView();
-        setStatus("All conversations cleared");
+        enterChat("All conversations cleared");
     }
 
     private void importSession()
@@ -922,13 +1044,10 @@ final class LiteController
             session.thinkingSet = true;
             session.createdAt = Clock.currTime().toString();
             session.updatedAt = session.createdAt;
+            leaveChat();
             _store.sessions ~= session;
             _store.activeId = session.id;
-            persist();
-            _session = new ChatSession(_settings);
-            restoreHistory();
-            refreshView();
-            setStatus("Imported " ~ to!string(messages.length) ~ " messages");
+            enterChat("Imported " ~ to!string(messages.length) ~ " messages");
         }
         catch (Exception error)
             setStatus("Import failed: " ~ error.msg);
@@ -1012,7 +1131,7 @@ final class LiteController
 
     private void send()
     {
-        if (_session.busy())
+        if (busy())
             return;
         const prompt = safeText("lite-input").strip;
         if (prompt.length == 0)
@@ -1044,7 +1163,6 @@ final class LiteController
         _streamingId = placeholder.id;
         session.messages ~= placeholder;
         touchSession(session);
-        _lastPrompt = prompt;
         _lastFailed = false;
         if (_promptHistory.length == 0 ||
             _promptHistory[$ - 1] != prompt)
@@ -1053,13 +1171,13 @@ final class LiteController
         persist();
         safeSetText("lite-input", "");
         setStatus("Generating…");
-        refreshView();
         _session.send(prompt);
+        refreshView();
     }
 
     private void retry()
     {
-        if (_session.busy())
+        if (busy())
             return;
         int index = active();
         if (index < 0)
@@ -1084,20 +1202,29 @@ final class LiteController
         _streamingId = placeholder.id;
         session.messages ~= placeholder;
         touchSession(session);
-        _lastPrompt = prompt;
         _lastFailed = false;
         persist();
         setStatus("Retrying…");
-        refreshView();
         _session.send(prompt, false);
+        refreshView();
     }
 
     private void stop()
     {
-        if (!_session.busy())
+        if (!busy())
             return;
         _session.cancel();
-        setStatus("Stopping…");
+        // WinHTTP can still be waiting for a slow sender. Its detached
+        // worker no longer owns any part of the active conversation.
+        restoreQueue();
+        markStreamingStopped();
+        _pendingStream = false;
+        _approvalText = "";
+        _session = new ChatSession(_settings);
+        restoreHistory();
+        persist();
+        setStatus("Stopped");
+        refreshView();
     }
 
     private void clearSession()
@@ -1105,18 +1232,14 @@ final class LiteController
         int index = active();
         if (index < 0)
             return;
-        if (_session.busy())
-            _session.cancel();
+        leaveChat();
         ref session = _store.sessions[cast(size_t) index];
-        session.messages.length = 0;
+        session.messages = null;
+        session.providerHistory = "";
+        session.draft = "";
         session.name = "New chat";
         touchSession(session);
-        _streamingId = "";
-        persist();
-        _session = new ChatSession(_settings);
-        safeSetText("lite-input", "");
-        setStatus("New conversation");
-        refreshView();
+        enterChat("New conversation");
     }
 
     private void newSession()
@@ -1124,73 +1247,27 @@ final class LiteController
         const current = active();
         if (current >= 0)
         {
-            _store.sessions[cast(size_t) current].draft =
-                safeText("lite-input");
-            saveActivePreferences();
-            auto currentSession = _store.sessions[cast(size_t) current];
-            if (currentSession.messages.length == 0 &&
-                currentSession.name.strip == "New chat" &&
-                !currentSession.pinned && !currentSession.archived)
+            ref chat = _store.sessions[cast(size_t) current];
+            if (!chat.messages.length && !draftText().length &&
+                chat.name.strip == "New chat" && !chat.pinned && !chat.archived)
             {
                 setStatus("Already on a new conversation");
-                refreshView();
                 return;
             }
         }
-        if (_session.busy())
-        {
-            _session.cancel();
-            markStreamingStopped();
-        }
+        leaveChat();
         auto session = makeSession();
-        session.model = _settings.model;
-        session.thinkingOn = _settings.thinkingOn;
-        session.thinkingSet = true;
         _store.sessions ~= session;
         _store.activeId = session.id;
-        _streamingId = "";
-        persist();
-        _session = new ChatSession(_settings);
-        safeSetText("lite-input", "");
-        setStatus("New conversation");
-        refreshView();
+        enterChat("New conversation");
     }
 
     private void selectSession(string id)
     {
-        const index = sessionIndex(_store, id);
-        if (index < 0)
-            return;
-        const current = active();
-        if (current >= 0 &&
-            _store.sessions[cast(size_t) current].id == _store.activeId)
-        {
-            _store.sessions[cast(size_t) current].draft =
-                safeText("lite-input");
-            saveActivePreferences();
-        }
-        if (_session.busy())
-        {
-            _session.cancel();
-            markStreamingStopped();
-        }
+        if (id == _store.activeId || sessionIndex(_store, id) < 0) return;
+        leaveChat();
         _store.activeId = id;
-        _streamingId = "";
-        applyActivePreferences();
-        persist();
-        try
-        {
-            saveSettings(_settings);
-        }
-        catch (Exception)
-        {
-        }
-        _session = new ChatSession(_settings);
-        restoreHistory();
-        safeSetText("lite-input",
-            _store.sessions[cast(size_t) index].draft);
-        setStatus("Ready");
-        refreshView();
+        enterChat("Ready");
     }
 
     private void renameSession(string name)
@@ -1212,43 +1289,38 @@ final class LiteController
         int index = active();
         if (index < 0)
             return;
-        if (_session.busy())
-        {
-            _session.cancel();
-            markStreamingStopped();
-        }
+        leaveChat();
         _store.sessions = _store.sessions[0 .. cast(size_t) index] ~
             _store.sessions[cast(size_t) index + 1 .. $];
         if (_store.sessions.length == 0)
             _store.sessions ~= makeSession();
         _store.activeId = _store.sessions[0].id;
-        _streamingId = "";
-        applyActivePreferences();
-        persist();
-        _session = new ChatSession(_settings);
-        restoreHistory();
-        safeSetText("lite-input", "");
-        setStatus("Conversation deleted");
-        refreshView();
+        enterChat("Conversation deleted");
     }
 
     private void sessionChanged()
     {
-        const activeId = _store.activeId;
-        _store = loadStore();
-        if (sessionIndex(_store, activeId) < 0)
-            _store.activeId = _store.sessions.length > 0
-                ? _store.sessions[0].id : "";
-        if (_session.busy())
+        auto next = loadStore(true);
+        const changed = next.activeId != _store.activeId;
+        if (changed) leaveChat();
+        // Keep unpublished deltas when the rail edits a title, pin or archive.
+        const source = active();
+        const destination = sessionIndex(next, _store.activeId);
+        if (source >= 0 && destination >= 0)
         {
-            _session.cancel();
-            _streamingId = "";
+            ref before = _store.sessions[cast(size_t) source];
+            ref after = next.sessions[cast(size_t) destination];
+            after.messages = before.messages;
+            after.providerHistory = before.providerHistory;
+            after.draft = changed ? before.draft : draftText();
         }
-        applyActivePreferences();
-        _session = new ChatSession(_settings);
-        restoreHistory();
-        persist();
-        refreshView();
+        _store = next;
+        if (changed) enterChat("Ready");
+        else
+        {
+            persist();
+            refreshView();
+        }
     }
 
     private void historyPrevious()
@@ -1320,14 +1392,18 @@ final class LiteController
             const text = line.strip;
             if (text.length == 0)
                 continue;
-            return text.length > 42 ? text[0 .. 42] ~ "…" : text;
+            return previewText(text, 42);
         }
         return "New chat";
     }
 
     void service(double deltaSeconds)
     {
-        bool dirty;
+        serviceLookup();
+        const now = MonoTime.currTime;
+        if (_savePending && now >= _retrySave) persist();
+        checkDraft(now);
+        bool flush, finished, continueQueue;
         foreach (event; _session.drain())
         {
             switch (event.kind)
@@ -1336,29 +1412,30 @@ final class LiteController
                     if (auto message = messageById(_streamingId))
                     {
                         message.content ~= event.text;
-                        dirty = true;
+                        _pendingStream = true;
                     }
                     break;
                 case SessionEventKind.reasoning:
                     if (auto message = messageById(_streamingId))
                     {
                         message.reasoning ~= event.text;
-                        dirty = true;
+                        _pendingStream = true;
                     }
                     break;
                 case SessionEventKind.tool:
                     _toolActivity = "Tool result added";
+                    flush = true;
                     if (auto message = messageById(_streamingId))
                     {
                         message.reasoning ~= event.text;
                         message.content ~= event.text;
-                        dirty = true;
+                        _pendingStream = true;
                     }
                     break;
                 case SessionEventKind.approval:
                     _approvalText = event.text;
                     setStatus("Approval required");
-                    refreshView();
+                    flush = true;
                     break;
                 case SessionEventKind.done:
                     if (auto message = messageById(_streamingId))
@@ -1372,8 +1449,10 @@ final class LiteController
                     _toolActivity = "";
                     _lastFailed = false;
                     _approvalText = "";
+                    continueQueue = event.text == "Complete" && _settings.apiKey.length;
+                    finished = true;
                     setStatus(event.text);
-                    dirty = true;
+                    _pendingStream = true;
                     break;
                 case SessionEventKind.failed:
                     if (auto message = messageById(_streamingId))
@@ -1385,28 +1464,34 @@ final class LiteController
                     _toolActivity = "";
                     _lastFailed = true;
                     _approvalText = "";
+                    finished = true;
                     setStatus("Request failed");
-                    dirty = true;
+                    _pendingStream = true;
                     break;
                 default:
                     break;
             }
         }
-        if (dirty)
+        if (finished && !continueQueue) restoreQueue();
+        if (_pendingStream && (flush || finished || now >= _nextFlush))
         {
-            int index = active();
+            const index = active();
             if (index >= 0)
             {
                 touchSession(_store.sessions[cast(size_t) index]);
                 persist();
             }
-            refreshView();
+            _pendingStream = false;
+            _nextFlush = now + 100.msecs;
         }
-        if (_queuedPrompt.length > 0 && !_session.busy())
+        if (flush || finished) refreshView();
+        if (continueQueue && _queuedPrompt.length)
         {
             const queued = _queuedPrompt;
+            const input = safeText("lite-input");
             _queuedPrompt = "";
             sendPrompt(queued);
+            if (input.length) safeSetText("lite-input", input);
         }
     }
 
@@ -1416,7 +1501,7 @@ final class LiteController
     {
         safeSetVisible("menu-bar", false);
         safeSetVisible("status-kind", false);
-        safeSetVisible("empty-starters", false);
+        safeSetVisible("search-results", _store.search.length > 0);
         int index = active();
         const hasSession = index >= 0;
         string title = "New chat";
@@ -1438,16 +1523,17 @@ final class LiteController
         safeSetVisible("session-header", hasSession && count > 0);
         safeSetVisible("session-meta", hasSession && count > 0);
         safeSetText("app-status", _status);
-        safeSetText("lite-send", _session.busy() ? "Stop" : "Send");
+        safeSetText("lite-send", busy() ? "Stop" : "Send");
         safeSetEnabled("lite-send", true);
         safeSetEnabled("retry", _lastFailed || hasSession);
         safeSetText("composer-hint", _queuedPrompt.length > 0
             ? "Queued: " ~ _queuedPrompt ~ " · Clear queue to cancel"
             : "Enter sends · Shift+Enter adds a line");
         safeSetVisible("composer-retry", _lastFailed);
-        safeSetEnabled("composer-retry", _lastFailed && !_session.busy());
+        safeSetEnabled("composer-retry", _lastFailed && !busy());
         safeSetText("tool-activity", _toolActivity);
         safeSetVisible("tool-activity", _toolActivity.length > 0);
+        safeSetHeight("session-header", _toolActivity.length ? 86 : 62);
         safeSetText("thinking-toggle",
             "Thinking: " ~ (_settings.thinkingOn ? "On" : "Off"));
         safeSetActive("thinking-toggle", _settings.thinkingOn);
@@ -1470,8 +1556,8 @@ final class LiteController
         safeSetActive("plan-toggle", _settings.planOn);
         safeSetText("queue",
             "Queue" ~ (_queuedPrompt.length > 0 ? " (1)" : ""));
-        safeSetEnabled("queue", _session.busy());
-        safeSetVisible("queue", _session.busy());
+        safeSetEnabled("queue", busy());
+        safeSetVisible("queue", busy());
         safeSetEnabled("queue-clear", _queuedPrompt.length > 0);
         safeSetVisible("queue-clear", _queuedPrompt.length > 0);
         safeSetText("approval-text", _approvalText.length > 0
@@ -1479,8 +1565,9 @@ final class LiteController
         safeSetEnabled("approve-write", _approvalText.length > 0);
         safeSetEnabled("deny-write", _approvalText.length > 0);
         safeSetVisible("approval-row", _approvalText.length > 0);
+        safeSetHeight("composer-area", _approvalText.length ? 234 : 198);
         safeSetEnabled("connection-test",
-            _settings.apiKey.length > 0 && !_testingConnection);
+            _settings.apiKey.length > 0 && _modelsJob is null);
         safeSetText("connection-details",
             _connectionDetails ? "Hide details" : "Details");
         safeSetVisible("model-filter-label", _connectionDetails);
@@ -1491,7 +1578,7 @@ final class LiteController
         const workspace = _settings.workspace.strip;
         safeSetText("workspace-label", workspace.length == 0
             ? "No workspace"
-            : exists(workspace) ? workspace : "Workspace missing");
+            : exists(workspace) ? baseName(workspace) : "Workspace missing");
         safeSetVisible("workspace-actions", workspace.length > 0 &&
             exists(workspace));
         safeSetVisible("tools-hint", workspace.length > 0);
@@ -1504,15 +1591,6 @@ final class LiteController
                     : "Tools on — workspace ready");
         safeSetText("workspace-action", workspace.length == 0
             ? "Set workspace" : "Change workspace");
-        safeSetEnabled("starter-summarize", true);
-        safeSetText("starter-summarize-note",
-            workspace.length == 0
-                ? "Needs a workspace"
-                : !exists(workspace)
-                    ? "Workspace missing"
-                    : !_settings.toolsOn
-                        ? "Enable Tools"
-                        : "Ready to summarize");
         safeSetText("session-count",
             to!string(_store.sessions.length) ~
             (_store.sessions.length == 1 ? " conversation" : " conversations"));
@@ -1526,7 +1604,7 @@ final class LiteController
         if (workspace.length > 0 && exists(workspace)) cardHeight += 34;
         safeSetHeight("connection-card", _connectionDetails ? 320 : cardHeight);
         safeSetText("connection-title",
-            connected ? provider ~ " connected" : "Connect a provider");
+            connected ? (_verified ? provider ~ " connected" : provider) : "Connect a provider");
         safeSetText("connection-hint", connected
             ? "Key set"
             : "Add an API key to start.");
@@ -1539,8 +1617,8 @@ final class LiteController
                 _lastSearch = _store.search;
                 safeSetText("lite-search", _store.search);
                 setStatus("Search: " ~ _store.search);
-                safeSetText("app-status", _status);
-                    }
+                safeSetText("search-results", "Search · " ~ _store.search);
+            }
         }
         safeSetVisible("search-clear",
             safeText("lite-search").strip.length > 0 ||
