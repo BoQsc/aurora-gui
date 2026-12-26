@@ -7,6 +7,7 @@ import auroraopencode.appui : OpenCodeRoot, startStartupRestorePreload,
 import auroraopencode.core : opencodeTheme;
 import auroraopencode.crashguard : installCrashHandler, runGuarded,
     runResolveCrashMode;
+import auroraopencode.emergency : stopEmergencyWatchdog;
 import auroraopencode.logging : logInfo, logLaunch;
 import auroraopencode.sessionserver : runSessionServer;
 import auroraopencode.supportlog : beginRunLifecycle, markRunCleanExit;
@@ -529,6 +530,7 @@ int main(string[] args)
     // build to name a faulting address while its symbols still match.
     if (runResolveCrashMode(args)) return 0;
     const exitCode = runGuarded(() => runApp(args));
+    stopEmergencyWatchdog();
     // A normal return (including closing the window) is a clean exit. Crashes
     // exit inside reportUncaught and leave session-state.json unclean so the
     // next launch reports what was running when the process died.

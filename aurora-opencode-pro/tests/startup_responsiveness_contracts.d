@@ -3,6 +3,7 @@ module startup_responsiveness_contracts;
 import aurora;
 import auroraopencode.appui : OpenCodeRoot, startStartupRestorePreload;
 import auroraopencode.core : opencodeTheme, setOpencodeStateDirectoryForTesting;
+import auroraopencode.emergency : startEmergencyWatchdog, stopEmergencyWatchdog;
 import core.sync.semaphore : Semaphore;
 import core.thread : Thread;
 import core.time : MonoTime, msecs, seconds;
@@ -21,6 +22,14 @@ private void closeWindow(GuiWindow window, OpenCodeRoot root)
     assert(root.exitCheckpointCommittedForTesting(), "Startup test failed to close cleanly");
     window.onNativeShutdown();
     root.shutdownClient();
+    // Each root starts the process watchdog. Repeated start/stop calls must
+    // be safe, with no one-second polling delay on either window's exit.
+    startEmergencyWatchdog();
+    Thread.sleep(10.msecs);
+    const stopStart = MonoTime.currTime;
+    stopEmergencyWatchdog();
+    stopEmergencyWatchdog();
+    assert(MonoTime.currTime - stopStart < 500.msecs, "Watchdog blocked window exit");
 }
 
 int main()

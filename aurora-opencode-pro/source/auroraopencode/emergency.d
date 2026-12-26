@@ -38,6 +38,7 @@ import auroraopencode.core : opencodeStateDirectory;
 import auroraopencode.supportlog : lifecycleLogPath, noteFreezeDetected,
     noteFreezeRecovered, runStatePath, writeRunSnapshot;
 import core.sync.mutex : Mutex;
+import core.sync.semaphore : Semaphore;
 import core.thread : Thread;
 import core.time : msecs;
 import std.conv : to;
@@ -101,7 +102,9 @@ private __gshared string _context = "";
 /// Injectable clock for tests; null uses `Clock.currTime`.
 private __gshared SysTime function() _clock;
 
-private __gshared bool _watchdogStarted;
+private __gshared Mutex _watchdogLifecycle;
+private __gshared Thread _watchdog;
+private __gshared Semaphore _watchdogStop;
 private __gshared bool _freezeLogged;
 /// The watchdog's own previous wake time. If the gap between two of its own
 /// wakes is also long, the whole process was suspended (system sleep or
@@ -124,6 +127,13 @@ private __gshared Mutex _mutex;
 shared static this()
 {
     _mutex = new Mutex();
+    _watchdogLifecycle = new Mutex();
+}
+
+shared static ~this()
+{
+    // Test drivers and embedded roots can exit without going through app.main.
+    stopEmergencyWatchdog();
 }
 
 /// The current wall clock, or the test clock when one is installed.
@@ -156,11 +166,30 @@ public bool overseerEnabled()
 /// Start the watchdog once. Repeated calls are ignored; safe from any thread.
 public void startEmergencyWatchdog()
 {
-    if (_watchdogStarted) return;
-    _watchdogStarted = true;
-    auto thread = new Thread(&watchdogMain);
-    thread.isDaemon = true;
-    thread.start();
+    synchronized (_watchdogLifecycle)
+    {
+        if (_watchdog !is null) return;
+        _watchdogStop = new Semaphore();
+        auto thread = new Thread(&watchdogMain);
+        thread.isDaemon = true;
+        thread.start();
+        _watchdog = thread;
+    }
+}
+
+/// Finish any in-flight diagnostic write before the final clean-exit snapshot
+/// and before the runtime releases the log locks. The worker never acquires
+/// this lifecycle mutex, even when it is generating a report.
+public void stopEmergencyWatchdog()
+{
+    synchronized (_watchdogLifecycle)
+    {
+        if (_watchdog is null) return;
+        _watchdogStop.notify();
+        _watchdog.join();
+        _watchdog = null;
+        _watchdogStop = null;
+    }
 }
 
 /// UI thread: stamp the frame heartbeat. Must stay allocation-free.
@@ -267,8 +296,8 @@ private void watchdogMain()
 {
     while (true)
     {
-        try Thread.sleep(watchdogPollMs.msecs);
-        catch (Throwable) {}
+        try { if (_watchdogStop.wait(watchdogPollMs.msecs)) return; }
+        catch (Exception) { return; }
         try
         {
             writeRunSnapshot(_lastBeatTime, _haveBeat, _context,
