@@ -191,6 +191,22 @@ public final class DurableAgentRuntime : AgentRuntime
         return readAgentRuntimeEvents(_path, true);
     }
 
+    /// Drop the already-folded prefix of the journal once a snapshot covers it.
+    /// The caller updates `journal.folded` with the returned offset. Keeping a
+    /// complete-line tail preserves sequence numbering and recent parent-link
+    /// repair data without retaining an unbounded event log forever.
+    public bool compactFoldedJournal(ulong foldedOffset, ulong retainTailBytes,
+        out ulong newFoldedOffset)
+    {
+        synchronized (this)
+        {
+            if (!compactFoldedAgentRuntimeJournal(_path, foldedOffset,
+                retainTailBytes, newFoldedOffset)) return false;
+            _journalBytes = exists(_path) ? getSize(_path) : 0;
+            return true;
+        }
+    }
+
     public string lastError() const
     {
         synchronized (cast(Object) this) return _lastError;
@@ -210,6 +226,100 @@ public final class DurableAgentRuntime : AgentRuntime
         repair.flush();
         repair.close();
     }
+}
+
+/**
+ * Drop complete journal lines that are wholly inside `[0, foldedOffset)`.
+ *
+ * A snapshot + `journal.folded` marker already owns that prefix. Keeping a
+ * bounded suffix means startup never has to carry an 11 GB historical event
+ * log forever. The suffix always starts on a line boundary and is non-empty,
+ * so sequence numbers and the newest recovery records survive. Returns false
+ * without touching the journal if no safe rewrite is possible.
+ */
+public bool compactFoldedAgentRuntimeJournal(string path, ulong foldedOffset,
+    ulong retainTailBytes, out ulong newFoldedOffset)
+{
+    import std.file : isFile, remove, rename;
+    newFoldedOffset = foldedOffset;
+    if (foldedOffset == 0 || retainTailBytes == 0) return false;
+    if (!exists(path) || !isFile(path)) return false;
+    const size_t size = cast(size_t) getSize(path);
+    if (size == 0 || foldedOffset > size) return false;
+    const size_t folded = cast(size_t) foldedOffset;
+    const size_t tail = retainTailBytes >= size
+        ? size : cast(size_t) retainTailBytes;
+    if (tail >= size) return false;
+    size_t limit = size - tail;
+    if (folded < limit) limit = folded;
+    if (limit == 0) return false;
+
+    // Move backward from the retention limit to the nearest complete-line
+    // boundary. Never cut through a JSON record, even when the folded offset
+    // is larger than the desired retained tail.
+    size_t cut = 0;
+    bool found;
+    {
+        auto reader = File(path, "rb");
+        scope (exit) reader.close();
+        enum size_t chunkBytes = 64 * 1024;
+        auto buffer = new ubyte[chunkBytes];
+        size_t cursor = limit;
+        while (cursor > 0 && !found)
+        {
+            const size_t start = cursor > chunkBytes ? cursor - chunkBytes : 0;
+            const size_t amount = cursor - start;
+            reader.seek(cast(long) start);
+            const got = reader.rawRead(buffer[0 .. amount]);
+            foreach_reverse (index; 0 .. got.length)
+            {
+                if (buffer[index] != '\n') continue;
+                cut = start + index + 1;
+                found = true;
+                break;
+            }
+            cursor = start;
+        }
+    }
+    if (!found || cut == 0 || cut >= size || cut > folded) return false;
+
+    const size_t remaining = size - cut;
+    const string temporary = path ~ ".compact.tmp";
+    try
+    {
+        {
+            auto source = File(path, "rb");
+            auto target = File(temporary, "wb");
+            scope (exit)
+            {
+                target.close();
+                source.close();
+            }
+            source.seek(cast(long) cut);
+            auto buffer = new ubyte[1024 * 1024];
+            size_t copied;
+            while (copied < remaining)
+            {
+                const size_t want = remaining - copied < buffer.length
+                    ? remaining - copied : buffer.length;
+                const got = source.rawRead(buffer[0 .. want]);
+                if (got.length == 0)
+                    throw new Exception("Runtime journal ended during compaction");
+                target.rawWrite(got[]);
+                copied += got.length;
+            }
+            target.flush();
+        }
+        rename(temporary, path);
+    }
+    catch (Exception)
+    {
+        try remove(temporary);
+        catch (Exception) {}
+        return false;
+    }
+    newFoldedOffset = cast(ulong)(folded - cut);
+    return true;
 }
 
 private JSONValue eventToJson(const ref AgentRuntimeEvent event)

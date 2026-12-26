@@ -242,6 +242,23 @@ public final class RepositoryRuntime : AgentRuntime
         _repository.commit(delegate() { initialize(); events = _journal.history(); });
         return events;
     }
+    /// Compact the already-folded journal prefix on the ordered owner so no
+    /// concurrent append can race the rewrite. The caller rebases the
+    /// journal.folded marker with the returned offset.
+    bool compactJournal(ulong foldedOffset, ulong retainTailBytes,
+        out ulong newFoldedOffset)
+    {
+        ulong updated = foldedOffset;
+        bool compacted;
+        _repository.commit(delegate() {
+            initialize();
+            compacted = _journal.compactFoldedJournal(foldedOffset,
+                retainTailBytes, updated);
+            refreshMetadata();
+        });
+        newFoldedOffset = updated;
+        return compacted;
+    }
     AgentRuntimeEvent[] eventsAfter(ulong sequence)
     {
         AgentRuntimeEvent[] events;

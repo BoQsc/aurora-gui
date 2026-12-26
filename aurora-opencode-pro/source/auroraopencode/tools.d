@@ -19,6 +19,7 @@ import auroraopencode.readprogress : ReadProgress, encodeReadProgress, decodeRea
 
 import auroraopencode.core : ChatImageAttachment, OpenCodeToolCall,
     OpenCodeToolDef, ensureStateDirectory, opencodeStateDirectory;
+import auroraopencode.atomicfile : writeFileAtomically;
 import auroraopencode.attachments : attachmentImageForData,
     attachmentImageKindForBytes, attachmentImageMaxBytes, attachmentImageInputMaxBytes, attachmentImageForInlineData;
 // experimental: websearch - delete with source/auroraopencode/websearch.d
@@ -2058,6 +2059,234 @@ public ChangeRecord[] listChangeRecords(string workspace)
     }
 }
 
+private string changeTransactionKey(const ref ChangeRecord record)
+{
+    return record.transactionId.length ? record.transactionId
+        : ("!" ~ record.id);
+}
+
+private bool changeRecordTimestampBefore(const ref ChangeRecord record,
+    long cutoffUnix)
+{
+    if (record.timestamp.length == 0) return false;
+    try
+    {
+        import std.datetime.systime : SysTime;
+        return SysTime.fromISOExtString(record.timestamp).toUnixTime() <
+            cutoffUnix;
+    }
+    catch (Exception) return false;
+}
+
+private ulong changeBlobFileBytes(string path)
+{
+    if (path.length == 0) return 0;
+    try
+    {
+        if (exists(path) && isFile(path)) return cast(ulong) getSize(path);
+    }
+    catch (Exception) {}
+    return 0;
+}
+
+private ulong changeRecordBlobBytes(const ref ChangeRecord record)
+{
+    return changeBlobFileBytes(record.beforeBlob) +
+        changeBlobFileBytes(record.afterBlob);
+}
+
+/// Remove a prefix of one workspace's mutation history. Caller holds
+/// `_changeJournalMutex`. Only a complete-line suffix is kept, and checkpoints
+/// are notified of the removed byte prefix after the caller releases the lock.
+private void pruneOneChangeWorkspace(string directory, long cutoffUnix,
+    size_t maxRecords, ulong maxBlobBytes, ref ChangeHistoryPruneResult result,
+    out string prunedWorkspace, out ulong removedPrefixBytes,
+    out bool historyCleared)
+{
+    prunedWorkspace = "";
+    removedPrefixBytes = 0;
+    historyCleared = false;
+    const journalPath = buildPath(directory, "journal.jsonl");
+    if (!exists(journalPath) || !isFile(journalPath)) return;
+    string text;
+    try text = readText(journalPath);
+    catch (Exception) return;
+
+    ChangeRecord[] records;
+    size_t[] starts;
+    size_t start = 0;
+    while (start < text.length)
+    {
+        size_t end = start;
+        while (end < text.length && text[end] != '\n') ++end;
+        if (end < text.length) ++end;
+        const trimmed = text[start .. end].strip();
+        if (trimmed.length > 0)
+        {
+            try
+            {
+                auto root = parseJSON(trimmed);
+                auto record = changeRecordFromJson(root);
+                if (record.id.length > 0)
+                {
+                    records ~= record;
+                    starts ~= start;
+                }
+            }
+            catch (Exception) {}
+        }
+        start = end;
+    }
+    if (records.length == 0) return;
+    const workspace = records[0].workspace;
+    if (workspace.length == 0) return;
+
+    size_t firstKept = 0;
+    while (firstKept < records.length &&
+        changeRecordTimestampBefore(records[firstKept], cutoffUnix))
+        ++firstKept;
+    if (firstKept < records.length)
+    {
+        if (records.length - firstKept > maxRecords)
+            firstKept = records.length - maxRecords;
+        // Never slice through a transaction: the Changes view restores a
+        // multi-file edit as one atomic undo unit.
+        if (firstKept > 0)
+        {
+            const priorTxn = changeTransactionKey(records[firstKept - 1]);
+            while (firstKept < records.length &&
+                changeTransactionKey(records[firstKept]) == priorTxn)
+                ++firstKept;
+            if (firstKept >= records.length)
+            {
+                const lastTxn = changeTransactionKey(records[$ - 1]);
+                firstKept = records.length - 1;
+                while (firstKept > 0 &&
+                    changeTransactionKey(records[firstKept - 1]) == lastTxn)
+                    --firstKept;
+            }
+        }
+        // Bound the retained snapshots by bytes, walking transactions from the
+        // newest backwards and always keeping the newest transaction whole.
+        if (maxBlobBytes > 0 && firstKept < records.length)
+        {
+            ulong keptBytes = 0;
+            size_t byBytes = records.length;
+            size_t cursor = records.length;
+            while (cursor > firstKept)
+            {
+                const txn = changeTransactionKey(records[cursor - 1]);
+                size_t txnStart = cursor - 1;
+                while (txnStart > firstKept &&
+                    changeTransactionKey(records[txnStart - 1]) == txn)
+                    --txnStart;
+                ulong txnBytes = 0;
+                foreach (i; txnStart .. cursor)
+                    txnBytes += changeRecordBlobBytes(records[i]);
+                if (byBytes < records.length &&
+                    keptBytes + txnBytes > maxBlobBytes) break;
+                keptBytes += txnBytes;
+                byBytes = txnStart;
+                cursor = txnStart;
+            }
+            if (byBytes > firstKept) firstKept = byBytes;
+        }
+    }
+
+    if (firstKept >= records.length)
+    {
+        historyCleared = true;
+        removedPrefixBytes = text.length;
+        collectException(remove(journalPath));
+        collectException(remove(journalPath ~ ".bak"));
+    }
+    else if (firstKept > 0)
+    {
+        const cut = starts[firstKept];
+        removedPrefixBytes = cut;
+        try writeFileAtomically(journalPath, text[cut .. $]);
+        catch (Exception) return;
+        collectException(remove(journalPath ~ ".bak"));
+    }
+    else return;
+
+    result.removedRecords += firstKept;
+    result.removedBytes += removedPrefixBytes;
+    result.keptRecords += records.length - firstKept;
+    ++result.workspacesPruned;
+    prunedWorkspace = workspace;
+
+    bool[string] neededBlobs;
+    if (!historyCleared)
+        foreach (i; firstKept .. records.length)
+        {
+            if (records[i].beforeBlob.length)
+                neededBlobs[baseName(records[i].beforeBlob)] = true;
+            if (records[i].afterBlob.length)
+                neededBlobs[baseName(records[i].afterBlob)] = true;
+        }
+    const blobsDir = buildPath(directory, "blobs");
+    if (exists(blobsDir) && isDir(blobsDir))
+    {
+        foreach (entry; dirEntries(blobsDir, SpanMode.shallow))
+        {
+            if (!entry.isFile) continue;
+            if (baseName(entry.name) in neededBlobs) continue;
+            ulong size;
+            try size = cast(ulong) getSize(entry.name);
+            catch (Exception) {}
+            try
+            {
+                remove(entry.name);
+                result.removedBytes += size;
+                ++result.removedBlobs;
+            }
+            catch (Exception) {}
+        }
+        collectException(rmdir(blobsDir));
+    }
+    if (historyCleared)
+        // rmdir succeeds only if no unresolved pending intent remains.
+        collectException(rmdir(directory));
+}
+
+/// Bound generated mutation history. This removes only an old prefix of each
+/// workspace journal (never pending mutation intents) and deletes snapshot
+/// blobs no remaining record references. Checkpoints are rebased or expired
+/// through `changeHistoryPrunedHandler`.
+public ChangeHistoryPruneResult pruneStaleChangeHistory(long nowUnix = 0,
+    long retentionSeconds = changeHistoryRetentionSeconds,
+    size_t maxRecords = changeHistoryMaxRecords,
+    ulong maxBlobBytes = changeHistoryMaxBlobBytes)
+{
+    ChangeHistoryPruneResult result;
+    ensureStateDirectory();
+    const root = buildPath(opencodeStateDirectory(), "changes");
+    if (!exists(root) || !isDir(root)) return result;
+    if (nowUnix <= 0) nowUnix = Clock.currTime.toUnixTime();
+    const cutoffUnix = nowUnix - retentionSeconds;
+    foreach (entry; dirEntries(root, SpanMode.shallow))
+    {
+        if (!entry.isDir) continue;
+        string workspace;
+        ulong removedPrefixBytes;
+        bool historyCleared;
+        synchronized (_changeJournalMutex)
+            pruneOneChangeWorkspace(entry.name, cutoffUnix, maxRecords,
+                maxBlobBytes, result, workspace, removedPrefixBytes,
+                historyCleared);
+        if (workspace.length && (removedPrefixBytes > 0 || historyCleared) &&
+            changeHistoryPrunedHandler !is null)
+            try
+            {
+                changeHistoryPrunedHandler(workspace, removedPrefixBytes,
+                    historyCleared);
+            }
+            catch (Throwable) {}
+    }
+    return result;
+}
+
 private void writeSnapshotBlob(string path, const(ubyte)[] bytes)
 {
     auto file = File(path, "wb");
@@ -3159,6 +3388,29 @@ public struct ChangeRevertResult
     string message;
     int files;
 }
+
+/// Mutation history is a safety net, not an unbounded second copy of every
+/// file the agent has ever touched. Keep a recent suffix bounded by age,
+/// record count, and retained blob bytes so long-lived workspaces cannot grow
+/// forever.
+public enum long changeHistoryRetentionSeconds = 30L * 24 * 60 * 60;
+public enum size_t changeHistoryMaxRecords = 2000;
+public enum ulong changeHistoryMaxBlobBytes = 256UL * 1024 * 1024;
+
+public struct ChangeHistoryPruneResult
+{
+    ulong removedRecords;
+    ulong removedBlobs;
+    ulong removedBytes;
+    ulong keptRecords;
+    ulong workspacesPruned;
+}
+
+/// Optional consumer (the checkpoint store) that rebases byte-offset markers
+/// after change-history retention removes a journal prefix. `historyCleared`
+/// means the workspace no longer has any restorable records.
+public __gshared void delegate(string workspace, ulong removedPrefixBytes,
+    bool historyCleared) changeHistoryPrunedHandler;
 
 private struct FileSnapshot
 {

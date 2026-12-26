@@ -26,9 +26,10 @@ removing it needs no migration.
 
 import auroraopencode.core : ensureStateDirectory, opencodeStateDirectory;
 import auroraopencode.tools : ChangeContext, changeJournalPath,
-    revertChangeRecords;
+    revertChangeRecords, changeHistoryPrunedHandler;
 
 import std.algorithm : sort;
+import core.sync.mutex : Mutex;
 import std.conv : to;
 import std.datetime : Clock;
 import std.file : exists, getSize, mkdirRecurse, read, rename, write;
@@ -54,6 +55,18 @@ private struct CheckpointStore
 }
 
 private __gshared ulong _checkpointSequence;
+private __gshared Mutex _checkpointStoreMutex;
+
+shared static this()
+{
+    _checkpointStoreMutex = new Mutex();
+    changeHistoryPrunedHandler = delegate (string workspace,
+        ulong removedPrefixBytes, bool historyCleared)
+    {
+        rebaseCheckpointsAfterPrune(workspace, removedPrefixBytes,
+            historyCleared);
+    };
+}
 
 /// Whether checkpoints are offered (the Settings switch). On by default.
 bool checkpointFeatureEnabled()
@@ -221,6 +234,11 @@ private string[] journalRecordIds(string workspace, ulong markerBytes)
 
 private CheckpointStore loadStore()
 {
+    synchronized (_checkpointStoreMutex) return loadStoreUnlocked();
+}
+
+private CheckpointStore loadStoreUnlocked()
+{
     CheckpointStore store;
     const path = checkpointStorePath();
     if (!exists(path)) return store;
@@ -256,6 +274,11 @@ private CheckpointStore loadStore()
 
 private void saveStore(const CheckpointStore store)
 {
+    synchronized (_checkpointStoreMutex) saveStoreUnlocked(store);
+}
+
+private void saveStoreUnlocked(const CheckpointStore store)
+{
     try
     {
         const path = checkpointStorePath();
@@ -281,6 +304,44 @@ private void saveStore(const CheckpointStore store)
         rename(temporary, path);
     }
     catch (Exception) {}
+}
+
+/// Mutation-history retention removes a prefix of a workspace journal. Rebase
+/// checkpoint byte offsets by that amount; checkpoints pointing inside the
+/// removed history can no longer be restored safely and are dropped.
+private void rebaseCheckpointsAfterPrune(string workspace,
+    ulong removedPrefixBytes, bool historyCleared)
+{
+    if (!removedPrefixBytes && !historyCleared) return;
+    synchronized (_checkpointStoreMutex)
+    {
+        auto store = loadStoreUnlocked();
+        const key = workspaceKey(workspace);
+        Checkpoint[] kept;
+        bool changed;
+        foreach (cp; store.checkpoints)
+        {
+            if (workspaceKey(cp.workspace) != key)
+            {
+                kept ~= cp;
+                continue;
+            }
+            if (historyCleared || cp.markerBytes < removedPrefixBytes)
+            {
+                changed = true;
+                continue;
+            }
+            if (removedPrefixBytes)
+            {
+                cp.markerBytes -= removedPrefixBytes;
+                changed = true;
+            }
+            kept ~= cp;
+        }
+        if (!changed) return;
+        store.checkpoints = kept;
+        saveStoreUnlocked(store);
+    }
 }
 
 private string jsonString(JSONValue root, string key)

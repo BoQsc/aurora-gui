@@ -67,7 +67,8 @@ import auroraopencode.usage_limits : UsageLimitWindow, UsageLimitsResult,
     usageProviderForBaseUrl;
 import auroraopencode.tools : buildSystemPrompt, builtinToolDefinitions,
     changeRecordDiff, clearFinishedSupervisedProcesses, executeTool,
-    listChangeRecords, listSupervisedProcesses, stopAppBoundSupervisedProcesses,
+    listChangeRecords, pruneStaleChangeHistory, listSupervisedProcesses,
+    stopAppBoundSupervisedProcesses,
     nativeOnlyToolDefinitions, partialStringArg, applyPatchText, patchDiffSection,
     previewToolDiff,
     previewToolDiffText, previewToolLineCount, removeSupervisedProcess,
@@ -16659,6 +16660,8 @@ private string _suggestExcludeId;
     private RestoreBundle _restoreBundle;
     private MonoTime _restoreRetryAt;
     private string _restoreError;
+    private bool _changeHistoryPruneRunning;
+    private MonoTime _nextChangeHistoryPrune;
 
     private bool snapshotParseDone()
     {
@@ -16718,6 +16721,9 @@ private string _suggestExcludeId;
         }
         restoreSessions();
         phase("restoreSessions");
+        if (_restoreBundle.folded)
+            compactFoldedJournal(_restoreBundle.foldedSequence,
+                _restoreBundle.foldedOffset);
         syncCurrentToActiveProject();
         if (_current >= 0)
             loadRuntime(_current);
@@ -16738,6 +16744,8 @@ private string _suggestExcludeId;
         // thread was the stall that kept the restored window from appearing at
         // once. The restart decision runs as soon as that history lands.
         scheduleResumeRecovery();
+        _nextChangeHistoryPrune = MonoTime.currTime + minutes(360);
+        requestChangeHistoryPrune();
         phase("finish");
     }
 
@@ -36648,6 +36656,7 @@ private void pollButtonSuggestionRequest()
             _snapshotRepository.commit(delegate() {
                 writeThreadStore(sessions, current, loaded);
                 writeFoldedMarker(opencodeStateDirectory(), sequence, bytes);
+                compactFoldedJournal(sequence, bytes);
             });
             // Record the journal state this store already folded, so the next
             // start reads only the bytes appended since - not the whole
@@ -36847,6 +36856,7 @@ private void pollButtonSuggestionRequest()
                     if (writeFileContext !is null) writeFileContext();
                     // <<< filecontext:end
                     writeFoldedMarker(opencodeStateDirectory(), sequence, bytes);
+                    compactFoldedJournal(sequence, bytes);
                     (cast(RepositoryRuntime) _runtime).acknowledgeSnapshot(journalFailureRevision);
                     synchronized (this)
                         _persistCommittedFailureGeneration = failureGeneration;
@@ -37010,6 +37020,58 @@ private void pollButtonSuggestionRequest()
         import std.path : buildPath;
         writeFileAtomically(buildPath(dir, "journal.folded"),
             to!string(sequence) ~ " " ~ to!string(offset) ~ "\n");
+    }
+
+    private enum ulong runtimeJournalCompactThresholdBytes = 64UL * 1024 * 1024;
+    private enum ulong runtimeJournalRetainTailBytes = 8UL * 1024 * 1024;
+
+    /// The folded snapshot owns the journal prefix; once it grows past the
+    /// threshold, drop that prefix and rebase the marker offset. Nothing newer
+    /// than the snapshot's folded boundary is removed.
+    private void compactFoldedJournal(ulong sequence, ulong foldedBytes)
+    {
+        if (foldedBytes < runtimeJournalCompactThresholdBytes) return;
+        auto runtime = cast(RepositoryRuntime) _runtime;
+        if (runtime is null) return;
+        try
+        {
+            ulong newOffset;
+            if (!runtime.compactJournal(foldedBytes,
+                runtimeJournalRetainTailBytes, newOffset)) return;
+            writeFoldedMarker(opencodeStateDirectory(), sequence, newOffset);
+            logInfo("runtime journal compacted; folded marker offset=" ~
+                to!string(newOffset));
+        }
+        catch (Throwable error)
+        {
+            logError("runtime journal compaction failed: " ~ error.msg);
+        }
+    }
+
+    private void requestChangeHistoryPrune()
+    {
+        synchronized (this)
+        {
+            if (_changeHistoryPruneRunning) return;
+            _changeHistoryPruneRunning = true;
+        }
+        auto worker = new Thread({
+            try
+            {
+                auto pruned = pruneStaleChangeHistory();
+                if (pruned.removedRecords > 0 || pruned.removedBytes > 0)
+                    logInfo("change history retention removed " ~
+                        to!string(pruned.removedRecords) ~ " records and " ~
+                        to!string(pruned.removedBytes) ~ " bytes");
+            }
+            catch (Throwable error)
+            {
+                logError("change history retention failed: " ~ error.msg);
+            }
+            synchronized (this) _changeHistoryPruneRunning = false;
+        });
+        worker.isDaemon = true;
+        worker.start();
     }
 
     /**
@@ -39313,6 +39375,13 @@ private void pollButtonSuggestionRequest()
             advancePendingSnapshotCopy();
         else if (_stateDirty && MonoTime.currTime >= _persistDue)
             persistStateAsync();
+
+        if (_nextChangeHistoryPrune != MonoTime.init &&
+            MonoTime.currTime >= _nextChangeHistoryPrune)
+        {
+            _nextChangeHistoryPrune = MonoTime.currTime + minutes(360);
+            requestChangeHistoryPrune();
+        }
 
         if (_settingsDirty && MonoTime.currTime >= _settingsPersistDue)
             flushSettings();
