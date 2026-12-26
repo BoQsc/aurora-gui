@@ -57,6 +57,29 @@ int main(string[] args)
         foreach (path; args[2 .. $])
             write(path ~ ".jpg", pngScreenshotToJpeg(cast(ubyte[]) read(path)));
 
+    // Evicting hydrated pixels from an externalized screenshot must leave
+    // the durable reference in place and the snapshot clean. Legacy inline
+    // pixels still require a persistent update.
+    foreach (external; [true, false])
+    {
+        ChatSession restored;
+        const digest = external ? "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" : "";
+        foreach (i; 0 .. 3)
+        {
+            ChatMessage frame;
+            frame.role = "user";
+            frame.internal = true;
+            frame.images = [ChatImageAttachment("image/jpeg", "pixels", "screen.jpg", digest)];
+            restored.messages ~= frame;
+        }
+        size_t[] branchPath = [0, 1, 2];
+        assert(pruneHistoryImages(restored, branchPath, 2) == !external);
+        assert(!restored.messages[0].images[0].base64Data.length);
+        assert(restored.messages[0].images[0].blob == digest);
+        assert(restored.messages[1].images[0].base64Data == "pixels");
+        assert(!pruneHistoryImages(restored, branchPath, 2));
+    }
+
     ChatSession session;
     ChatMessage upload;
     upload.role = "user";

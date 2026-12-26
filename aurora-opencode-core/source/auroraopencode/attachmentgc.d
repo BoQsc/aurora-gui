@@ -79,11 +79,18 @@ public AttachmentCollection collectAttachmentGarbage(string directory,
             throw new Exception("Invalid attachment reference source");
         mark(value); checkBudget();
     }
-    void scan(string path, bool journal)
+    void scan(string path, ulong size, bool journal)
     {
         checkBudget();
         if (++files > policy.maxFiles || isSymlink(path))
             throw new Exception("Attachment source enumeration is incomplete");
+        // All sources must fit before a single blob can be removed. Reject
+        // an impossible scan before allocating JSON trees for its prefix.
+        // Keep the streaming checks below for files growing during the scan.
+        if (size > policy.maxReferenceBytes - bytes)
+            throw new Exception("Attachment source byte budget exceeded");
+        if (!journal && size > policy.maxJsonBytes)
+            throw new Exception("Attachment snapshot byte budget exceeded");
         auto file = File(path, "rb");
         auto text = appender!string();
         ubyte[64 * 1024] buffer;
@@ -136,15 +143,16 @@ public AttachmentCollection collectAttachmentGarbage(string directory,
             const name = baseName(entry.name);
             if (!entry.isFile) continue;
             if ((name.startsWith("sessions") || name.startsWith("threads.index") || name.startsWith("composer-state")) && name.indexOf(".json") >= 0)
-                scan(entry.name, false);
-            else if (name.startsWith("runtime-events.jsonl")) scan(entry.name, true);
+                scan(entry.name, entry.size, false);
+            else if (name.startsWith("runtime-events.jsonl")) scan(entry.name, entry.size, true);
         }
         const threads = buildPath(directory, "threads");
         if (exists(threads))
         {
             if (isSymlink(threads)) throw new Exception("Attachment history directory redirects collection");
             foreach (entry; dirEntries(threads, SpanMode.shallow))
-                if (entry.isFile && baseName(entry.name).indexOf(".json") >= 0) scan(entry.name, false);
+                if (entry.isFile && baseName(entry.name).indexOf(".json") >= 0)
+                    scan(entry.name, entry.size, false);
         }
         checkBudget(); result.marked = true;
         const cutoff = Clock.currTime - policy.minimumAgeHours.hours;

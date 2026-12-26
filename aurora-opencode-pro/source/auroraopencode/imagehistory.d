@@ -114,6 +114,9 @@ public ChatImageAttachment[][] requestHistoryImages(const ref ChatSession sessio
 
 /// Keep two generated frames across the whole graph, preferring the active
 /// branch. Branching must not leave hundreds of inactive screenshot payloads.
+/// Return true only if a saved payload needs updating. A blob's hydrated
+/// bytes are a memory cache. Dropping them leaves the stored reference intact
+/// and must not schedule an identical thread and index rewrite on every boot.
 public bool pruneHistoryImages(ref ChatSession session, const(size_t)[] activePath,
     size_t userMessageLimit)
 {
@@ -132,13 +135,15 @@ public bool pruneHistoryImages(ref ChatSession session, const(size_t)[] activePa
             if (image.base64Data.length == 0) continue;
             if (isScreenshot(*message, image))
             {
-                if (screens++ >= 2) { image.base64Data = ""; changed = true; }
+                if (screens++ < 2) continue;
             }
-            else if (active && userMessageLimit > 0)
+            else
             {
-                if (userMessages >= keepUsers) { image.base64Data = ""; changed = true; }
-                else keptUser = true;
+                if (!active || !userMessageLimit) continue;
+                if (userMessages < keepUsers) { keptUser = true; continue; }
             }
+            if (!image.blob.length) changed = true;
+            image.base64Data = "";
         }
         if (keptUser) ++userMessages;
     }

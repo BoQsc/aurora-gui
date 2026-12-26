@@ -89,6 +89,14 @@ int main()
     bounded = policy; bounded.maxReferenceBytes = 32;
     result = collectAttachmentGarbage(directory, bounded);
     assert(!result.marked && present(pending));
+    // Reject a journal known to exceed the budget without parsing even its
+    // first record. No candidate can be deleted after an incomplete scan.
+    bounded = policy; bounded.maxReferenceBytes = 128 * 1024;
+    write(journalPath, "invalid-first-line\n" ~ " ".replicate(150 * 1024));
+    result = collectAttachmentGarbage(directory, bounded);
+    assert(!result.marked && present(pending) &&
+        result.error == "Attachment source byte budget exceeded", result.error);
+    write(journalPath, reference(journal) ~ "\n");
     bounded = policy; bounded.minimumAgeHours = 24;
     result = collectAttachmentGarbage(directory, bounded);
     assert(result.marked && present(pending), "Collection ignored its age grace period");
