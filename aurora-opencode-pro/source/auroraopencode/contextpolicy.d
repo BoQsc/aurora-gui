@@ -102,8 +102,10 @@ public string durableTaskPrompt(const ref ChatSession session,
     if (current.length && !sideRequestAnswered)
     {
         if (workRestrictionRequest(current) || answerOnlyRequest(current) || taskInvestigation(session))
-            state ~= "The latest request asks for an explanation. Answer it from the evidence; do not resume " ~
-                "desktop actions or reconcile the older checklist. Preserve the parent objective, current step " ~
+            state ~= "The latest request asks for an explanation. Answer it directly from the evidence with the general technical picture in view; " ~
+                "do not narrow to the wording alone or pause for the user to pull out the conclusion. " ~
+                "If the user is correcting how you answered, own the mistake briefly and give the direct conclusion and next step instead of analyzing your process. " ~
+                "Do not resume desktop actions or reconcile the older checklist. Preserve the parent objective, current step " ~
                 "and return point. The unfinished work remains recorded for resume.\n";
         else if (holdRequest(current))
             state ~= "The user asked to hold the work. Do not start, resume or continue it; keep the recorded " ~

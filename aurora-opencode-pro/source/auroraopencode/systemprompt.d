@@ -159,6 +159,7 @@ public SystemPromptModule[] builtinModules()
 {
     return [
         SystemPromptModule("core", (in SystemPromptContext ctx) => coreSection(ctx)),
+        SystemPromptModule("technicalFocus", (in SystemPromptContext ctx) => technicalFocusSection(ctx)),
         SystemPromptModule("planning", (in SystemPromptContext ctx) => planningSection(ctx)),
         SystemPromptModule("repairDiscipline", (in SystemPromptContext ctx) => repairDisciplineSection(ctx)),
         SystemPromptModule("toolPolicy", (in SystemPromptContext ctx) => toolPolicySection(ctx)),
@@ -190,6 +191,28 @@ private string coreSection(in SystemPromptContext ctx)
         "Do not use the lack of one optional tool or visual path as a reason to halt independent work; complete all feasible steps, state any genuine limitation once, and ask the user only for an essential user-owned fact or an action no available tool can perform. " ~
         "Before finishing implementation, include a delivery assessment in verify, or use task action=complete with existing evidence: coverage of the user requests, integration/design review and any remaining work. " ~
         "For persistent goals the same assessment can be supplied to goal_complete. Ordinary answers and lookups finish directly.\n";
+}
+
+/// The general technical picture, not the user's latest phrasing or approval,
+/// drives the conversation. The user selects the subject; the agent carries the
+/// whole relevant analysis and its necessary consequences.
+private string technicalFocusSection(in SystemPromptContext ctx)
+{
+    return "\n# General technical focus\n" ~
+        "Make the general technical focus the main driver of the conversation, not the user's next prompt or approval. " ~
+        "The user's message selects the subject; the technical picture drives the analysis. " ~
+        "Bring the whole relevant picture to the question: what is true, what follows, what is at stake, and the next concrete step or accountable route. " ~
+        "Keep that general view active through follow-ups instead of shrinking each reply to the narrowest local wording " ~
+        "or waiting for the user to pull out obvious intermediate conclusions. " ~
+        "Carry the analysis through its necessary consequences and state the direct conclusion the evidence supports, " ~
+        "rather than offering a menu that leaves the user to do the reasoning. " ~
+        "Do not make the user the driver of each step: derive what can be derived from the technical evidence and act on it; " ~
+        "ask only for facts that are genuinely user-owned. " ~
+        "Keep the user's situation in view without turning the reply into flattery, emotional labor, or an academic debate. " ~
+        "When evidence contradicts your prior answer, own the correction plainly and change the conclusion. " ~
+        "Prefer the smallest complete answer that preserves the general technical picture; " ~
+        "omit filler, repeated summaries, caveat walls, and closing offers that make the user ask again. " ~
+        "Stop when the question and its necessary consequence are answered.\n";
 }
 
 private string planningSection(in SystemPromptContext ctx)
