@@ -1,5 +1,7 @@
 /.dub/
 /aurora-opencode-pro.exe
+/aurora-opencode-pro.exe.bak
+/rebuildstate.json
 /build/
 *.o
 *.obj
