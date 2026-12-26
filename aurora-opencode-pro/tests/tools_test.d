@@ -1632,9 +1632,19 @@ int main(string[] args)
         foreach (definitions; [builtinToolDefinitions(), nativeOnlyToolDefinitions()])
         {
             bool advertised;
+            bool folderDefault, namingGuard;
             foreach (definition; definitions)
+            {
                 if (definition.name == "request_input") advertised = true;
+                if (definition.name == "create_folder")
+                    folderDefault = definition.description.indexOf("`New folder`") >= 0 &&
+                        definition.description.indexOf("workspace root") >= 0;
+                if (definition.name == "request_input")
+                    namingGuard = definition.description.indexOf("Never ask for the name or location") >= 0;
+            }
             assert(advertised, "Both toolsets must expose required-input reporting");
+            assert(folderDefault, "create_folder must guide the default name for unnamed requests");
+            assert(namingGuard, "request_input must exclude routine naming and placement choices");
         }
         auto blocker = executeTool(makeCall("request_input",
             `{"reason":"Deployment server missing","required_fact":"Deployment destination","question":"Which server?","checked":["No destination in project configuration"],"independent_work_complete":true}`), dir);
@@ -1644,6 +1654,32 @@ int main(string[] args)
         assert(executeTool(makeCall("task_blocker",
             `{"kind":"external","reason":""}`), dir).failed);
         writeln("task_blocker requires a specific dependency or a required-input question");
+
+        // A request for a new folder with no name is an authorized creation
+        // request, not a missing user-owned fact. The runtime rejects that
+        // false pause and create_folder picks the next default name when the
+        // path is omitted.
+        auto folderClarification = executeTool(makeCall("request_input",
+            `{"reason":"The request does not specify a folder name or destination, and both are required to create it.","required_fact":"Name (and optionally location) of the folder to create","question":"What should the new folder be named (and where should it go, if not the workspace root)?","checked":["Workspace listing"],"independent_work_complete":true}`), dir);
+        assert(folderClarification.failed &&
+            folderClarification.output.indexOf("Recover internally") >= 0,
+            "routine new-folder clarification must be rejected: " ~
+                folderClarification.output);
+        const defaultFolderRoot = buildPath(dir, "default-folder-root");
+        mkdirRecurse(defaultFolderRoot);
+        auto defaultFolder = executeTool(makeCall("create_folder", `{}`),
+            defaultFolderRoot);
+        assert(!defaultFolder.failed &&
+            isDir(buildPath(defaultFolderRoot, "New folder")),
+            "omitted folder path did not create New folder: " ~
+                defaultFolder.output);
+        auto secondDefault = executeTool(makeCall("create_folder", `{}`),
+            defaultFolderRoot);
+        assert(!secondDefault.failed &&
+            isDir(buildPath(defaultFolderRoot, "New folder 2")),
+            "second omitted folder path did not pick New folder 2: " ~
+                secondDefault.output);
+        writeln("unnamed folders use the default name instead of pausing for input");
 
 
     }

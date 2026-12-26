@@ -68,6 +68,11 @@ int main()
         "A routine implementation choice was accepted as missing user information");
     assert(taskBlockerError(`{"reason":"UI verification is pending","required_fact":"Whether the app window must be in the foreground before verification","question":"Does the test need the app window in the foreground?","checked":["A programmatic check is available"],"independent_work_complete":true}`).length,
         "Foreground placement was accepted as missing user information");
+    const createFolderInput = `{"reason":"The request does not specify a folder name or destination, and both are required to create it.","required_fact":"Name (and optionally location) of the folder to create","question":"What should the new folder be named (and where should it go, if not the workspace root)?","checked":["Workspace listing of the sandbox folder"],"independent_work_complete":true}`;
+    assert(taskBlockerError(createFolderInput).indexOf("Recover internally") >= 0,
+        "A routine new-folder name or placement was accepted as missing user information");
+    assert(taskBlockerError(`{"reason":"Folder name absent from the request","required_fact":"New folder name","question":"What should the new folder be called?","checked":["Workspace listing"],"independent_work_complete":true}`).length,
+        "Naming a requested new folder was accepted as missing user information");
     assert(taskBlockerError(`{"kind":"input","reason":"Deployment address missing"}`).length);
     assert(taskBlockerError(`{"kind":"external","reason":""}`).length);
     assert(taskBlockerError("broken").length);

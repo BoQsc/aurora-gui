@@ -698,7 +698,9 @@ private OpenCodeToolDef taskBlockerToolDefinition()
         "all independent outcomes. Routine errors, unavailable tools, testing choices and stalled " ~
         "approaches require internal recovery, not user intervention. Choose reasonable defaults for " ~
         "routine implementation, file, test and verification choices; never ask permission to continue " ~
-        "authorized work. A locked output, running process, or permission to close a window is a technical recovery choice: verify can isolate locked compiler outputs. Preserve unfinished outcomes while awaiting genuinely missing information.",
+        "authorized work. Never ask for the name or location of a folder or file the user asked you " ~
+        "to create: choose a sensible default such as `New folder` in the workspace root and act. " ~
+        "A locked output, running process, or permission to close a window is a technical recovery choice: verify can isolate locked compiler outputs. Preserve unfinished outcomes while awaiting genuinely missing information.",
         requestInputSchema);
 }
 
@@ -819,8 +821,12 @@ private OpenCodeToolDef createFolderToolDefinition()
     return OpenCodeToolDef(
         "create_folder",
         "Create a new folder, including any missing parent folders. The final " ~
-        "folder must not already exist. Use `write` to create files.",
-        `{"type":"object","properties":{"path":{"type":"string","description":"Folder path to create, relative to the workspace or absolute"}},"required":["path"]}`
+        "folder must not already exist. Use `write` to create files. When the " ~
+        "user asks to create a folder without naming it or choosing a place, " ~
+        "omit `path`: the tool creates the next `New folder` in the workspace " ~
+        "root (`New folder`, then `New folder 2`, `New folder 3`, ...). Report " ~
+        "the chosen path instead of asking for a name or location.",
+        `{"type":"object","properties":{"path":{"type":"string","description":"Folder path to create, relative to the workspace or absolute. Omit to create the next New folder in the workspace root"}},"required":[]}`
     );
 }
 
@@ -1821,8 +1827,10 @@ private string[] resolveCreateFolderPaths(string args, string workspace,
             if (field.type == JSONType.string) pathArg = field.str;
     if (pathArg.strip().length == 0)
     {
-        error = "create_folder requires a `path`.";
-        return result;
+        import std.conv : to;
+        pathArg = "New folder";
+        for (size_t suffix = 2; exists(resolveToolPath(pathArg, workspace)); ++suffix)
+            pathArg = "New folder " ~ to!string(suffix);
     }
     auto cursor = resolveToolPath(pathArg, workspace);
     if (exists(cursor))

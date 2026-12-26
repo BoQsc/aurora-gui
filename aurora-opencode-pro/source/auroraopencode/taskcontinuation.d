@@ -147,6 +147,18 @@ string taskBlockerError(string arguments, bool planMode = false)
         if (matchFirst(context,
             `\b(?:permission|approval|preferred (?:(?:implementation|verification|testing|build|code) )?(?:tool|approach|method|option)|implementation choice|which (?:approach|tool|method)|whether (?:i|we) (?:may|can|should)|foreground|focus|locked|mapped image)\b`))
             return "Recover internally: this describes an execution choice or constraint, not a missing user fact. Choose a feasible route or record an evidenced task dependency and continue.";
+        // Naming or placing a newly requested local folder or file is a routine
+        // creation choice with a sensible default (`New folder` in the
+        // workspace root, numbered if one already exists). Asking the user for
+        // it paused an authorized "create new folder" request without
+        // creating anything.
+        const creatingArtifact = cast(bool)matchFirst(context, `\b(?:create|make|new)\b`) &&
+            cast(bool)matchFirst(context, `\b(?:folder|folders|directory|directories|file|files)\b`);
+        const namingChoice = cast(bool)matchFirst(context, `\b(?:name|named|naming|filename)\b`);
+        const placingChoice = cast(bool)matchFirst(context, `\b(?:where|location|place|placement)\b`) &&
+            cast(bool)matchFirst(context, `\b(?:folder|folders|directory|directories)\b`);
+        if (creatingArtifact && (namingChoice || placingChoice))
+            return "Recover internally: naming or placing a newly requested local folder or file is a routine choice with a sensible default (for example `New folder` in the workspace root, numbered if that name already exists). Choose a sensible default, perform the requested action, and report the chosen name or path instead of pausing the authorized creation request.";
         auto checked = "checked" in value.object;
         if (checked is null || checked.type != JSONType.array || !checked.array.length)
             return "Inspect available sources before asking for a user-owned fact.";
