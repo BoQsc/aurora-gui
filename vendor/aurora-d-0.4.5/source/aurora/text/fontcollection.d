@@ -76,7 +76,7 @@ final class FontCollection
         {
             if (auto existing = path in fixedFallbacks)
                 result.add(*existing);
-            else if (auto face = FontFace.tryLoad(path))
+            else if (auto face = FontFace.trySystemFallback(path))
             {
                 if (!face.hasTable(fvar))
                     fixedFallbacks[path] = face;

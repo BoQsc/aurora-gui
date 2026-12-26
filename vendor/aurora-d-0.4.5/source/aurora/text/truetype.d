@@ -97,6 +97,9 @@ final class TrueTypeFace
     private FontVariations _variations;
     private ColrRenderer _colr;
     private bool _thinCoverageBoost;
+    // The hinter, atlas and sampling grid must agree for the lifetime of
+    // this face. Never query the process environment per glyph or curve.
+    private bool _naturalHinting, _nativeSampling, _refinedRendering;
 
     static TrueTypeFace load(string path, uint faceIndex = 0)
     {
@@ -106,7 +109,7 @@ final class TrueTypeFace
         return result;
     }
 
-    private this(immutable(ubyte)[] bytes, string sourcePath, uint faceIndex)
+    package(aurora) this(immutable(ubyte)[] bytes, string sourcePath, uint faceIndex)
     {
         _data = bytes;
         _sourcePath = sourcePath;
@@ -126,7 +129,7 @@ final class TrueTypeFace
     /// Match natural asymmetric/symmetric grayscale grids selected by gasp.
     ubyte rasterPhases(int pixelSize) const
     {
-        if (_cff is null && configuredHintingMode() == "natural")
+        if (_cff is null && _naturalHinting)
         {
             try return (naturalGaspFlags(tableData(tag!"gasp"), pixelSize) & 8) != 0 ? 4 : 8;
             catch (Exception) return 4;
@@ -215,8 +218,7 @@ final class TrueTypeFace
         if (auto found = pixelSize in _sizeHinters)
             return *found;
         auto hinter = new TrueTypeHinter(_data, _faceOffset,
-            configuredHintingMode() == "natural", nativeTextExperiment(),
-            refinedTextExperiment());
+            _naturalHinting, _nativeSampling, _refinedRendering);
         _sizeHinters[pixelSize] = hinter;
         return hinter;
     }
@@ -233,7 +235,7 @@ final class TrueTypeFace
         if (_cff !is null)
             return _cff.rasterize(glyph, pixelSize, bitmap.advance, supersample,
                 shiftX, fitVertical ? verticalAlignment(pixelSize) : VerticalAlignment.init);
-        if (configuredHintingMode() == "natural")
+        if (_naturalHinting)
         {
             // Match the sampling lattice before converting the outline. Native
             // grayscale rounds off-lattice origins to its nearest sample phase;
@@ -347,7 +349,7 @@ final class TrueTypeFace
                     fitXs[i] = (fitted.xs26Dot6[i] - fitted.originX26Dot6) / 64.0;
                     fitYs[i] = fitted.ys26Dot6[i] / 64.0;
                 }
-                if (refinedTextExperiment()) rawOnCurve = fitted.onCurve;
+                if (_refinedRendering) rawOnCurve = fitted.onCurve;
                 fitAdvance = fitted.advance;
                 hintedCoords = true;
                 bitmap.advance = max(0, fitAdvance);
@@ -425,17 +427,17 @@ final class TrueTypeFace
         // outlines. Applying Aurora's legacy alignment zones here changes
         // stem positions and numeral heights, especially in variable fonts.
         if (fitVertical && !hintedCoords &&
-            !(refinedTextExperiment() && !composite && glyphIns.length == 0))
+            !(_refinedRendering && !composite && glyphIns.length == 0))
             alignVertically(edges, bitmap.bearingY, bitmap.height, verticalAlignment(pixelSize));
 
         // Shared grayscale area coverage for TrueType and CFF outlines.
         bitmap.alpha.length = cast(size_t) bitmap.width * cast(size_t) bitmap.height;
-        if (configuredHintingMode() == "natural")
+        if (_naturalHinting)
         {
             import aurora.text.rasterizer : rasterizeSampledCoverage;
             rasterizeSampledCoverage(edges, bitmap.alpha, bitmap.width, bitmap.height,
                 rasterPhases(pixelSize), rasterPhases(pixelSize) == 4 ? 4 : 1,
-                nativeTextExperiment());
+                _nativeSampling);
         }
         else
             rasterizeCoverage(edges, bitmap.alpha, bitmap.width, bitmap.height, supersample);
@@ -507,7 +509,10 @@ final class TrueTypeFace
             // The earlier unhinted renderer remains available with =0; the
             // original interpreter behavior is diagnostic only with =1.
             const hintingMode = configuredHintingMode();
-            const enableHinting = hintingMode == "1" || hintingMode == "natural";
+            _naturalHinting = hintingMode == "natural";
+            _nativeSampling = nativeTextExperiment();
+            _refinedRendering = refinedTextExperiment();
+            const enableHinting = hintingMode == "1" || _naturalHinting;
             if (enableHinting)
                 _hinter = new TrueTypeHinter(_data, _faceOffset);
         }
@@ -1218,10 +1223,10 @@ final class TrueTypeFace
             edges ~= edge;
     }
 
-    private static void appendQuadratic(OutlinePoint from, OutlinePoint control, OutlinePoint to,
-        double scale, int bearingX, int bearingY, ref Edge[] edges)
+    private void appendQuadratic(OutlinePoint from, OutlinePoint control, OutlinePoint to,
+        double scale, int bearingX, int bearingY, ref Edge[] edges) const
     {
-        if (refinedTextExperiment())
+        if (_refinedRendering)
         {
             import aurora.text.rasterizer : appendQuadraticEdges;
             appendQuadraticEdges(Edge(from.x * scale - bearingX, bearingY - from.y * scale,
@@ -1248,8 +1253,8 @@ final class TrueTypeFace
         }
     }
 
-    private static void flattenContour(const(OutlinePoint)[] contour, double scale,
-        int bearingX, int bearingY, ref Edge[] edges)
+    private void flattenContour(const(OutlinePoint)[] contour, double scale,
+        int bearingX, int bearingY, ref Edge[] edges) const
     {
         if (contour.length == 0) return;
         OutlinePoint start;

@@ -251,14 +251,29 @@ final class VulkanRenderer : RenderBackend
 
     this(WindowOptions options, NativeSurfaceInfo nativeInfo, Size initialSize)
     {
+        this(options, nativeInfo);
+        attachSurface(nativeInfo, initialSize);
+    }
+
+    // Instance creation only needs the platform kind on Windows. Do not
+    // touch HWNDs, presentation queues or a swapchain on the startup thread.
+    package this(WindowOptions options, NativeSurfaceInfo nativeInfo)
+    {
         _options = options;
+        _native = nativeInfo;
+        scope (failure) shutdown();
+        _vk = new VulkanApi();
+        createInstance();
+        _vk.loadInstance(_instance);
+    }
+
+    package void attachSurface(NativeSurfaceInfo nativeInfo, Size initialSize)
+    {
+        assert(nativeInfo.kind == _native.kind && _surface == VK_NULL_HANDLE);
         _native = nativeInfo;
         _requestedSize = initialSize;
         try
         {
-            _vk = new VulkanApi();
-            createInstance();
-            _vk.loadInstance(_instance);
             createSurface();
             choosePhysicalDevice();
             createDevice();

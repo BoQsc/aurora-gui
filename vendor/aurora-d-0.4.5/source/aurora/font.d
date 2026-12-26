@@ -166,6 +166,35 @@ final class FontFace
             return null;
     }
 
+    // Only the fixed list of OS fallback paths uses this loader. Ordinary
+    // application fonts must remain replaceable after FontFace.load returns.
+    package(aurora) static FontFace trySystemFallback(string path)
+    {
+        version (Windows)
+        {
+            if (!exists(path)) return null;
+            import std.mmfile : MmFile;
+            // Glyphs and layout tables may keep slices of a font after the
+            // requesting collection goes away. Keep these read-only mappings
+            // alive across threads, but let Windows page in just the tables
+            // actually used. Parsed faces and variable axes remain per thread.
+            static __gshared MmFile[string] files;
+            try
+            {
+                immutable(ubyte)[] bytes;
+                synchronized
+                {
+                    if (path !in files) files[path] = new MmFile(path);
+                    bytes = cast(immutable(ubyte)[]) files[path][];
+                }
+                if (bytes.length < 12) return null;
+                return new FontFace(new TrueTypeFace(bytes, path, 0), path, false);
+            }
+            catch (Exception) {} // A mapping can be unavailable on this volume.
+        }
+        return tryLoad(path);
+    }
+
     static FontFace bitmapFallback()
     {
         static FontFace fallback;

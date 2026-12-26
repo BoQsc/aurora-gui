@@ -12,7 +12,7 @@ import aurora.platform.select : NativeWindow, NativeWindowSink, PlatformWindow, 
 import aurora.render.base : RenderBackend, RendererPreference, RendererStats;
 import aurora.render.drawlist : DrawList;
 import aurora.render.scene : RenderLayer, RenderScene;
-import aurora.render.select : createRenderBackend;
+import aurora.render.select : RenderStartup, createRenderBackend;
 import aurora.render.software : SoftwareRenderer;
 import aurora.surface : Surface;
 import aurora.text.atlas : FontSystem;
@@ -67,6 +67,8 @@ final class GuiWindow : WidgetHost, NativeWindowSink
     private Size _clientSize;
     private Size _framebufferSize;
     private DisplayScale _displayScale;
+    // CPU snapshots are only needed for explicit readback or a resize
+    // proxy. Native presentation has its own buffers.
     private Surface _snapshot;
     private NativeWindow _native;
     private FontSystem _fonts;
@@ -182,6 +184,8 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         applyBooleanOverride("AURORA_SYNC_DRAG_POINTER",
             _options.synchronizedDragPointer);
         applyBooleanOverride("AURORA_FULLSCREEN", _options.startFullscreen);
+        auto startup = RenderStartup.start(_options);
+        scope (failure) if (startup !is null) startup.discard();
         _theme = theme;
         _clientSize = Size(maxInt(1, _options.width), maxInt(1, _options.height));
         _framebufferSize = _clientSize;
@@ -194,19 +198,19 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         _resizeProxyDrawList = new DrawList(_fonts);
         _scene = new RenderScene();
         _resizeProxyScene = new RenderScene();
-        _snapshot = new Surface(_framebufferSize.width, _framebufferSize.height);
-        _resizeSnapshot = new Surface(_framebufferSize.width, _framebufferSize.height);
         _native = new PlatformWindow(_options, this);
         synchronizeNativeMetrics();
-        _snapshot.resize(_framebufferSize.width, _framebufferSize.height);
         _renderer = createRenderBackend(_options, _native, _framebufferSize,
-            _rendererFallbackReason);
+            _rendererFallbackReason, startup);
     }
 
     Surface surface()
     {
         ensureScene();
-        _snapshot.resize(_framebufferSize.width, _framebufferSize.height);
+        if (_snapshot is null)
+            _snapshot = new Surface(_framebufferSize.width, _framebufferSize.height);
+        else
+            _snapshot.resize(_framebufferSize.width, _framebufferSize.height);
         SoftwareRenderer.renderSceneInto(_scene, _snapshot);
         return _snapshot;
     }
@@ -1206,7 +1210,10 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         if (softwareFrame !is null && softwareFrame.width() > 0 &&
             softwareFrame.height() > 0)
         {
-            _resizeSnapshot.resize(softwareFrame.width(), softwareFrame.height());
+            if (_resizeSnapshot is null)
+                _resizeSnapshot = new Surface(softwareFrame.width(), softwareFrame.height());
+            else
+                _resizeSnapshot.resize(softwareFrame.width(), softwareFrame.height());
             const count = cast(size_t) softwareFrame.width() *
                 cast(size_t) softwareFrame.height();
             _resizeSnapshot.pixels()[0 .. count] =
@@ -1215,6 +1222,8 @@ final class GuiWindow : WidgetHost, NativeWindowSink
             if (_resizeProxyImage !is null) ensureResizeProxyImage();
             return;
         }
+        if (_resizeSnapshot is null)
+            _resizeSnapshot = new Surface(_framebufferSize.width, _framebufferSize.height);
         SoftwareRenderer.renderSceneInto(_scene, _resizeSnapshot);
         _resizeProxyActive = _resizeSnapshot !is null &&
             _resizeSnapshot.width() > 0 && _resizeSnapshot.height() > 0;

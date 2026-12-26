@@ -10,6 +10,19 @@ import std.file : mkdirRecurse, write;
 import std.path : absolutePath, buildPath;
 import std.stdio : writeln;
 
+private void closeWindow(GuiWindow window, OpenCodeRoot root)
+{
+    // Keep servicing the asynchronous close just as run() does. Closing
+    // repositories first would race the final checkpoint.
+    assert(root.beginExitCheckpointForTesting(), "Startup test could not begin closing");
+    const deadline = MonoTime.currTime + 15.seconds;
+    while (root.exitCheckpointPendingForTesting() && MonoTime.currTime < deadline)
+    { window.onNativeTick(0.01); Thread.sleep(2.msecs); }
+    assert(root.exitCheckpointCommittedForTesting(), "Startup test failed to close cleanly");
+    window.onNativeShutdown();
+    root.shutdownClient();
+}
+
 int main()
 {
     {
@@ -25,7 +38,11 @@ int main()
         auto preload = startStartupRestorePreload();
         WindowOptions options; options.width = 900; options.height = 600;
         options.renderer = RendererPreference.software;
+        options.startNoActivate = true;
+        options.parallelRendererStartup = true;
+        const windowStart = MonoTime.currTime;
         auto window = new GuiWindow(options, opencodeTheme());
+        const windowMs = (MonoTime.currTime - windowStart).total!"msecs";
         auto root = new OpenCodeRoot(window, preload);
         window.setRoot(root);
         auto driver = new UiTestDriver(window);
@@ -38,9 +55,10 @@ int main()
         assert(elapsed < 1000, "Prestarted restore stalled the startup path");
         assert(root.lastAssistantContentForTesting() == "Preloaded answer");
         assert(driver.paint());
+        writeln("startup renderer=", window.rendererName(), " window_ms=", windowMs,
+            " through_paint_ms=", (MonoTime.currTime - windowStart).total!"msecs");
         writeln("PASS prestarted restore adopted saved history in ", elapsed, " ms");
-        root.shutdownClient();
-        window.close();
+        closeWindow(window, root);
     }
     const state = absolutePath("startup-responsive-state");
     mkdirRecurse(state);
@@ -51,7 +69,6 @@ int main()
     options.renderer = RendererPreference.software;
     auto window = new GuiWindow(options, opencodeTheme());
     auto root = new OpenCodeRoot(window); window.setRoot(root);
-    scope(exit) root.shutdownClient();
     auto driver = new UiTestDriver(window);
     const ready = MonoTime.currTime + 5.seconds;
     while (root.startupPendingForTesting() && MonoTime.currTime < ready)
@@ -86,6 +103,6 @@ int main()
     assert(driver.paint());
     writeln("PASS 650 recovery ticks remain responsive behind stalled storage; elapsed_ms=", elapsed,
         "; accepted history restored before Send");
-    window.close();
+    closeWindow(window, root);
     return 0;
 }

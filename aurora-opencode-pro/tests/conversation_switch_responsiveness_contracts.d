@@ -146,6 +146,7 @@ int main()
     options.height = 800;
     options.renderer = RendererPreference.software;
     options.startNoActivate = true;
+    options.parallelRendererStartup = true;
     auto window = new GuiWindow(options, opencodeTheme());
     auto root = new OpenCodeRoot(window);
     window.setRoot(root);
@@ -422,6 +423,11 @@ int main()
         "scrolling the large history materialized every row");
     writeln("large_history_scroll_top_us=", topUs,
         " rows=", root.messageColumnVisualCountForTesting());
-    window.close();
+    assert(root.beginExitCheckpointForTesting(), "Switch test could not begin closing");
+    const closeDeadline = MonoTime.currTime + 15.seconds;
+    while (root.exitCheckpointPendingForTesting() && MonoTime.currTime < closeDeadline)
+    { window.onNativeTick(0.01); Thread.sleep(2.msecs); }
+    assert(root.exitCheckpointCommittedForTesting(), "Switch test failed to close cleanly");
+    window.onNativeShutdown();
     return 0;
 }

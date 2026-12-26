@@ -684,6 +684,7 @@ private int runApp(string[] args)
     options.width = 1200;
     options.height = 800;
     options.renderer = requestedRenderer;
+    options.parallelRendererStartup = true;
     options.decorated = false;
     options.darkTitleBar = true;
     options.disableWindowTransitions = true;
@@ -691,28 +692,23 @@ private int runApp(string[] args)
     // The custom titlebar owns window moves; keep the native pointer during
     // those drags (Aurora's synchronized drawn cursor is for compositor drags).
     options.synchronizedDragPointer = false;
-    // Record how long startup actually takes, so the number is visible in
-    // logs/errors.log next to the launch banner instead of being guessed at.
-    // Restoring the conversation is the expensive part and happens entirely in
-    // the OpenCodeRoot constructor.
+    // Keep the original UI timing boundary. Window creation includes the
+    // graphics driver, while conversation preload runs independently.
     const startupBegan = MonoTime.currTime;
     auto window = new GuiWindow(options, opencodeTheme());
+    const windowMs = (MonoTime.currTime - startupBegan).total!"msecs";
     // Record what the driver actually produced. A machine whose window is
     // black has this line (and the framebuffer size below) in errors.log,
     // which separates "Vulkan initialized" from "Vulkan presented a frame".
     logInfo("renderer: " ~ window.rendererName() ~
         (window.hardwareAccelerated() ? " (hardware)" : " (software)") ~
         "; preference " ~ (requestedRenderer == RendererPreference.software ? "software" :
-            requestedRenderer == RendererPreference.vulkan ? "vulkan" : "automatic"));
+            requestedRenderer == RendererPreference.vulkan ? "vulkan" : "automatic") ~
+        "; window ready in " ~ to!string(windowMs) ~ " ms");
     if (window.rendererFallbackReason().length > 0)
         logInfo("renderer fallback: " ~ window.rendererFallbackReason());
-    // `GuiWindow.run()` is the only place that shows the window, and it is not
-    // reached until the OpenCodeRoot constructor has finished restoring the
-    // conversation - which parses a multi-megabyte sessions.json and can take
-    // several seconds on a large history. Present the themed first frame here so
-    // the window appears immediately instead of leaving the desktop blank until
-    // the restore completes; run() re-presents the same frame when the UI is
-    // ready.
+    // Show the themed surface while the root is built. The first ready
+    // tick adopts the preloaded conversation after the UI is interactive.
     if (auto native = window.nativeWindow())
     {
         native.prepareFirstFrame(opencodeTheme().windowBackground);

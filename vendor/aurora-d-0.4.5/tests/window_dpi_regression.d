@@ -38,11 +38,20 @@ int main()
         else if (dpi == 96)
             assert(window.surface().pixels() == original, "Returning to the original DPI changed the frame");
     }
+    // The resize proxy is created on the first drag. It must remain
+    // independent of earlier surface() readbacks and the live framebuffer.
+    Event drag;
+    drag.type = EventType.resizeStarted;
+    window.onNativeEvent(drag);
     driver.resize(Size(280, 180), DisplayScale.fromDpi(144));
+    assert(driver.paint());
+    drag.type = EventType.resizeEnded;
+    window.onNativeEvent(drag);
     assert(driver.paint());
     assert(window.logicalClientSize() == Size(280, 180));
     assert(window.framebufferSize() == Size(420, 270));
     assert(window.nativeWindow().clientSize() == Size(280, 180));
+    assert(window.surface().pixel(22, 22) == Color.rgb(20, 100, 180).argb());
     window.close();
     writeln("Window DPI 96/120/144/192, physical frames, logical sizes and return-frame equality passed.");
     return 0;
