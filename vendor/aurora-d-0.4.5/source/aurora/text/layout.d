@@ -9,7 +9,7 @@ module aurora.text.layout;
 
 import aurora.font : FontFace, FontRole, SystemFonts;
 import aurora.text.fontcollection : FontCollection;
-import aurora.text.opentype : OpenTypeShaper, ShapeInput, ShapeOptions,
+import aurora.text.opentype : fontTag, OpenTypeShaper, ShapeInput, ShapeOptions,
     ShapedGlyph;
 import aurora.text.unicode.bidi : BidiResult, ParagraphDirection, resolveBidi;
 import aurora.text.unicode.grapheme : ceilGraphemeBoundary,
@@ -497,6 +497,17 @@ final class TextLayoutEngine
     private LayoutCacheEntry[][ulong] _layoutCache;
     private size_t _cachedLayoutCount;
 
+    // Measurement and final line layout often shape identical short runs.
+    // Keep only small results, with no reference to the source paragraph.
+    private struct RecentShape
+    {
+        FontFace font;
+        ShapeOptions options;
+        ShapeInput[] input;
+        ShapedGlyph[] glyphs;
+    }
+    private RecentShape[128] _recentShapes;
+
     this(FontCollection uiFonts = null, FontCollection monospaceFonts = null)
     {
         _uiFonts = uiFonts is null ? FontCollection.system(FontRole.ui) : uiFonts;
@@ -521,6 +532,7 @@ final class TextLayoutEngine
     {
         _layoutCache = null;
         _cachedLayoutCount = 0;
+        _recentShapes[] = RecentShape.init;
     }
 
     /** Cache short, unwrapped interface strings across repaint-only frames. */
@@ -688,8 +700,12 @@ final class TextLayoutEngine
             else
                 cluster.font = fonts.resolve(clusterText);
         }
-        paragraph.allowedBreaks = lineBreakOpportunities(slice);
-        measureParagraph(text, paragraph, options);
+        // Unwrapped lines need no candidate breaks or pre-wrap widths.
+        if (options.wrap && options.maxWidth > 0)
+        {
+            paragraph.allowedBreaks = lineBreakOpportunities(slice);
+            measureParagraph(text, paragraph, options);
+        }
         return paragraph;
     }
 
@@ -1010,7 +1026,22 @@ final class TextLayoutEngine
         shapeOptions.enableLigatures = options.enableLigatures;
         shapeOptions.enableContextualAlternates = options.enableContextualAlternates;
         shapeOptions.enableMarkPositioning = options.enableMarkPositioning;
-        return shaperFor(run.font).shape(input, shapeOptions);
+        enum maxRunLength = 160;
+        enum fvar = fontTag("fvar");
+        if (input.length > maxRunLength || run.font.hasTable(fvar))
+            return shaperFor(run.font).shape(input, shapeOptions);
+
+        // Cluster indices matter for bidi, ligatures, tabs and caret movement.
+        // Compare the entire input, not just the hash used to select a slot.
+        const content = text[clusters[run.firstCluster].start ..
+            clusters[run.endCluster - 1].end];
+        auto slot = &_recentShapes[hashText(content) % _recentShapes.length];
+        if (slot.font is run.font && slot.options == shapeOptions && slot.input == input)
+            return slot.glyphs;
+        auto glyphs = shaperFor(run.font).shape(input, shapeOptions);
+        if (glyphs.length <= maxRunLength)
+            *slot = RecentShape(run.font, shapeOptions, input, glyphs);
+        return glyphs;
     }
 
     private OpenTypeShaper shaperFor(FontFace face)
@@ -1169,6 +1200,13 @@ final class TextLayoutEngine
         while (end < clusters.length && clusters[end].start < glyph.clusterEnd)
             ++end;
         const count = max(cast(size_t) 1, end - first);
+        if (count == 1)
+        {
+            const edge = origin + glyph.advanceX;
+            clusters[first].xMin = min(clusters[first].xMin, min(origin, edge));
+            clusters[first].xMax = max(clusters[first].xMax, max(origin, edge));
+            return;
+        }
         double[] physical;
         physical ~= origin;
         auto ligature = shaper.ligatureCarets(glyph.glyphIndex, pixelSize);
@@ -1181,8 +1219,6 @@ final class TextLayoutEngine
                 physical ~= origin + glyph.advanceX * cast(double) i / count;
         physical ~= origin + glyph.advanceX;
         physical.sort();
-        // Remove accidental duplicate final entries from count==1 construction.
-        while (physical.length > count + 1) physical.length = physical.length - 1;
         foreach (i; 0 .. count)
         {
             const logical = rtl ? count - 1 - i : i;
@@ -1291,6 +1327,20 @@ unittest
     assert(latin.lines.length == 1);
     assert(latin.width > 0 && latin.glyphs.length > 0);
     assert(latin.hitTest(0, 0) == 0);
+
+    // Identical characters at another offset must keep their own indices.
+    auto shifted = engine.layout("x\noffice A\u0301"d, options);
+    assert(shifted.lines[1].logicalStart == 2);
+    assert(shifted.glyphs[shifted.lines[1].glyphStart].clusterStart == 2);
+    auto expanded = options;
+    expanded.tabSpaces = 8;
+    auto tabs = engine.layout("a\tb"d, expanded);
+    assert(tabs.width > engine.layout("a\tb"d, options).width);
+    auto large = options;
+    large.pixelSize *= 2;
+    assert(engine.layout("office A\u0301"d, large).width > latin.width);
+    auto again = engine.layout("office A\u0301"d, options);
+    assert(again.glyphs == latin.glyphs && again.carets == latin.carets);
 
     auto mixed = engine.layout("abc \u05D0\u05D1\u05D2"d, options);
     assert(mixed.runs.length >= 2);

@@ -4,7 +4,7 @@ module aurora.text.fontcollection;
 
 import aurora.font : FontFace, FontRole, SystemFonts;
 import aurora.text.unicode.properties : isDefaultIgnorable;
-import std.file : exists;
+import aurora.text.opentype : fontTag;
 
 final class FontCollection
 {
@@ -67,8 +67,22 @@ final class FontCollection
     {
         auto result = new FontCollection(primary !is null ? primary :
             (role == FontRole.monospace ? SystemFonts.monospace() : SystemFonts.sans()));
+        // The default UI and monospace collections (including the detached
+        // widget font system) use the same OS fallbacks. Share fixed faces on
+        // this UI thread. Variable faces must keep independent axis settings.
+        enum fvar = fontTag("fvar");
+        static FontFace[string] fixedFallbacks;
         foreach (path; systemFallbackPaths(role))
-            if (exists(path)) result.add(path);
+        {
+            if (auto existing = path in fixedFallbacks)
+                result.add(*existing);
+            else if (auto face = FontFace.tryLoad(path))
+            {
+                if (!face.hasTable(fvar))
+                    fixedFallbacks[path] = face;
+                result.add(face);
+            }
+        }
         result.add(FontFace.bitmapFallback());
         return result;
     }
@@ -118,4 +132,9 @@ unittest
     auto collection = FontCollection.system(FontRole.ui);
     assert(collection.length > 0);
     assert(collection.resolve("A"d) !is null);
+    auto other = FontCollection.system(FontRole.monospace);
+    foreach (a; collection.faces()[1 .. $])
+        foreach (b; other.faces()[1 .. $])
+            if (a.path == b.path && !a.isBitmapFallback)
+                assert((a is b) == !a.hasTable(fontTag("fvar")));
 }

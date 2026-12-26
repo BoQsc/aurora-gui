@@ -195,26 +195,17 @@ public final class TranscriptPresenter : VBox
         const virtualUi = forceVirtual || children().length >= virtualThreshold;
         Height[Widget] kept;
         bool[Widget] hidden;
-        bool[Widget] projected;
-        foreach (row; children())
-        {
-            projected[row] = true;
-            if (auto height = row in _heights) kept[row] = *height;
-            if (row in _virtualHidden)
-            {
-                // Keep presenter-hidden rows hidden only while this column
-                // still virtualizes them; otherwise hand visibility back.
-                if (virtualUi) hidden[row] = true;
-                else row.setVisible(true);
-            }
-        }
-        // Detached rows (`reconcileChildren`) keep their own visibility. A row
-        // this presenter hid for virtualization must become visible again
-        // before it is detached: retained-row caches reuse it in another
-        // projection or conversation, where an invisible row not tracked in
-        // `_virtualHidden` reads as intrinsically hidden and measures to zero.
+        // Reconciliation has already updated parent links. Only measured
+        // rows have heights worth retaining, even in a very long transcript.
+        foreach (row, height; _heights)
+            if (row.parent() is this) kept[row] = height;
+        // Detached rows can be reused by another projection. Restore their
+        // intrinsic visibility, or they would measure as zero on return.
         foreach (row, hiddenRow; _virtualHidden)
-            if (row !in projected) row.setVisible(true);
+        {
+            if (virtualUi && row.parent() is this) hidden[row] = true;
+            else row.setVisible(true);
+        }
         _heights = kept;
         _virtualHidden = hidden;
     }
@@ -305,7 +296,11 @@ public final class TranscriptPresenter : VBox
                     if (!follow && !passAnchored && cursor + before <= passTop)
                         correction += height.pixels - before;
                 }
-                _heights[row] = height;
+                // Unknown offscreen rows already default to the estimate.
+                // Inserting every estimate into the map made each switch
+                // allocate and hash the entire unvisited history.
+                if (old !is null) *old = height;
+                else if (height.known || !intrinsicallyVisible) _heights[row] = height;
                 _rowHeights[i] = height.pixels;
                 cursor += height.pixels + (height.pixels > 0 ? spacing() : 0);
             }

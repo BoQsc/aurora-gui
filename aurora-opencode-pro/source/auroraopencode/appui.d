@@ -22154,7 +22154,8 @@ private string _suggestExcludeId;
         int selectedMessageIndex = -1;
         int selectedAnchorSeg, selectedFocusSeg;
         size_t selectedAnchorChar, selectedFocusChar;
-        foreach (child; messageColumnVisuals())
+        auto outgoingRows = messageColumnVisuals();
+        foreach (child; outgoingRows)
         {
             auto selected = cast(MessageBubble) child;
             if (selected is null || !selected.hasSelection()) continue;
@@ -22174,7 +22175,7 @@ private string _suggestExcludeId;
             _turnWorkSummaries = null;
             _activityReasoning = null;
             _retainedProjectionSessions = null;
-            foreach (row; messageColumnVisuals())
+            foreach (row; outgoingRows)
             {
                 if (auto bubble = cast(MessageBubble) row)
                     bubble.setReasoningInActivity(false);
@@ -22383,6 +22384,7 @@ private string _suggestExcludeId;
             const nowUnix = Clock.currTime.toUnixTime;
             import std.datetime : Date;
             Date previousDay;
+            long previousStamp;
             foreach (slot, index; path)
             {
                 const candidate = session.messages[index];
@@ -22396,6 +22398,8 @@ private string _suggestExcludeId;
                     thinkingText[slot].length == 0 && !candidate.failed &&
                     !siblingVersions.multiple(index))
                     continue;
+                if (candidate.createdAt == previousStamp) continue;
+                previousStamp = candidate.createdAt;
                 const day = cast(Date) SysTime.fromUnixTime(candidate.createdAt).toLocalTime;
                 if (day == previousDay) continue;
                 const heading = messageDayHeading(candidate.createdAt, nowUnix);
@@ -22731,10 +22735,11 @@ private string _suggestExcludeId;
         if (isLive && !liveRowsAdded)
             addLiveToolRows(_messageColumn, "live");
         if (_settings.experimentalChatRedesign) groupTurnWorkProjection(*session, path);
-        foreach (child; messageColumnVisuals())
+        auto projectedRows = messageColumnVisuals();
+        foreach (child; projectedRows)
             if (auto group = cast(ToolGroupBubble) child) group.setShowTail(false);
         if (!_settings.experimentalChatRedesign)
-            foreach_reverse (child; messageColumnVisuals())
+            foreach_reverse (child; projectedRows)
             {
                 if (auto group = cast(ToolGroupBubble) child)
                 {
@@ -23604,6 +23609,7 @@ private void pollButtonSuggestionRequest()
     private Widget[] messageColumnVisuals()
     {
         Widget[] result;
+        result.reserve(_messageColumn.children().length);
         void collect(Widget node)
         {
             if (node.id() == "oc-activity-reasoning") return;

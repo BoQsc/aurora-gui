@@ -34,3 +34,27 @@ frame. A cold switch also waits for the selected history to arrive. The
 multi-chat probe measures background streaming and completion while viewing
 a different chat. For network and native window measurements, see
 [delivery latency checks](../tests/DELIVERY_PERFORMANCE.md).
+
+## Text rendering and memory
+
+From the Pro package, build the same probe against both revisions on the same
+machine. Keep the renderer settings, OS fonts and compiler flags fixed.
+
+```powershell
+$output = (New-Item -ItemType Directory -Force build/text-profile).FullName
+dmd -i -lowmem -version=AuroraHeadless "-I../vendor/aurora-d-0.4.5/source" benchmarks/text_render_profile.d user32.lib gdi32.lib shell32.lib winmm.lib ole32.lib "-od=$output" "-of=$output/text.exe"
+& "$output/text.exe"
+```
+
+The two passes exercise narrow and wide text, tabs, ligatures, combining
+marks, bidirectional text, emoji and fallback fonts. Check that the geometry
+and coverage fingerprints match across revisions. The byte counts measure
+cumulative allocations on this thread. Track process private bytes and peak
+working set separately, at the same window size and with the same chat open.
+Paging under memory pressure can reduce the working set of an idle window.
+
+For the first jump to the beginning, compare `large_history_scroll_top_us`
+from fresh runs of `conversation_switch_responsiveness_contracts`. Alternate
+old and new executables and compare the medians across runs. Keep the warm,
+background and cold switch timings from those same runs. Repeated jumps in
+one process can reuse previously shaped text.

@@ -414,7 +414,7 @@ private LookupHeader lookupHeader(const(ubyte)[] table, size_t lookupList,
 private bool ignoredGlyph(const GdefInfo gdef, ShapedGlyph glyph,
     ushort flags, ushort markSet)
 {
-    if (gdef is null) return false;
+    if (gdef is null || flags == 0) return false;
     const cls = gdef.glyphClass(glyph.glyphIndex);
     if ((flags & 0x0002) != 0 && cls == 1) return true;
     if ((flags & 0x0004) != 0 && cls == 2) return true;

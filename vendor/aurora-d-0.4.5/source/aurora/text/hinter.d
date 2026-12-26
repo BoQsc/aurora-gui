@@ -376,7 +376,18 @@ private final class Context
         roundState = 1;
     }
 
-    void push(long value) { stack ~= value; }
+    // The logical stack shrinks on POP. Appending to the shortened slice
+    // would copy the still-live prefix on every subsequent PUSH. Keep its
+    // storage private to this program context and reuse the spare slots.
+    private long[] stackStorage;
+    void push(long value)
+    {
+        const used = stack.length;
+        if (used == stackStorage.length)
+            stackStorage.length = used ? used * 2 : 32;
+        stackStorage[used] = value;
+        stack = stackStorage[0 .. used + 1];
+    }
 
     void jumpRelative(int offset)
     {
@@ -2295,6 +2306,15 @@ unittest
 {
     auto engine = new TrueTypeHinter(null);
     auto ctx = new Context(engine, null, null, 1024, 13);
+    foreach (i; 0 .. 256) ctx.push(i);
+    const buffer = ctx.stack.ptr;
+    foreach (i; 0 .. 1024)
+    {
+        assert(ctx.pop() == 255);
+        ctx.push(255);
+    }
+    assert(ctx.stack.ptr == buffer);
+    foreach_reverse (i; 0 .. 256) assert(ctx.pop() == i);
     engine.runProgram(ctx, cast(ubyte[]) [0xB3, 11, 22, 33, 3, 0x26]);
     assert(ctx.stack == [22L, 33L, 11L], "MINDEX must rotate an overlapping stack range");
     engine.runProgram(ctx, cast(ubyte[]) [0xB1, 42, 1, 0x26]);
