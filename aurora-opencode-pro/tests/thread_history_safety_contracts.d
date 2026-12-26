@@ -216,9 +216,10 @@ int main()
     root.selectSessionForTesting(1);
     const closePreviewDeadline = MonoTime.currTime + 15.seconds;
     while (root.sessionMessageCountForTesting(1) == 0 && MonoTime.currTime < closePreviewDeadline) pump();
-    assert(root.sessionMessageCountForTesting(1) == 120,
+    assert(root.sessionMessageCountForTesting(1) == 120 && root.hiddenHistoryCountForTesting() > 0,
         "second giant chat did not open as a bounded preview");
-    assert(parseJSON(readText(closePath))["messages"].array.length == 273,
+    const beforeClose = readText(closePath);
+    assert(parseJSON(beforeClose)["messages"].array.length == 273,
         "second giant chat's file changed before close");
     assert(root.beginExitCheckpointForTesting(), "could not begin the close checkpoint");
     const closeDeadline = MonoTime.currTime + 15.seconds;
@@ -229,8 +230,8 @@ int main()
     }
     assert(!root.exitCheckpointPendingForTesting(), "close checkpoint did not finish");
     assert(root.exitCheckpointCommittedForTesting(), "close checkpoint did not commit");
-    assert(parseJSON(readText(closePath))["messages"].array.length == 273,
-        "close checkpoint overwrote the complete giant thread with its preview");
+    assert(readText(closePath) == beforeClose,
+        "close checkpoint rewrote a chat loaded only as a preview");
     writeln("PASS giant previews never overwrite saved histories and scrolling reaches the first prompt");
     return 0;
 }
