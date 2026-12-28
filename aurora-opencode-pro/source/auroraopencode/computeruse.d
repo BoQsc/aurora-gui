@@ -35,7 +35,8 @@ module auroraopencode.computeruse;
 // clear "not supported" result instead of failing silently.
 // ===========================================================================
 
-import auroraopencode.core : ChatImageAttachment, OpenCodeToolCall, OpenCodeToolDef;
+import auroraopencode.core : ChatImageAttachment, OpenCodeToolCall, OpenCodeToolDef,
+    providerSessionHeader;
 import auroraopencode.screenshotimage : encodeScreenshotJpeg, inlineImageMaxEdge;
 import aurora.platform.gdi : ScreenCapture;
 import auroraopencode.computerprogress : DesktopClickProgress, DesktopDragProgress,
@@ -4552,7 +4553,8 @@ version (Windows)
         const headers = "Content-Type: application/json\r\n" ~
             "Accept: text/event-stream\r\n" ~
             "Authorization: Bearer " ~ apiKey ~ "\r\n" ~
-            "x-opencode-session: " ~ computerUseRoutingSession() ~ "\r\n";
+            providerSessionHeader(effectiveComputerBaseUrl(),
+                computerUseRoutingSession());
         if (!HttpSendRequestW(request, toUTF16z(headers), -1,
             cast(void*) body.ptr, cast(uint) body.length))
         {

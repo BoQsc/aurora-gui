@@ -18,7 +18,8 @@ import std.base64 : Base64;
 import std.conv : to;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.string : indexOf, lastIndexOf, strip, toLower;
-import auroraopencode.core : isLoopbackApiBaseUrl, isOpenCodeApiBaseUrl;
+import auroraopencode.core : isLoopbackApiBaseUrl, isOpenCodeApiBaseUrl,
+    providerSessionHeader;
 import auroraopencode.httptransport : AsyncHttpRequest;
 
 version (Windows)
@@ -465,8 +466,7 @@ public string transcribeAudio(string baseUrl, string apiKey, string model,
     string headers = "User-Agent: " ~ openCodeUserAgent ~ "\r\n";
     if (apiKey.length > 0)
         headers ~= "Authorization: Bearer " ~ apiKey ~ "\r\n";
-    if (isOpenCodeApiBaseUrl(baseUrl))
-        headers ~= "x-opencode-session: dictation\r\n";
+    headers ~= providerSessionHeader(baseUrl, "dictation");
     headers ~= "Content-Type: application/json\r\n" ~
         "Accept: application/json\r\n";
 

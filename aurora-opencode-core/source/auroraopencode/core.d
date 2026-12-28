@@ -181,6 +181,12 @@ unittest
     assert(providerPresetLabel(localUrl, "some-local.gguf") ==
         "Local llama.cpp");
     assert(providerPresetLabel(localUrl) == "Local llama.cpp");
+    // Provider-specific request contracts are recognized by normalized URL.
+    assert(isCommandCodeApiBaseUrl(commandcodeBaseUrl));
+    assert(isCommandCodeApiBaseUrl(" HTTPS://API.COMMANDCODE.AI/provider/v1/ "));
+    assert(!isCommandCodeApiBaseUrl(opencodeGoBaseUrl));
+    assert(isOpenCodeApiBaseUrl(opencodeGoBaseUrl));
+    assert(!isOpenCodeApiBaseUrl(commandcodeBaseUrl));
     // A local preset never borrows a cloud credential.
     assert(readProviderKey("qwen") == "");
     assert(readProviderKey("llama") == "");
@@ -252,6 +258,26 @@ public bool isOpenCodeApiBaseUrl(string value)
             return true;
     }
     return false;
+}
+
+/// True for any base URL served by the CommandCode provider endpoint.
+public bool isCommandCodeApiBaseUrl(string value)
+{
+    return normalizedBaseUrl(value) == normalizedBaseUrl(commandcodeBaseUrl);
+}
+
+/// Provider session-routing header line for one request. Both gateways require
+/// a stable per-conversation id and reject requests without it: OpenCode Go
+/// uses `x-opencode-session`, CommandCode uses `CommandCode-Session-Id`.
+/// Other endpoints get none.
+public string providerSessionHeader(string baseUrl, string session)
+{
+    if (session.length == 0) return "";
+    if (isOpenCodeApiBaseUrl(baseUrl))
+        return "x-opencode-session: " ~ session ~ "\r\n";
+    if (isCommandCodeApiBaseUrl(baseUrl))
+        return "CommandCode-Session-Id: " ~ session ~ "\r\n";
+    return "";
 }
 
 /// True for the conventional local OpenAI-compatible endpoints used by

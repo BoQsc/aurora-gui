@@ -31,7 +31,8 @@ import std.string : indexOf, lastIndexOf, strip, toLower;
 import std.utf : toUTF16z;
 import auroraopencode.core : ChatImageAttachment, ChatRequestMessage,
     OpenCodeToolCall, OpenCodeToolDef, defaultReasoningEffortForModel,
-    isLoopbackApiBaseUrl, isOpenCodeApiBaseUrl, isVisionModel;
+    isLoopbackApiBaseUrl, isOpenCodeApiBaseUrl, isVisionModel,
+    providerSessionHeader;
 import auroraopencode.logging : logError, logInfo;
 
 public import auroraopencode.events;
@@ -340,8 +341,9 @@ final class OpenCodeClient
     private bool _sessionClosed;
     private string _baseUrl;
     private string _apiKey;
-    // Stable per-conversation id for the OpenCode Go `x-opencode-session`
-    // routing header. The UI updates it when the active conversation changes;
+    // Stable per-conversation id for provider session-routing headers:
+    // `x-opencode-session` on OpenCode Go and `CommandCode-Session-Id` on
+    // CommandCode. The UI updates it when the active conversation changes;
     // the constructor value covers requests made before any session exists.
     private string _opencodeSession;
     private ProviderStreamDecoder _decoder;
@@ -423,8 +425,9 @@ final class OpenCodeClient
         _apiKey = apiKey;
     }
 
-    /// Set the stable conversation id sent as `x-opencode-session` to the
-    /// OpenCode gateway. Ignored when empty, so a caller without a session
+    /// Set the stable conversation id sent to provider gateways as
+    /// `x-opencode-session` (OpenCode Go) or `CommandCode-Session-Id`
+    /// (CommandCode). Ignored when empty, so a caller without a session
     /// keeps the constructor's per-run id.
     void setOpenCodeSession(string value)
     {
@@ -1153,8 +1156,7 @@ final class OpenCodeClient
             string headers = "User-Agent: " ~ userAgentFor(requestBaseUrl) ~ "\r\n";
             if (requestApiKey.length > 0)
                 headers ~= "Authorization: Bearer " ~ requestApiKey ~ "\r\n";
-            if (isOpenCodeApiBaseUrl(requestBaseUrl))
-                headers ~= "x-opencode-session: " ~ requestSession ~ "\r\n";
+            headers ~= providerSessionHeader(requestBaseUrl, requestSession);
             headers ~= "Content-Type: application/json\r\n" ~
                 "Accept: text/event-stream\r\n";
             // Log the request shape once per turn. Without it, a request that
@@ -1655,8 +1657,7 @@ final class OpenCodeClient
             string headers = "User-Agent: " ~ userAgentFor(requestBaseUrl) ~ "\r\n";
             if (requestApiKey.length > 0)
                 headers ~= "Authorization: Bearer " ~ requestApiKey ~ "\r\n";
-            if (isOpenCodeApiBaseUrl(requestBaseUrl))
-                headers ~= "x-opencode-session: " ~ requestSession ~ "\r\n";
+            headers ~= providerSessionHeader(requestBaseUrl, requestSession);
             if (!HttpSendRequestW(request, toUTF16z(headers), -1, null, 0))
                 throw new Exception("Could not open the models URL (" ~
                     wininetErrorText(GetLastError()) ~ ").");
