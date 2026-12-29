@@ -7,12 +7,12 @@ import auroraopencode.repository : ConversationRepository, RepositoryRuntime;
 import auroraopencode.runtime : AgentEventKind, AgentRuntimeEvent,
     readAgentRuntimeEventsFrom;
 import auroraopencode.tools : ChangeContext, changeJournalPath, executeTool,
-    listChangeRecords, pruneStaleChangeHistory;
+    listChangeRecords, pruneStaleChangeHistory, runFilesystemHelperMode;
 import core.time : MonoTime;
 import std.array : replicate;
 import std.conv : to;
 import std.datetime : Clock;
-import std.file : exists, mkdirRecurse, readText, rmdirRecurse, write;
+import std.file : exists, mkdirRecurse, readText, rmdirRecurse, tempDir, write;
 import std.path : absolutePath, buildPath, dirName;
 import std.stdio : writeln;
 
@@ -31,14 +31,17 @@ private void removeTreeQuietly(string path)
     catch (Exception) {}
 }
 
-int main()
+int main(string[] args)
 {
+    const helper = runFilesystemHelperMode(args);
+    if (helper >= 0) return helper;
     const stamp = to!string(MonoTime.currTime.ticks);
 
     // 1. RepositoryRuntime compacts only the folded prefix and preserves enough
     // tail bytes for sequence numbering and incremental replay.
     {
-        const directory = absolutePath("storage-retention-journal-" ~ stamp);
+        const directory = buildPath(tempDir(),
+            "storage-retention-journal-" ~ stamp);
         mkdirRecurse(directory);
         scope (exit) removeTreeQuietly(directory);
         auto repository = new ConversationRepository();
@@ -80,8 +83,9 @@ int main()
     // checkpoint at the new zero point, and clears history/checkpoints that
     // fall wholly outside the retention window.
     {
-        const state = absolutePath("storage-retention-state-" ~ stamp);
-        const workspace = absolutePath("storage-retention-work-" ~ stamp);
+        const state = buildPath(tempDir(), "storage-retention-state-" ~ stamp);
+        const workspace = buildPath(tempDir(),
+            "storage-retention-work-" ~ stamp);
         mkdirRecurse(state);
         mkdirRecurse(workspace);
         setOpencodeStateDirectoryForTesting(state);

@@ -1,7 +1,8 @@
 module auroraopencode.requestreminder;
 
 import auroraopencode.core : ChatSession, ChatRequestMessage, activeMessagePath;
-import std.algorithm : sort;
+import std.algorithm : min, sort;
+import std.array : split;
 import std.file : dirEntries, exists, isDir, isFile, mkdirRecurse, readText, SpanMode, write;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.path : buildPath, dirName, extension;
@@ -334,15 +335,83 @@ void saveRequestReminderDefinition(string path, RequestReminderDefinition defini
     write(path, root.toPrettyString() ~ "\n");
 }
 
+private string normalizedReminderText(string text)
+{
+    string result;
+    bool pendingSpace;
+    foreach (char ch; text.toLower)
+    {
+        const wordChar = (ch >= 'a' && ch <= 'z') ||
+            (ch >= '0' && ch <= '9') || (cast(ubyte) ch >= 0x80);
+        if (wordChar)
+        {
+            if (pendingSpace && result.length)
+                result ~= ' ';
+            pendingSpace = false;
+            result ~= ch;
+        }
+        else if (result.length)
+            pendingSpace = true;
+    }
+    return result;
+}
+
+private string compactReminderText(string normalized)
+{
+    string result;
+    foreach (char ch; normalized)
+        if (ch != ' ')
+            result ~= ch;
+    return result;
+}
+
+private bool keywordMatchesNormalized(string normalizedText,
+    string compactText, string keyword)
+{
+    const needle = normalizedReminderText(keyword);
+    if (needle.length == 0 || normalizedText.length == 0)
+        return false;
+    if (normalizedText.indexOf(needle) >= 0)
+        return true;
+    const compactNeedle = compactReminderText(needle);
+    if (compactNeedle.length && compactText.indexOf(compactNeedle) >= 0)
+        return true;
+    const words = needle.split(" ");
+    if (words.length != 2)
+        return false;
+    const tokens = normalizedText.split(" ");
+    foreach (i, token; tokens)
+    {
+        if (token.indexOf(words[0]) < 0)
+            continue;
+        const end = min(tokens.length, i + 3);
+        foreach (j; i .. end)
+            if (tokens[j].indexOf(words[1]) >= 0)
+                return true;
+    }
+    foreach (i, token; tokens)
+    {
+        if (token.indexOf(words[1]) < 0)
+            continue;
+        const end = min(tokens.length, i + 3);
+        foreach (j; i .. end)
+            if (tokens[j].indexOf(words[0]) >= 0)
+                return true;
+    }
+    return false;
+}
+
 private bool containsAnyKeyword(string text, const string[] keywords)
 {
     if (text.length == 0 || keywords.length == 0)
         return false;
-    const lower = toLower(text);
+    const normalized = normalizedReminderText(text);
+    if (normalized.length == 0)
+        return false;
+    const compact = compactReminderText(normalized);
     foreach (keyword; keywords)
     {
-        const needle = toLower(keyword);
-        if (needle.length && lower.indexOf(needle) >= 0)
+        if (keywordMatchesNormalized(normalized, compact, keyword))
             return true;
     }
     return false;
@@ -357,13 +426,8 @@ private bool definitionActive(const ref RequestReminderDefinition definition,
         definition.keywords.length > 0;
     if (!hasRules)
         return true;
-    const ws = toLower(workspace);
-    foreach (pattern; definition.workspaceContains)
-    {
-        const needle = toLower(pattern);
-        if (needle.length && ws.indexOf(needle) >= 0)
-            return true;
-    }
+    if (containsAnyKeyword(workspace, definition.workspaceContains))
+        return true;
     if (definition.keywords.length == 0)
         return false;
     if (containsAnyKeyword(session.objective, definition.keywords) ||

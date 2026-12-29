@@ -308,6 +308,81 @@ int main()
         requestReminderErrors[0].indexOf("broken.json") >= 0,
         "malformed reminder definition was not isolated and reported");
 
+    // Keyword matching must not require the exact literal phrase. Punctuation,
+    // separators, word order, and ordinary wording variants still activate
+    // the reminder.
+    write(buildPath(definitions, "variants.json"),
+        `{
+          "id": "variants",
+          "order": 6,
+          "match": {"keywords": ["change log", "quick gui"]},
+          "text": "Variant wording activated this reminder."
+        }`);
+    ChatSession hyphenSession;
+    ChatMessage hyphenMessage;
+    hyphenMessage.id = "hyphen-request";
+    hyphenMessage.role = "user";
+    hyphenMessage.content = "Please update the change-log.";
+    hyphenSession.messages ~= hyphenMessage;
+    hyphenSession.activeLeafId = hyphenMessage.id;
+    auto hyphenReminders = activeRequestReminders(hyphenSession, workspace);
+    require(hyphenReminders.length == 1 && hyphenReminders[0].id == "variants",
+        "a punctuated keyword variant (change-log vs change log) did not activate the reminder");
+    ChatMessage orderMessage;
+    orderMessage.id = "order-request";
+    orderMessage.role = "user";
+    orderMessage.content = "The GUI is quick to open.";
+    ChatSession orderSession;
+    orderSession.messages ~= hyphenMessage;
+    orderSession.messages ~= orderMessage;
+    orderSession.activeLeafId = orderMessage.id;
+    auto orderReminders = activeRequestReminders(orderSession, workspace);
+    bool orderMatched;
+    foreach (reminder; orderReminders)
+        if (reminder.id == "variants")
+            orderMatched = true;
+    require(orderMatched,
+        "a reordered keyword phrase (quick gui vs GUI ... quick) did not activate the reminder");
+
+    // Natural "remind me"/"remember" wording reaches the reminder guide even
+    // when the literal word "reminder" never appears.
+    ChatSession remindSession;
+    ChatMessage remindMessage;
+    remindMessage.id = "remind-request";
+    remindMessage.role = "user";
+    remindMessage.content = "Please remind me to run the tests.";
+    remindSession.messages ~= remindMessage;
+    remindSession.activeLeafId = remindMessage.id;
+    auto remindReminders = activeRequestReminders(remindSession, "C:/repo/other");
+    require(remindReminders.length == 1 &&
+        remindReminders[0].id == "request-reminder-howto",
+        "natural remind-me wording did not activate the reminder guide");
+    ChatMessage rememberMessage;
+    rememberMessage.id = "remember-request";
+    rememberMessage.role = "user";
+    rememberMessage.content = "Remember that this project keeps notes in docs.";
+    ChatSession rememberSession;
+    rememberSession.messages ~= rememberMessage;
+    rememberSession.activeLeafId = rememberMessage.id;
+    auto rememberReminders = activeRequestReminders(rememberSession, "C:/repo/other");
+    require(rememberReminders.length == 1 &&
+        rememberReminders[0].id == "request-reminder-howto",
+        "natural remember wording did not activate the reminder guide");
+
+    // Aurora Host's depth reminder still applies when the user names the host
+    // runtime directly instead of spelling out "Aurora Host".
+    ChatSession runtimeSession;
+    ChatMessage runtimeMessage;
+    runtimeMessage.id = "runtime-request";
+    runtimeMessage.role = "user";
+    runtimeMessage.content = "Fix the live reload behavior in the host runtime.";
+    runtimeSession.messages ~= runtimeMessage;
+    runtimeSession.activeLeafId = runtimeMessage.id;
+    auto runtimeReminders = activeRequestReminders(runtimeSession, "C:/repo/other");
+    require(runtimeReminders.length == 1 &&
+        runtimeReminders[0].id == "aurora-host",
+        "host-runtime wording did not activate the Aurora Host reminder");
+
     write(buildPath(definitions, "disabled.json"),
         `{
           "id": "disabled-rule",
