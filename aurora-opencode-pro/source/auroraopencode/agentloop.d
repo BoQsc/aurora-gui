@@ -54,6 +54,9 @@ bool nonContextClientFailure(string failure)
     foreach (phrase; [
         "not supported", "unsupported", "unknown model", "invalid model",
         "model_not_found", "model not found", "no such model", "does not exist",
+        "isn't included", "is not included", "not included in",
+        "isn't supported", "doesn't serve", "does not serve",
+        "isn't available", "is not available", "not available on this endpoint",
         "invalid_request_error", "provider rejected this request",
         "invalid api key", "incorrect api key", "invalid_api_key",
         "unauthorized", "authentication", "forbidden", "permission denied",

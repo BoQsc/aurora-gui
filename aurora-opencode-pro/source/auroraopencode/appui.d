@@ -15608,6 +15608,12 @@ public final class OpenCodeRoot : VBox
     // so a saved model id can be validated against what the endpoint actually
     // serves without clobbering a custom/self-hosted model before discovery.
     private bool _modelsFetched;
+    // Catalogs fetched for other endpoints. Concurrent conversations may run
+    // against providers with different model-id spellings (CommandCode uses
+    // `vendor/model`, OpenCode the bare id); a background turn must resolve
+    // its model against its own provider, never the foreground chat's list.
+    private string[][string] _modelsByEndpoint;
+    private bool[string] _modelsFetchedByEndpoint;
     // Model and thinking state applied to conversations this run creates for a
     // non-GUI (cmd/console) session, overriding the saved settings. A shell
     // session routes to the lowest-latency DeepSeek 4.1 variant with reasoning
@@ -15620,10 +15626,11 @@ public final class OpenCodeRoot : VBox
     private string _contextLimitsBaseUrl;
     private int[string] _learnedCompactionBudgets;
     private string _compactionBudgetsBaseUrl;
-    // Models whose learned budget came from an opaque HTTP 400 estimate rather
-    // than a provider-reported window. A fresh chat or refreshed provider
-    // metadata clears these; only explicit windows stay model-wide.
-    private bool[string] _opaqueLearnedBudgets;
+    // An opaque HTTP 400 only reveals one rejected request's size. Remember it
+    // per conversation so it tightens that chat once and never leaks to another
+    // chat on the same model or compounds on repeated failures.
+    private struct OpaqueContextBudget { string model; string baseUrl; int tokens; }
+    private OpaqueContextBudget[string] _opaqueSessionBudgets;
     private bool _llamaCppEndpoint;
     private bool _llamaCppEndpointForcedForTesting;
     private string _reasoningCapsBaseUrl;
@@ -21778,11 +21785,6 @@ private string _suggestExcludeId;
         session.providerBaseUrl = _settings.baseUrl;
         session.projectId = activeProjectId();
         session.updatedAt = Clock.currTime.toUnixTime();
-        // An opaque overflow estimate belongs to the conversation that hit it;
-        // a fresh chat starts from the configured target/window again.
-        foreach (model; _opaqueLearnedBudgets.keys)
-            _learnedCompactionBudgets.remove(model);
-        _opaqueLearnedBudgets = null;
         _sessions ~= session;
         _current = cast(int) _sessions.length - 1;
         loadRuntime(_current);
@@ -21912,7 +21914,8 @@ private string _suggestExcludeId;
         followNewestMessage();
         rebuildMessageColumn();
         adoptSessionProvider(index);
-        const resolvedModel = resolveAvailableModel(_sessions[index].model);
+        const resolvedModel = resolveAvailableModel(_sessions[index].model,
+            providerForSession(index));
         const modelChanged = resolvedModel != _sessions[index].model;
         _settings.model = resolvedModel;
         if (modelChanged) _sessions[index].model = resolvedModel;
@@ -22046,7 +22049,7 @@ private string _suggestExcludeId;
         const taskState = durableTaskPrompt(session, nestedEnabled, false);
         if (taskState.length == 0) return false;
         const state = taskState ~ promptVerbosityDirective(_settings.verbosity);
-        const contextLimit = requestContextBudget(session.model);
+        const contextLimit = requestContextBudget(session.model, session.id);
         if (controlHistoryCompactionNeeded(session, contextLimit > 0 && contextLimit <= 32_768))
         {
             ChatMessage boundary;
@@ -29005,7 +29008,7 @@ private void pollButtonSuggestionRequest()
         const applied = succeeded && taskUnchanged && applyModelCompactionSummary(*session,
             runtime.compactionAnchor, runtime.compactionLeaf,
             runtime.compactionOutput, testContextLimit > 0
-                ? testContextLimit : requestContextBudget(session.model), false,
+                ? testContextLimit : requestContextBudget(session.model, session.id), false,
             runtime.compactionByteBudget);
         if (applied) { publishCompactionCheckpoint(*session); markDirty(); }
         JSONValue summaryDetails;
@@ -30247,13 +30250,10 @@ private void pollButtonSuggestionRequest()
             _execution.diagnosticUsed = false;
         }
         auto session = &_sessions[sessionIndex];
-        if (sessionIndex == _current)
-        {
-            adoptSessionProvider(sessionIndex);
-            const endpoint = providerForSession(sessionIndex);
-            if (_client.baseUrl() != endpoint)
-                _client.setCredentials(endpoint, credentialForProvider(endpoint));
-        }
+        if (sessionIndex == _current) adoptSessionProvider(sessionIndex);
+        const sessionEndpoint = providerForSession(sessionIndex);
+        if (_client.baseUrl() != sessionEndpoint)
+            _client.setCredentials(sessionEndpoint, credentialForProvider(sessionEndpoint));
         const requiredProvider = providerBaseUrlForModel(session.model);
         if (requiredProvider.length > 0 &&
             credentialForProvider(requiredProvider).length == 0)
@@ -30288,7 +30288,7 @@ private void pollButtonSuggestionRequest()
         // Never send an id the endpoint does not serve: a conversation saved
         // under another provider carries its own model, which may be missing
         // from the current catalog (upstream "Model is unavailable").
-        session.model = resolveAvailableModel(session.model);
+        session.model = resolveAvailableModel(session.model, sessionEndpoint);
         pinSessionThinkingMode(sessionIndex);
         // A console session keeps its own low-latency route. Mirroring it into
         // the saved settings would persist the console default into the GUI's
@@ -30314,7 +30314,7 @@ private void pollButtonSuggestionRequest()
             providerForSession(sessionIndex), session.model);
         policy.forceCompact = _forceCompactNextRequest;
         _forceCompactNextRequest = false;
-        const normalContextLimit = requestContextBudget(orchestratorModel);
+        const normalContextLimit = requestContextBudget(orchestratorModel, session.id);
         policy.contextLimit = normalContextLimit;
         policy.imageLimit = experimentalImageHistoryLimit();
         policy.contextAnchor = "";
@@ -30365,7 +30365,7 @@ private void pollButtonSuggestionRequest()
         if (_current == sessionIndex)
         {
             if (_usageBadge !is null)
-                _usageBadge.setLimit(requestContextBudget(orchestratorModel));
+                _usageBadge.setLimit(requestContextBudget(orchestratorModel, session.id));
             refreshUsageBadge();
         }
         // The OpenCode gateway routes by a stable per-conversation id; it
@@ -30406,7 +30406,7 @@ private void pollButtonSuggestionRequest()
         }
         if (checkpointCreated && startModelCompaction(sessionIndex,
             oldCompactionAnchor, oldCompactionSummary,
-            requestContextBudget(orchestratorModel), prepared.summaryByteBudget))
+            requestContextBudget(orchestratorModel, session.id), prepared.summaryByteBudget))
         {
             setTurnInFlight(true);
             updateStatus("Compacting context before continuing...");
@@ -30426,7 +30426,7 @@ private void pollButtonSuggestionRequest()
         _client.setEventWake(_window.serviceWake());
         JSONValue requestDetails;
         requestDetails["turn"] = runtimeTurnId(*session);
-        requestDetails["contextBudget"] = requestContextBudget(orchestratorModel);
+        requestDetails["contextBudget"] = requestContextBudget(orchestratorModel, session.id);
         requestDetails["messageBytes"] = cast(long) (requestMessageBytes(messages) + requestToolDefinitionBytes(tools));
         requestDetails["messageCount"] = cast(long) messages.length;
         requestDetails["toolCount"] = cast(long) tools.length;
@@ -34537,6 +34537,9 @@ private void pollButtonSuggestionRequest()
         }
         if (_models.length == 0)
             _models = fallbackModelsForBaseUrl(_client.baseUrl());
+        const catalogEndpoint = _client.baseUrl();
+        _modelsByEndpoint[catalogEndpoint] = _models.dup;
+        _modelsFetchedByEndpoint[catalogEndpoint] = _modelsFetched;
         bool found;
         foreach (model; _models)
             if (model == _settings.model) found = true;
@@ -34562,7 +34565,8 @@ private void pollButtonSuggestionRequest()
         // "Model is unavailable".
         if (_current >= 0)
         {
-            const resolved = resolveAvailableModel(_sessions[_current].model);
+            const resolved = resolveAvailableModel(_sessions[_current].model,
+                providerForSession(_current));
             if (resolved != _sessions[_current].model)
             {
                 _sessions[_current].model = resolved;
@@ -34589,13 +34593,42 @@ private void pollButtonSuggestionRequest()
     /// the endpoint rejects as "Model is unavailable".
     private string resolveAvailableModel(string wanted)
     {
-        if (!_modelsFetched || _models.length == 0) return wanted;
-        foreach (model; _models)
+        return resolveAvailableModel(wanted, _settings.baseUrl);
+    }
+
+    /// Resolve a model id against the catalog of the endpoint that will serve
+    /// the request. A conversation on another provider may be running in the
+    /// background while the foreground chat belongs to a different provider;
+    /// using the foreground catalog there rewrote `vendor/model` into the bare
+    /// id (or the reverse) and produced a model-not-served HTTP 400.
+    private string resolveAvailableModel(string wanted, string endpoint)
+    {
+        if (!catalogFetchedForEndpoint(endpoint)) return wanted;
+        const catalog = catalogForEndpoint(endpoint);
+        if (catalog.length == 0) return wanted;
+        foreach (model; catalog)
             if (model == wanted) return model;
         const normalized = normalizedModelId(wanted);
-        foreach (model; _models)
+        foreach (model; catalog)
             if (normalizedModelId(model) == normalized) return model;
-        return _models[0];
+        return catalog[0];
+    }
+
+    private string[] catalogForEndpoint(string endpoint)
+    {
+        if ((endpoint.length == 0 || endpoint == _settings.baseUrl) &&
+            _modelsFetched && _models.length > 0)
+            return _models;
+        if (auto cached = endpoint in _modelsByEndpoint) return *cached;
+        return fallbackModelsForBaseUrl(endpoint);
+    }
+
+    private bool catalogFetchedForEndpoint(string endpoint)
+    {
+        if (endpoint.length == 0 || endpoint == _settings.baseUrl)
+            return _modelsFetched;
+        if (auto fetched = endpoint in _modelsFetchedByEndpoint) return *fetched;
+        return false;
     }
 
     private void updateKeyBadge()
@@ -34692,7 +34725,9 @@ private void pollButtonSuggestionRequest()
         // Meter against the budget actually requested: a selected target
         // (e.g. 128k on a 1M model) is what the percentage must reflect. The
         // provider window is only the ceiling and stays visible in the tooltip.
-        _usageBadge.setLimit(requestContextBudget(_settings.model));
+        _usageBadge.setLimit(requestContextBudget(_settings.model,
+            _current >= 0 && _current < cast(int) _sessions.length
+                ? _sessions[_current].id : ""));
         int prompt = -1, completion = -1, total = -1;
         bool estimated;
         if (_current >= 0)
@@ -37343,14 +37378,26 @@ private void pollButtonSuggestionRequest()
         // forced to compact even when the user has auto-compaction off (the
         // flag is set just before this returns true, so no early-return path
         // leaves a stale force).
-        const currentBudget = requestContextBudget(session.model);
+        // An explicit provider window supersedes an opaque per-conversation
+        // estimate, so compare it against the model/provider budget only.
+        const currentBudget = exactProviderLimit
+            ? requestContextBudget(session.model)
+            : requestContextBudget(session.model, session.id);
         if (currentBudget <= 0) return false;
         if (_compactionBudgetsBaseUrl != _settings.baseUrl)
         {
             _learnedCompactionBudgets = null;
-            _opaqueLearnedBudgets = null;
             _compactionBudgetsBaseUrl = _settings.baseUrl;
         }
+        // An opaque HTTP 400 only exposes the size of the request that failed.
+        // Learn from it at most once per conversation and provider; repeated
+        // failures of the same chat must not compound the estimate down to the
+        // floor and pin its meter near 100%.
+        if (!exactProviderLimit)
+            if (auto existing = session.id in _opaqueSessionBudgets)
+                if (existing.model == session.model &&
+                    existing.baseUrl == _settings.baseUrl)
+                    return false;
         // An actual tokenizer overflow is stronger evidence than the byte
         // estimate. Keep the tighter target for subsequent turns as well.
         // A window the provider explicitly reported tightens to 3/4 once;
@@ -37376,11 +37423,15 @@ private void pollButtonSuggestionRequest()
         // Retrying the same rejected size cannot help; do not compound the
         // learned budget or start another automatic retry loop.
         if (tighterBudget >= currentBudget) return false;
-        _learnedCompactionBudgets[session.model] = cast(int) tighterBudget;
         if (exactProviderLimit)
-            _opaqueLearnedBudgets.remove(session.model);
+        {
+            _learnedCompactionBudgets[session.model] = cast(int) tighterBudget;
+            if (session.id in _opaqueSessionBudgets)
+                _opaqueSessionBudgets.remove(session.id);
+        }
         else
-            _opaqueLearnedBudgets[session.model] = true;
+            _opaqueSessionBudgets[session.id] = OpaqueContextBudget(
+                session.model, _settings.baseUrl, cast(int) tighterBudget);
         _forceCompactNextRequest = true;
         _contextOverflowRetryUsed = true;
         refreshUsageBadge();
@@ -37413,7 +37464,8 @@ private void pollButtonSuggestionRequest()
                 setContextBudgetForModel(_settings, _settings.baseUrl, model,
                     limit);
                 _learnedCompactionBudgets.remove(model);
-                _opaqueLearnedBudgets.remove(model);
+                if (_current >= 0 && _current < cast(int) _sessions.length)
+                    _opaqueSessionBudgets.remove(_sessions[_current].id);
                 saveSettingsNow();
                 refreshUsageBadge();
             }, enabled);
@@ -38385,7 +38437,7 @@ private void pollButtonSuggestionRequest()
         return limit;
     }
 
-    private int requestContextBudget(string model)
+    private int requestContextBudget(string model, string sessionId = "")
     {
         const limit = effectiveContextLimit(model);
         const target = contextBudgetForModel(_settings, _settings.baseUrl,
@@ -38394,6 +38446,12 @@ private void pollButtonSuggestionRequest()
         if (_compactionBudgetsBaseUrl == _settings.baseUrl)
             if (auto learned = model in _learnedCompactionBudgets)
                 if (*learned < budget) budget = *learned;
+        if (sessionId.length > 0)
+            if (auto opaque = sessionId in _opaqueSessionBudgets)
+                if (opaque.model == model &&
+                    opaque.baseUrl == _settings.baseUrl &&
+                    opaque.tokens < budget)
+                    budget = opaque.tokens;
         // Tool-round count says nothing about context pressure. Keep the
         // selected target stable throughout a task; only provider limits and
         // an observed overflow may reduce it.
@@ -39237,11 +39295,13 @@ private void pollButtonSuggestionRequest()
                         // A refreshed provider catalog supersedes a budget
                         // inferred from one opaque rejection.
                         if (limit > 0)
-                            if (model in _opaqueLearnedBudgets)
-                            {
-                                _opaqueLearnedBudgets.remove(model);
-                                _learnedCompactionBudgets.remove(model);
-                            }
+                        {
+                            string[] superseded;
+                            foreach (id, opaque; _opaqueSessionBudgets)
+                                if (opaque.model == model) superseded ~= id;
+                            foreach (id; superseded)
+                                _opaqueSessionBudgets.remove(id);
+                        }
                         // Dropping a budget learned from a smaller window: left
                         // in place it pins the meter at 100% and compacts every
                         // request against a window the server no longer has.
@@ -42797,7 +42857,8 @@ private void pollButtonSuggestionRequest()
         setContextBudgetForModel(_settings, _settings.baseUrl,
             _settings.model, limit);
         _learnedCompactionBudgets.remove(_settings.model);
-        _opaqueLearnedBudgets.remove(_settings.model);
+        if (_current >= 0 && _current < cast(int) _sessions.length)
+            _opaqueSessionBudgets.remove(_sessions[_current].id);
         refreshUsageBadge();
     }
 
@@ -42810,7 +42871,9 @@ private void pollButtonSuggestionRequest()
 
     public int requestContextBudgetForTesting(string model)
     {
-        return requestContextBudget(model);
+        return requestContextBudget(model,
+            _current >= 0 && _current < cast(int) _sessions.length
+                ? _sessions[_current].id : "");
     }
 
     public int availableContextFromErrorForTesting(string text)

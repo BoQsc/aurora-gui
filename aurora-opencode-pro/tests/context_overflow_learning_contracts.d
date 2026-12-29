@@ -20,6 +20,11 @@ int main()
         "Upstream returned HTTP 400: Model \"deepseek-v4.1-flash\" is not " ~
         "supported on this endpoint. [https://api.commandcode.ai/provider/v1]"),
         "An unsupported-model 400 was not recognized as a client error");
+    assert(nonContextClientFailure(
+        "Upstream returned HTTP 400: Model deepseek/deepseek-v4.1-flash isn't " ~
+        "included in OpenCode Go. See the models it includes at " ~
+        "https://opencode.ai/console/go. [https://opencode.ai/zen/go/v1]"),
+        "A model-not-included 400 was treated as a context overflow");
     assert(nonContextClientFailure("HTTP 401: invalid API key"));
     assert(nonContextClientFailure(
         "Upstream returned HTTP 400: The provider rejected this request " ~
@@ -88,15 +93,16 @@ int main()
     root.failRequestThroughServiceForTesting(
         "Upstream returned HTTP 400: The request could not be processed " ~
         "[https://api.opencode.ai/zen/go/v1]");
-    assert(root.requestContextBudgetForTesting(settings.model) >= 32_768,
-        "An opaque 400 shrank the budget below the fixed prompt/tools floor");
+    const int opaqueBudget = root.requestContextBudgetForTesting(settings.model);
+    assert(opaqueBudget >= 32_768 && opaqueBudget < 500_000,
+        "An opaque 400 did not tighten the chat budget toward the attempted size");
     foreach (_; 0 .. 12)
     {
         root.failRequestThroughServiceForTesting(
             "Upstream returned HTTP 400: The request could not be processed " ~
             "[https://api.opencode.ai/zen/go/v1]");
-        assert(root.requestContextBudgetForTesting(settings.model) >= 32_768,
-            "Repeated opaque overflow evidence collapsed the budget");
+        assert(root.requestContextBudgetForTesting(settings.model) == opaqueBudget,
+            "Repeated opaque overflow evidence compounded the budget");
     }
     root.newChatForTesting();
     assert(root.requestContextBudgetForTesting(settings.model) == 500_000,
