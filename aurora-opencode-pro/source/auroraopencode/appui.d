@@ -48,6 +48,7 @@ import auroraopencode.markdown : MarkdownComposer, MdComposition, MdItemKind,
     localPathTokens, paintMarkdownBackgrounds, paintMarkdownGlyphs,
     parseMarkdown;
 import auroraopencode.markdownviewport : rangeIsEmpty, visibleItemRange;
+import auroraopencode.queuedprompts : moveQueuedPrompt;
 import auroraopencode.opencode_client : OpenCodeClient, OpenCodeEvent,
     OpenCodeEventKind, ChatStartResult, autoResendDelayMs, quotaResetDelayMs;
 import auroraopencode.runtime : applyRuntimeThreadPayload, AgentEventKind, AgentRuntime,
@@ -1064,6 +1065,16 @@ private final class MessageBubble : Widget
     // queued bubble renders dimmed with a "queued" footer instead — the prompt
     // stays visible instead of looking like it silently vanished.
     private bool _queued;
+    // Drag-to-reorder state for a queued prompt. A left press on the bubble
+    // arms a drag; crossing the threshold releases the bubble's capture and
+    // hands the pointer to the root's reorder overlay so a live transcript
+    // rebuild cannot drop the drag mid-gesture.
+    private bool _queuedSteering;
+    private bool _queuedDragArmed;
+    private bool _queuedDragHover;
+    private Point _queuedDragPressPoint;
+    private static immutable int queuedDragThreshold = 4;
+    private void delegate(Point globalPosition) onQueuedDragStart;
     // Images already sent with this user turn, rendered as real thumbnails.
     // The persisted message data is unchanged; this child is display-only.
     private ImagePreviewStrip _sentAttachments;
@@ -1459,8 +1470,9 @@ private final class MessageBubble : Widget
     /// Mark this bubble as a queued (not-yet-sent) user prompt. It renders
     /// dimmed, with `hint` in the footer, so a prompt typed during a live turn
     /// reads as pending rather than sent.
-    void setQueued(bool value, string hint = "")
+    void setQueued(bool value, string hint = "", bool steering = false)
     {
+        _queuedSteering = steering;
         if (_queued == value) return;
         _queued = value;
         if (_queued && hint.length > 0) _usageText = hint;
@@ -1477,6 +1489,28 @@ private final class MessageBubble : Widget
     public bool queuedForTesting() const
     {
         return _queued;
+    }
+
+    /// Test-only: whether this queued bubble belongs to steering guidance.
+    public bool queuedSteeringForTesting() const
+    {
+        return _queuedSteering;
+    }
+
+    /// The right-aligned panel bounds inside this bubble (bubble coordinates).
+    Rect queuedPanelBoundsLocal() const
+    {
+        const width = bounds().width;
+        const top = dateHeaderHeight();
+        return Rect(maxInt(0, width - userPanelWidth(width)), top,
+            userPanelWidth(width), maxInt(0, bounds().height - top));
+    }
+
+    /// Root coordinator callback, invoked once a queued-prompt press crosses
+    /// the drag threshold.
+    void setQueuedDragHandler(void delegate(Point globalPosition) onStart)
+    {
+        onQueuedDragStart = onStart;
     }
 
     /// Test-only: how many codepoints of answer content this bubble holds.
@@ -3225,6 +3259,7 @@ private final class MessageBubble : Widget
                 _hoverCopy == cast(int) index);
         }
         drawVersionNav(canvas, width, height);
+        drawQueuedGrip(canvas, width, height);
         drawActionPill(canvas, width, height);
         drawHoverActions(canvas, width, height, y);
         drawFooter(canvas, width, height);
@@ -3274,7 +3309,8 @@ private final class MessageBubble : Widget
             FontRole.ui, cast(FontFace) theme().uiFont, 200, false);
         const aw = maxInt(52, cast(int) labelLayout.width + 18);
         const x0 = (_queued ? width - userPanelWidth(width) : 0) +
-            padH + (_versionTotal > 0 ? _versionWidth + 6 : 0);
+            padH + (_queued ? 16 : 0) +
+            (_versionTotal > 0 ? _versionWidth + 6 : 0);
         _actionRect = Rect(x0, height - padV - 19, aw, 18);
         canvas.fillRoundedRect(_actionRect, 9,
             _actionHover ? opencodeAccent.withAlpha(150) : opencodeBorder);
@@ -3311,6 +3347,21 @@ private final class MessageBubble : Widget
             toUTF32(_tertiaryActionLabel),
             _tertiaryActionHover ? Color.rgb(255, 255, 255) : opencodeMuted,
             1, HorizontalAlign.center, VerticalAlign.middle, true);
+    }
+
+    /// Small grip on the queued prompt's action row, signalling that the
+    /// pending message can be dragged up or down to reorder the queue.
+    private void drawQueuedGrip(ref Canvas canvas, int width, int height)
+    {
+        if (!_queued || onQueuedDragStart is null) return;
+        const panelX = maxInt(0, width - userPanelWidth(width));
+        const x = panelX + padH + 2;
+        const y = height - padV - 19;
+        foreach (col; 0 .. 2)
+            foreach (row; 0 .. 3)
+                canvas.fillRoundedRect(
+                    Rect(x + col * 6, y + 3 + row * 5, 3, 3), 1,
+                    opencodeMuted);
     }
 
     /// Footer branch navigation: `‹ n/m ›`. `m > 1` means this prompt or reply
@@ -4735,6 +4786,21 @@ private final class MessageBubble : Widget
             _pointerInside = true;
             invalidate();
         }
+        if (_queuedDragArmed)
+        {
+            const dx = event.position.x - _queuedDragPressPoint.x;
+            const dy = event.position.y - _queuedDragPressPoint.y;
+            if (dx * dx + dy * dy >= queuedDragThreshold * queuedDragThreshold)
+            {
+                _queuedDragArmed = false;
+                releaseMouse();
+                setCursor(CursorKind.move);
+                if (onQueuedDragStart !is null)
+                    onQueuedDragStart(event.globalPosition);
+                invalidate();
+            }
+            return true;
+        }
         if (_dragPressArmed)
         {
             const dx = event.position.x - _dragPressPoint.x;
@@ -4823,6 +4889,7 @@ private final class MessageBubble : Widget
         int hoverSeg;
         size_t hoverChar;
         const overText = selectSegmentAt(event.position, hoverSeg, hoverChar);
+        const overQueuedDrag = _queued && onQueuedDragStart !is null;
         if (nextCopy != _hoverCopy || nextLink != _hoverLink ||
             overAction != _actionHover ||
             overSecondaryAction != _secondaryActionHover ||
@@ -4832,7 +4899,7 @@ private final class MessageBubble : Widget
             overCollapse != _collapseHover || overToolCopy != _toolCopyHover ||
             overPath != _pathHover ||
             overThinking != _thinkingHover || overVersion != _versionHover ||
-            overText != _textHover)
+            overText != _textHover || overQueuedDrag != _queuedDragHover)
         {
             _hoverCopy = nextCopy;
             _hoverLink = nextLink;
@@ -4847,6 +4914,7 @@ private final class MessageBubble : Widget
             _thinkingHover = overThinking;
             _versionHover = overVersion;
             _textHover = overText;
+            _queuedDragHover = overQueuedDrag;
             if (onPathHoverChanged !is null) onPathHoverChanged(_pathHover);
             // A link is text: over it the pointer falls through to the text
             // caret so a drag read as "select this path" rather than "click
@@ -4858,7 +4926,8 @@ private final class MessageBubble : Widget
                 overCollapse || overToolCopy || overThinking || overVersion != 0 ||
                 overActionLink
                 ? CursorKind.hand :
-                (overText || nextLink >= 0 ? CursorKind.text : CursorKind.arrow));
+                (overQueuedDrag ? CursorKind.move :
+                (overText || nextLink >= 0 ? CursorKind.text : CursorKind.arrow)));
             invalidate();
         }
         return false;
@@ -4985,6 +5054,18 @@ private final class MessageBubble : Widget
                 setCursor(CursorKind.arrow);
                 return true;
             }
+        // A queued prompt is draggable up/down to reorder the pending queue.
+        // The action pills above keep their clicks; any other left press on
+        // the bubble arms a reorder drag.
+        if (_queued && onQueuedDragStart !is null)
+        {
+            _queuedDragArmed = true;
+            _queuedDragPressPoint = event.position;
+            setFocusable(true);
+            requestFocus();
+            captureMouse();
+            return true;
+        }
         // A link (web URL or local file/folder path) is not consumed here: the
         // left button always starts a text selection, so the reader can drag
         // across a path like any other text. Opening a link is the job of the
@@ -5049,6 +5130,13 @@ private final class MessageBubble : Widget
 
     override bool onMouseUp(ref Event event)
     {
+        if (_queuedDragArmed)
+        {
+            _queuedDragArmed = false;
+            releaseMouse();
+            invalidate();
+            return true;
+        }
         if (_dragPressArmed)
         {
             _dragPressArmed = false;
@@ -5116,7 +5204,7 @@ private final class MessageBubble : Widget
         if (_hoverCopy != -1 || _hoverLink != -1 || _actionHover ||
             _copyActionHover || _editActionHover ||
             _collapseHover || _toolCopyHover || _pathHover || _thinkingHover ||
-            _versionHover != 0 || _textHover)
+            _versionHover != 0 || _textHover || _queuedDragHover)
         {            _hoverCopy = -1;
             _hoverLink = -1;
             _actionHover = false;
@@ -5127,6 +5215,7 @@ private final class MessageBubble : Widget
             _thinkingHover = false;
             _versionHover = 0;
             _textHover = false;
+            _queuedDragHover = false;
             if (_pathHover)
             {
                 _pathHover = false;
@@ -13579,6 +13668,119 @@ private final class IntroOverlay : Widget
 // Cursor-following drag ghost
 // ---------------------------------------------------------------------------
 
+/// Full-window pointer layer that owns a queued-message reorder once the press
+/// crosses its threshold. Living at the root keeps the capture stable when a
+/// live turn rebuilds the transcript underneath the drag.
+private final class QueuedReorderLayer : Widget
+{
+    void delegate(Point globalPosition) onMove;
+    void delegate(Point globalPosition) onRelease;
+    void delegate() onCancel;
+
+    private bool _active;
+    private Point _pointer;
+    private Rect _indicator;
+    private string _label = "";
+    private string _meta = "";
+
+    this()
+    {
+        setEnabled(false);
+    }
+
+    bool active() const @safe pure nothrow @nogc { return _active; }
+    string labelForTesting() const { return _label; }
+    string metaForTesting() const { return _meta; }
+
+    void begin(Point pointer)
+    {
+        _active = true;
+        _pointer = pointer;
+        _indicator = Rect.init;
+        _label = "";
+        _meta = "";
+        setEnabled(true);
+        captureMouse();
+        setCursor(CursorKind.move);
+        invalidate();
+    }
+
+    void update(Point pointer, Rect indicator, string label, string meta)
+    {
+        if (_pointer.x == pointer.x && _pointer.y == pointer.y &&
+            _indicator.x == indicator.x && _indicator.y == indicator.y &&
+            _indicator.width == indicator.width &&
+            _indicator.height == indicator.height &&
+            _label == label && _meta == meta)
+            return;
+        _pointer = pointer;
+        _indicator = indicator;
+        _label = label;
+        _meta = meta;
+        invalidate();
+    }
+
+    void end()
+    {
+        if (!_active && !enabled()) return;
+        _active = false;
+        _indicator = Rect.init;
+        _label = "";
+        _meta = "";
+        releaseMouse();
+        setEnabled(false);
+        setCursor(CursorKind.arrow);
+        invalidate();
+    }
+
+    override bool onMouseMove(ref Event event)
+    {
+        if (!_active) return false;
+        if (onMove !is null) onMove(event.globalPosition);
+        return true;
+    }
+
+    override bool onMouseUp(ref Event event)
+    {
+        if (!_active) return false;
+        if (onRelease !is null) onRelease(event.globalPosition);
+        return true;
+    }
+
+    override bool onKeyDown(ref Event event)
+    {
+        if (_active && event.key == Key.escape)
+        {
+            if (onCancel !is null) onCancel();
+            return true;
+        }
+        return false;
+    }
+
+    protected override void onPaint(ref Canvas canvas)
+    {
+        if (!_active) return;
+        if (_indicator.width > 0 && _indicator.height > 0)
+            canvas.fillRoundedRect(_indicator, 1, opencodeAccent);
+        const scale = theme().fontScale;
+        immutable(dchar)[] label = _meta.length > 0
+            ? toUTF32(_label) ~ "  ·  "d ~ toUTF32(_meta)
+            : toUTF32(_label);
+        const measured = canvas.measureText(label, scale);
+        const padX = 12;
+        const padY = 6;
+        const pill = Rect(_pointer.x + 14, _pointer.y + 12,
+            measured.width + padX * 2, measured.height + padY * 2);
+        canvas.fillRoundedRect(pill, 6, opencodePanel.withAlpha(240));
+        canvas.strokeRect(pill, opencodeAccent.withAlpha(200), 1);
+        canvas.drawTextInRect(
+            Rect(pill.x + padX, pill.y + padY, measured.width,
+                measured.height),
+            label, opencodeText, scale, HorizontalAlign.left,
+            VerticalAlign.middle, true);
+    }
+}
+
 /**
  * A translucent pill that rides just under the pointer while a conversation
  * row is dragged toward the pinned section. Without it the only feedback was
@@ -15432,6 +15634,12 @@ public final class OpenCodeRoot : VBox
     private OpenCodeTitleBar _titleBar;
     private TitleBarSnapPreview _snapPreview;
     private SessionDragGhost _dragGhost;
+    private QueuedReorderLayer _queuedReorderLayer;
+    private bool _queuedDragActive;
+    private bool _queuedDragSteering;
+    private size_t _queuedDragFrom;
+    private size_t _queuedDragSlot;
+    private string _queuedDragText = "";
     private SplitPane _sessionsSplit;
     private Label _sessionsHeader;
     private IconButton _openFolderButton;
@@ -20426,6 +20634,27 @@ private string _suggestExcludeId;
             if (active) _dragGhost.showAt(title, action, position);
             else _dragGhost.hide();
         };
+        // Queued-message reorder pointer layer: armed only while a drag is
+        // live, so it never intercepts normal transcript input. It composites
+        // above the transcript like the other root overlays.
+        _queuedReorderLayer = add(new QueuedReorderLayer());
+        _queuedReorderLayer.setId("oc-queued-reorder");
+        _queuedReorderLayer.layoutHints().excludeFromLayout = true;
+        _queuedReorderLayer.layoutHints().overlayFillParent = true;
+        _queuedReorderLayer.layoutHints().allowOverflow = true;
+        _queuedReorderLayer.setComposited(true);
+        _queuedReorderLayer.onMove = delegate(Point position)
+        {
+            updateQueuedPromptDrag(position);
+        };
+        _queuedReorderLayer.onRelease = delegate(Point position)
+        {
+            finishQueuedPromptDrag(position);
+        };
+        _queuedReorderLayer.onCancel = delegate()
+        {
+            cancelQueuedPromptDrag();
+        };
         // A conversation dropped on the prompt field becomes a visible
         // reference in the next message. The field's own hit test keeps a point
         // just outside it from counting as a drop.
@@ -22759,7 +22988,9 @@ private string _suggestExcludeId;
                 // still-pending queue entry.
                 queuedBubble.setMessageIndex(-1);
                 queuedBubble.setQueued(true,
-                    "Steering · next safe step");
+                    "Steering · next safe step", true);
+                queuedBubble.setQueuedDragHandler(
+                    queuedPromptDragHandler(true, index));
                 queuedBubble.setAction("Send now",
                     pendingPromptSendNowAction(true, index));
                 queuedBubble.setSecondaryAction("Edit",
@@ -22776,7 +23007,9 @@ private string _suggestExcludeId;
                 queuedBubble.setContent(to!string(text));
                 queuedBubble.setMessageIndex(-1);
                 queuedBubble.setQueued(true,
-                    "Queued · after this turn");
+                    "Queued · after this turn", false);
+                queuedBubble.setQueuedDragHandler(
+                    queuedPromptDragHandler(false, index));
                 queuedBubble.setAction("Send now",
                     pendingPromptSendNowAction(false, index));
                 queuedBubble.setSecondaryAction("Edit",
@@ -28117,6 +28350,140 @@ private void pollButtonSuggestionRequest()
         size_t index)
     {
         return delegate() { removePendingPrompt(steering, index); };
+    }
+
+    /// Delegate factory for a queued prompt's drag handle. Binding the queue
+    /// kind and index here keeps every bubble pointed at its own queue entry.
+    private void delegate(Point) queuedPromptDragHandler(bool steering,
+        size_t index)
+    {
+        return delegate(Point globalPosition)
+        {
+            beginQueuedPromptDrag(steering, index, globalPosition);
+        };
+    }
+
+    private MessageBubble[] queuedPromptBubbles(bool steering)
+    {
+        MessageBubble[] result;
+        foreach (child; messageColumnVisuals())
+        {
+            auto bubble = cast(MessageBubble) child;
+            if (bubble is null || !bubble.queued()) continue;
+            if (bubble.queuedSteeringForTesting() != steering) continue;
+            result ~= bubble;
+        }
+        return result;
+    }
+
+    private size_t queuedPromptCountFor(bool steering) const
+    {
+        if (_current < 0 || _current >= cast(int) _sessions.length) return 0;
+        return steering ? _sessions[_current].queuedGuidance.length :
+            _sessions[_current].queuedFollowUps.length;
+    }
+
+    private static string queuedDragSnippet(string text)
+    {
+        auto chars = toUTF32(text.strip());
+        if (chars.length <= 42) return toUTF8(chars);
+        return toUTF8(chars[0 .. 42]) ~ "…";
+    }
+
+    private void beginQueuedPromptDrag(bool steering, size_t index,
+        Point globalPosition)
+    {
+        if (_queuedDragActive || _queuedReorderLayer is null) return;
+        if (_current < 0 || _current >= cast(int) _sessions.length) return;
+        const count = queuedPromptCountFor(steering);
+        if (index >= count || count <= 1) return;
+        auto session = &_sessions[_current];
+        const text = steering ? session.queuedGuidance[index] :
+            session.queuedFollowUps[index];
+        _queuedDragActive = true;
+        _queuedDragSteering = steering;
+        _queuedDragFrom = index;
+        _queuedDragSlot = index;
+        _queuedDragText = queuedDragSnippet(text);
+        _queuedReorderLayer.begin(globalPosition);
+        updateQueuedPromptDrag(globalPosition);
+        updateStatus("Drag to reorder the queued message.");
+    }
+
+    private size_t queuedPromptDropSlot(bool steering, Point globalPosition)
+    {
+        auto bubbles = queuedPromptBubbles(steering);
+        foreach (i, bubble; bubbles)
+        {
+            const origin = bubble.globalOrigin();
+            const midY = origin.y + bubble.bounds().height / 2;
+            if (globalPosition.y < midY) return i;
+        }
+        return bubbles.length;
+    }
+
+    private void updateQueuedPromptDrag(Point globalPosition)
+    {
+        if (!_queuedDragActive || _queuedReorderLayer is null) return;
+        const steering = _queuedDragSteering;
+        auto bubbles = queuedPromptBubbles(steering);
+        const slot = queuedPromptDropSlot(steering, globalPosition);
+        _queuedDragSlot = slot;
+        Rect indicator = Rect.init;
+        if (bubbles.length > 0)
+        {
+            const bool below = slot >= bubbles.length;
+            auto target = below ? bubbles[$ - 1] : bubbles[slot];
+            const panel = target.queuedPanelBoundsLocal();
+            const origin = target.globalOrigin();
+            const globalY = below ? origin.y + target.bounds().height - 3 :
+                origin.y + 2;
+            const globalX = origin.x + panel.x + 4;
+            const local = _queuedReorderLayer.globalToLocal(
+                Point(globalX, globalY));
+            indicator = Rect(local.x, local.y, maxInt(1, panel.width - 8), 2);
+        }
+        const pointer = _queuedReorderLayer.globalToLocal(globalPosition);
+        const total = bubbles.length;
+        const targetIndex = slot > _queuedDragFrom ? slot - 1 : slot;
+        const meta = "position " ~ to!string(targetIndex + 1) ~ " of " ~
+            to!string(total);
+        _queuedReorderLayer.update(pointer, indicator, _queuedDragText, meta);
+    }
+
+    private void finishQueuedPromptDrag(Point globalPosition)
+    {
+        if (!_queuedDragActive)
+        {
+            if (_queuedReorderLayer !is null) _queuedReorderLayer.end();
+            return;
+        }
+        updateQueuedPromptDrag(globalPosition);
+        const steering = _queuedDragSteering;
+        const from = _queuedDragFrom;
+        const slot = _queuedDragSlot;
+        _queuedDragActive = false;
+        if (_queuedReorderLayer !is null) _queuedReorderLayer.end();
+        if (_current < 0 || _current >= cast(int) _sessions.length) return;
+        auto session = &_sessions[_current];
+        const count = queuedPromptCountFor(steering);
+        if (from >= count || slot > count) return;
+        const target = slot > from ? slot - 1 : slot;
+        if (target == from) return;
+        if (!moveQueuedPrompt(*session, steering, from, target)) return;
+        publishThreadUpdated(*session);
+        markDirty();
+        rebuildMessageColumn();
+        updateStatus("Queued message moved to position " ~
+            to!string(target + 1) ~ ".");
+    }
+
+    private void cancelQueuedPromptDrag()
+    {
+        if (_queuedReorderLayer !is null) _queuedReorderLayer.end();
+        if (!_queuedDragActive) return;
+        _queuedDragActive = false;
+        updateStatus("Queued message reorder cancelled.");
     }
 
     /// Remove exactly one still-pending prompt. The caller may put its text
@@ -40324,6 +40691,48 @@ private void pollButtonSuggestionRequest()
             ++seen;
         }
         return null;
+    }
+
+    /// Test-only: global center of a queued prompt's visible panel, so a drag
+    /// can start inside the bubble the user actually sees.
+    public Point queuedPromptPanelCenterForTesting(int index)
+    {
+        auto bubble = queuedPromptBubbleAt(index);
+        if (bubble is null) return Point(-1, -1);
+        const panel = bubble.queuedPanelBoundsLocal();
+        return bubble.localToGlobal(Point(panel.x + panel.width / 2,
+            panel.y + panel.height / 2));
+    }
+
+    /// Test-only: global bounds of a queued prompt's visible panel.
+    public Rect queuedPromptPanelBoundsForTesting(int index)
+    {
+        auto bubble = queuedPromptBubbleAt(index);
+        if (bubble is null) return Rect.init;
+        const panel = bubble.queuedPanelBoundsLocal();
+        const topLeft = bubble.localToGlobal(Point(panel.x, panel.y));
+        return Rect(topLeft.x, topLeft.y, panel.width, panel.height);
+    }
+
+    /// Test-only: whether a queued-prompt reorder drag is currently live.
+    public bool queuedPromptDragActiveForTesting() const
+    {
+        return _queuedDragActive;
+    }
+
+    /// Test-only: the insertion slot the live queued-prompt drag would drop at
+    /// (0 .. same-kind queue length).
+    public int queuedPromptDragSlotForTesting() const
+    {
+        return cast(int) _queuedDragSlot;
+    }
+
+    /// Test-only: the cursor-following label shown while dragging a queued
+    /// prompt ("" when no drag is live).
+    public string queuedPromptDragLabelForTesting() const
+    {
+        return _queuedReorderLayer is null ? "" :
+            _queuedReorderLayer.labelForTesting();
     }
 
     public void queueFollowUpForTesting(string followUp)
