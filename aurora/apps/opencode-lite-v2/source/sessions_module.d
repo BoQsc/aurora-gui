@@ -9,17 +9,15 @@ import aurorahost.module_ui;
 mixin ModuleControls;
 import aurorahost.rows : RowLayout;
 import opencodelite.rail;
+import std.conv : to;
 private alias max = moduleMax;
 private alias min = moduleMin;
 
-private struct MenuEntry
-{
-    string label;
-    string action;
-}
+import opencodelite.rowmenu : RowMenu, deleteKey, renameKey;
+mixin RowMenu!(2, 200);
 
-private enum int RowHeight = 58;
-private enum int HeaderHeight = 24;
+private enum int RowHeight = 32;
+private enum int HeaderHeight = 28;
 
 private __gshared RailSource source;
 private __gshared Rail rail;
@@ -27,12 +25,12 @@ private __gshared ModuleLineEdit renameEditor;
 private __gshared string keyboardId;
 private __gshared RowLayout layout;
 private __gshared int scrollY;
+private __gshared int thumbDrag = -1;
+private __gshared int startX, startY;
+private __gshared bool dragging, pinZone, reveal;
+private __gshared string dragChat;
 private __gshared string stateText;
 
-private __gshared MenuEntry[] menu;
-private __gshared bool menuOpen;
-private __gshared int menuX;
-private __gshared int menuY;
 private __gshared int popup; // 0 none, 1 rename, 2 delete, 3 undo
 private __gshared string renameId;
 private __gshared string renameText;
@@ -43,8 +41,10 @@ private bool reloadStore()
     try
     {
         const previous = rail.search;
+        const selected = rail.activeId;
         if (!source.poll(rail)) return false;
         if (rail.search != previous) scrollY = 0;
+        if (selected.length && rail.activeId != selected) reveal = true;
         refreshRows();
         return true;
     }
@@ -61,7 +61,7 @@ private void refreshRows()
     layout.invalidateFrom();
     foreach (ref row; rail.rows)
     {
-        layout.append(row.header ? HeaderHeight : RowHeight);
+        layout.append(rowHeight(row));
         if (!row.header && row.id == keyboardId) found = true;
     }
     if (!found) keyboardId = "";
@@ -72,69 +72,58 @@ private int maxScroll(int height)
     return max(0, layout.totalHeight() - height);
 }
 
-private void drawRow(CanvasApi* canvas, Row row, int y, int width)
+private int rowHeight(ref Row row)
 {
+    return row.header ? HeaderHeight : row.preview.length ? 52 : RowHeight;
+}
+
+private void drawRow(CanvasApi* canvas, ref Row row, int y, int width)
+{
+    const muted = color("$muted", 0xff9a9aa5);
+    const accent = color("$accent", 0xff8b7cf6);
     if (row.header)
     {
-        text(canvas, 10, y, width - 20, HeaderHeight, row.title,
-            color("$faint", 0xff5f6878), 11, ModuleAlignment.left);
+        int w, h;
+        measure(canvas, row.title, 13, 0, 0, 0, w, h);
+        text(canvas, 14, y, width - 24, HeaderHeight, row.title,
+            muted, 13, ModuleAlignment.left);
+        if (width > w + 32)
+            canvas.fillRect(canvas.context, 24 + w, y + HeaderHeight / 2,
+                width - w - 30, 1, color("$border", 0xff33333d));
         return;
     }
     const selected = row.selected;
     const pointed = ((hover.kind == 1 || hover.kind == 10) && hover.data == row.id);
     const keyboard = keyboardId == row.id;
+    const height = rowHeight(row);
     if (pointed || keyboard || selected)
     {
-        const bg = selected ? color("$railSelection", 0xff302c4a) :
-            color("$surfaceHover", 0xff282b3c);
-        canvas.roundedRect(canvas.context, 1, y + 3, width - 2,
-            RowHeight - 6, 9, bg, keyboard ? color("$accent", 0xffb1a3ff) : bg, 1);
+        const bg = selected ? color("$railSelection", 0xff2b2b36) :
+            color("$surfaceHover", 0xff26262f);
+        canvas.roundedRect(canvas.context, 2, y + 1, width - 4,
+            height - 2, 6, bg, keyboard ? accent : bg, 1);
         if (selected)
-            canvas.roundedRect(canvas.context, 2, y + 14, 3, RowHeight - 28, 1,
-                color("$accent", 0xffb1a3ff), color("$accent", 0xffb1a3ff), 1);
+            canvas.fillRect(canvas.context, 2, y + 1, 3, height - 2, accent);
     }
-    const titleColor = row.archived ? color("$faint", 0xff5f6878)
-        : color("$text", 0xffe8ecf4);
-    text(canvas, 13, y + 7, width - 44, 20,
-        fitText(canvas, row.title, width - 44, 13), titleColor, 13,
-        ModuleAlignment.left);
-    text(canvas, 13, y + 28, width - 26, 20,
-        fitText(canvas, row.preview, width - 26, 11),
-        color("$muted", 0xff8b94a7), 11, ModuleAlignment.left);
-    addHit(1, 0, y, width, RowHeight, row.id);
-    if (selected || pointed || keyboard)
+    const titleColor = row.archived ? muted : color("$text", 0xffe8e8ec);
+    const action = pointed || keyboard;
+    const suffix = action ? "···" : row.marker.length ? row.marker : row.time;
+    const right = suffix.length ? (row.marker.length && !action ? min(72, width / 3) : 44) : 0;
+    const linked = row.id.length > 4 && row.id[0 .. 4] == "pro/";
+    if (linked)
+        canvas.roundedRect(canvas.context, 5, y + 14, 4, 4, 2, muted, muted, 0);
+    const titleWidth = max(1, width - 24 - right);
+    text(canvas, 14, y, titleWidth, RowHeight, fitText(canvas, row.title, titleWidth, 13),
+        titleColor, 13, ModuleAlignment.left);
+    if (row.preview.length)
+        text(canvas, 14, y + 27, width - 26, 20,
+            fitText(canvas, row.preview, width - 26, 12), muted, 12, ModuleAlignment.left);
+    addHit(1, 0, y, width, height, row.id);
+    if (right)
     {
-        text(canvas, width - 31, y + 5, 28, 20, "···",
-            color("$muted", 0xffacafc3), 15, ModuleAlignment.center);
-        addHit(10, width - 32, y + 3, 32, 28, row.id);
-    }
-}
-
-private void drawMenu(CanvasApi* canvas, int width, int height)
-{
-    if (!menuOpen)
-        return;
-    hits = null;
-    const itemHeight = 26;
-    const menuWidth = 200;
-    const menuHeight = cast(int) menu.length * itemHeight + 8;
-    int x = menuX;
-    int y = menuY;
-    if (x + menuWidth > width)
-        x = max(0, width - menuWidth);
-    if (y + menuHeight > height)
-        y = max(0, height - menuHeight);
-    canvas.roundedRect(canvas.context, x, y, menuWidth, menuHeight, 10,
-        color("$panelRaised", 0xff151b25), color("$border", 0xff3a3a45), 1);
-    foreach (index, entry; menu)
-    {
-        const itemY = y + 4 + cast(int) index * itemHeight;
-        if (hover.kind == 2 && hover.data == entry.action)
-            canvas.fillRect(canvas.context, x + 4, itemY, menuWidth - 8,
-                itemHeight, color("$buttonHover", 0xff303345));
-        text(canvas, x + 12, itemY, menuWidth - 24, itemHeight, entry.label,
-            color("$text", 0xffe8ecf4), 13, ModuleAlignment.left);
-        addHit(2, x + 4, itemY, menuWidth - 8, itemHeight, entry.action);
+        text(canvas, width - right - 6, y, right, RowHeight,
+            fitText(canvas, suffix, right, 12), muted, action ? 16 : 12, ModuleAlignment.center);
+        if (action) addHit(10, width - right - 6, y, right + 6, RowHeight, row.id);
     }
 }
 
@@ -147,12 +136,15 @@ private void drawPopup(CanvasApi* canvas, int width, int height)
     const popupHeight = popup == 1 ? 150 : 140;
     const x = (width - popupWidth) / 2;
     const y = (height - popupHeight) / 2;
+    const actionWidth = min(100, (popupWidth - 36) / 2);
+    const secondX = x + 22 + actionWidth;
+    const secondWidth = min(90, actionWidth);
     canvas.roundedRect(canvas.context, x, y, popupWidth, popupHeight, 12,
         color("$panel", 0xff12151d), color("$border", 0xff3a3a45), 1);
     if (popup == 1)
     {
         text(canvas, x + 14, y + 12, popupWidth - 28, 22,
-            "Rename session", color("$text", 0xffe8ecf4), 16,
+            "Rename session", color("$text", 0xffe8ecf4), popupWidth < 212 ? 14 : 16,
             ModuleAlignment.left);
         canvas.roundedRect(canvas.context, x + 14, y + 44, popupWidth - 28,
             34, 8, color("$canvas", 0xff0f1117),
@@ -162,32 +154,32 @@ private void drawPopup(CanvasApi* canvas, int width, int height)
             color("$text", 0xffe8ecf4), 13,
             ModuleAlignment.left);
         addHit(9, x + 14, y + 44, popupWidth - 28, 34, "", 2);
-        canvas.roundedRect(canvas.context, x + 14, y + 94, 100, 32, 8,
+        canvas.roundedRect(canvas.context, x + 14, y + 94, actionWidth, 32, 8,
             color("$accentStrong", 0xff4f8cff),
             color("$accentStrong", 0xff4f8cff), 1);
-        text(canvas, x + 14, y + 94, 100, 32, "Rename",
+        text(canvas, x + 14, y + 94, actionWidth, 32, "Rename",
             color("$white", 0xffffffff), 13, ModuleAlignment.center);
-        addHit(3, x + 14, y + 94, 100, 32);
-        text(canvas, x + 124, y + 94, 90, 32, "Cancel",
+        addHit(3, x + 14, y + 94, actionWidth, 32);
+        text(canvas, secondX, y + 94, secondWidth, 32, "Cancel",
             color("$muted", 0xff8b94a7), 13, ModuleAlignment.center);
-        addHit(4, x + 124, y + 94, 90, 32);
+        addHit(4, secondX, y + 94, secondWidth, 32);
     }
     else if (popup == 2)
     {
         text(canvas, x + 14, y + 14, popupWidth - 28, 24,
-            "Delete this session?", color("$text", 0xffe8ecf4), 16,
+            "Delete this session?", color("$text", 0xffe8ecf4), popupWidth < 212 ? 14 : 16,
             ModuleAlignment.left);
         text(canvas, x + 14, y + 42, popupWidth - 28, 40,
             "Remove the local transcript?",
-            color("$muted", 0xff8b94a7), 12, ModuleAlignment.left);
-        canvas.roundedRect(canvas.context, x + 14, y + 94, 100, 32, 8,
+            color("$muted", 0xff8b94a7), 12, ModuleAlignment.left, 1);
+        canvas.roundedRect(canvas.context, x + 14, y + 94, actionWidth, 32, 8,
             color("$danger", 0xffe87e7e), color("$danger", 0xffe87e7e), 1);
-        text(canvas, x + 14, y + 94, 100, 32, "Delete",
+        text(canvas, x + 14, y + 94, actionWidth, 32, "Delete",
             color("$white", 0xffffffff), 13, ModuleAlignment.center);
-        addHit(5, x + 14, y + 94, 100, 32);
-        text(canvas, x + 124, y + 94, 90, 32, "Cancel",
+        addHit(5, x + 14, y + 94, actionWidth, 32);
+        text(canvas, secondX, y + 94, secondWidth, 32, "Cancel",
             color("$muted", 0xff8b94a7), 13, ModuleAlignment.center);
-        addHit(6, x + 124, y + 94, 90, 32);
+        addHit(6, secondX, y + 94, secondWidth, 32);
     }
     else
     {
@@ -196,16 +188,16 @@ private void drawPopup(CanvasApi* canvas, int width, int height)
             ModuleAlignment.left);
         text(canvas, x + 14, y + 42, popupWidth - 28, 40,
             "Undo restores the transcript.", color("$muted", 0xff8b94a7),
-            12, ModuleAlignment.left);
-        canvas.roundedRect(canvas.context, x + 14, y + 94, 90, 32, 8,
+            12, ModuleAlignment.left, 1);
+        canvas.roundedRect(canvas.context, x + 14, y + 94, actionWidth, 32, 8,
             color("$accentStrong", 0xff4f8cff),
             color("$accentStrong", 0xff4f8cff), 1);
-        text(canvas, x + 14, y + 94, 90, 32, "Undo",
+        text(canvas, x + 14, y + 94, actionWidth, 32, "Undo",
             color("$white", 0xffffffff), 13, ModuleAlignment.center);
-        addHit(7, x + 14, y + 94, 90, 32);
-        text(canvas, x + 114, y + 94, 90, 32, "Dismiss",
+        addHit(7, x + 14, y + 94, actionWidth, 32);
+        text(canvas, secondX, y + 94, secondWidth, 32, "Dismiss",
             color("$muted", 0xff8b94a7), 13, ModuleAlignment.center);
-        addHit(8, x + 114, y + 94, 90, 32);
+        addHit(8, secondX, y + 94, secondWidth, 32);
     }
 }
 
@@ -228,6 +220,8 @@ export extern(C) void aurora_ui_module_shutdown()
 {
     if (source !is null) source.finish();
     source = null;
+    menu = null;
+    menuOpen = false;
     rail = Rail.init;
     layout = RowLayout.init;
     hover = Hit.init;
@@ -268,6 +262,18 @@ export extern(C) void aurora_ui_module_paint(const(CanvasApi)* api,
         return;
     auto canvas = cast(CanvasApi*) api;
     const maximum = maxScroll(height);
+    if (reveal)
+    {
+        foreach (i, ref row; rail.rows)
+            if (row.selected)
+            {
+                const top = layout.top(i);
+                if (top < scrollY || top + rowHeight(row) > scrollY + height)
+                    scrollY = max(0, top - HeaderHeight);
+                break;
+            }
+        reveal = false;
+    }
     if (scrollY < 0)
         scrollY = 0;
     if (scrollY > maximum)
@@ -280,36 +286,56 @@ export extern(C) void aurora_ui_module_paint(const(CanvasApi)* api,
         const top = layout.top(index) - scrollY;
         if (top >= height)
             break;
-        drawRow(canvas, rail.rows[index], top, width);
+        drawRow(canvas, rail.rows[index], top, width - (maximum ? 7 : 0));
     }
     if (layout.totalHeight() == 0 && !source.pending)
         text(canvas, 12, 12, width - 24, 22, "No conversations",
             color("$muted", 0xff8b94a7), 12, ModuleAlignment.left);
+    if (maximum)
+    {
+        const thumb = thumbDrag >= 0 ? color("$muted", 0xff9a9aa5) : 0xff51565f;
+        canvas.roundedRect(canvas.context, width - 8, thumbTop(height), 8, thumbHeight(height),
+            2, thumb, thumb, 0);
+    }
+    if (pinZone) canvas.fillRect(canvas.context, 0, 0, width, 3, color("$accent", 0xff8b7cf6));
     drawMenu(canvas, width, height);
     drawPopup(canvas, width, height);
 }
 
-private void openMenu(int x, int y, string id)
+private void openMenu(int x, int y, string id, bool moving = false)
 {
-    bool pinned;
-    bool archived;
-    foreach (session; rail.rows)
-        if (session.id == id)
-        {
-            pinned = session.pinned;
-            archived = session.archived;
-        }
     menu = null;
-    menu ~= MenuEntry(pinned ? "Unpin session" : "Pin session",
-        "pin:" ~ id);
-    menu ~= MenuEntry(archived ? "Unarchive session" : "Archive session",
-        "archive:" ~ id);
-    menu ~= MenuEntry("Duplicate session", "duplicate:" ~ id);
-    menu ~= MenuEntry("Rename session", "rename:" ~ id);
-    menu ~= MenuEntry("Delete session", "delete:" ~ id);
-    menuOpen = true;
-    menuX = x;
-    menuY = y;
+    foreach (ref row; rail.rows)
+    {
+        if (row.id != id || row.header) continue;
+        if (id.length > 4 && id[0 .. 4] == "pro/")
+        {
+            menu ~= MenuEntry("Open a Lite copy", "session-select:" ~ id);
+            menu ~= MenuEntry("Copy Pro chat ID", "", id[4 .. $]);
+            menu ~= MenuEntry("Hide Pro chats", "project-linked");
+        }
+        else if (moving)
+        {
+            menu ~= MenuEntry("‹  Move to project", "back:" ~ id);
+            foreach (ref project; rail.destinations)
+                if (project.path != row.workspace)
+                    menu ~= MenuEntry(project.name, "session-move:" ~ project.id ~ ":" ~ id);
+        }
+        else
+        {
+            menu ~= MenuEntry(row.pinned ? "Unpin session" : "Pin session", "pin:" ~ id);
+            menu ~= MenuEntry(row.archived ? "Unarchive session" : "Archive session", "archive:" ~ id);
+            menu ~= MenuEntry("Duplicate session", "duplicate:" ~ id);
+            menu ~= MenuEntry("Rename session", "rename:" ~ id);
+            menu ~= MenuEntry("Delete session", "delete:" ~ id);
+            if (row.workspace.length) menu ~= MenuEntry("Open folder", "session-folder:" ~ id);
+            if (rail.destinations.length > 1) menu ~= MenuEntry("Move to project  ›", "move:" ~ id);
+            if (!row.selected) menu ~= MenuEntry("Attach to draft", "session-reference:" ~ id);
+            menu ~= MenuEntry("Copy chat ID", "", id);
+        }
+        break;
+    }
+    showMenu(x, y);
 }
 
 private bool updateRail(RailAction operation, string id, string name = "")
@@ -320,14 +346,21 @@ private bool updateRail(RailAction operation, string id, string name = "")
     return true;
 }
 
-private void action(string value)
+private void menuAction(string value)
 {
+    if (value == "project-linked" || (value.length > 8 && value[0 .. 8] == "session-"))
+    {
+        dispatch(value);
+        return;
+    }
     size_t split;
     while (split < value.length && value[split] != ':') ++split;
     if (split == value.length) return;
     const id = value[split + 1 .. $];
     switch (value[0 .. split])
     {
+        case "move": openMenu(menuX, menuY, id, true); break;
+        case "back": openMenu(menuX, menuY, id); break;
         case "pin": updateRail(RailAction.pin, id); break;
         case "archive": updateRail(RailAction.archive, id); break;
         case "duplicate": updateRail(RailAction.duplicate, id); break;
@@ -358,14 +391,96 @@ private void commitDelete()
     popup = updateRail(RailAction.remove, deleteId) ? 3 : 0;
 }
 
+private int thumbHeight(int height)
+{
+    return min(height, max(28, height * height / max(1, layout.totalHeight())));
+}
+
+private int thumbTop(int height)
+{
+    return cast(int)(cast(long)scrollY * (height - thumbHeight(height)) / max(1, maxScroll(height)));
+}
+
+private string dragAction(string verb, int x, int y)
+{
+    return verb ~ ":" ~ to!string(x) ~ ":" ~ to!string(y);
+}
+
+private bool dragInput(int kind, int x, int y, int button, int width, int height, int key)
+{
+    if (kind == ModuleInputKind.pointerDown && button == 1 && x >= width - 9 &&
+        maxScroll(height) > 0 && !menuOpen && !popup)
+    {
+        const top = thumbTop(height);
+        if (y < top || y >= top + thumbHeight(height))
+            scrollY += (y < top ? -1 : 1) * (height - RowHeight);
+        else thumbDrag = y - top;
+        return true;
+    }
+    if (thumbDrag >= 0)
+    {
+        if (kind == ModuleInputKind.pointerUp) thumbDrag = -1;
+        else if (kind == ModuleInputKind.pointerMove)
+            scrollY = cast(int)(cast(long)maxScroll(height) * (y - thumbDrag) /
+                max(1, height - thumbHeight(height)));
+        return true;
+    }
+    if (!dragChat.length) return false;
+    if (kind == ModuleInputKind.pointerMove)
+    {
+        if (!dragging && (x - startX > 5 || startX - x > 5 || y - startY > 5 || startY - y > 5))
+            dragging = true;
+        if (dragging)
+        {
+            pinZone = x >= 0 && x < width && y >= 0 && y < HeaderHeight;
+            dispatch(dragAction("chat-over", x, y));
+            return true;
+        }
+    }
+    if (kind == ModuleInputKind.keyDown && key == ModuleKey.escape)
+    {
+        dragChat = "";
+        dragging = pinZone = false;
+        dispatch("chat-drop:0:0:");
+        return true;
+    }
+    if (kind != ModuleInputKind.pointerUp) return false;
+    const id = dragChat;
+    const moved = dragging;
+    dragChat = "";
+    dragging = pinZone = false;
+    if (!moved)
+    {
+        if (x >= 0 && x < width && y >= 0 && y < height)
+            dispatch("session-select:" ~ id);
+    }
+    else if (x < 0 || x >= width || y < 0 || y >= height)
+        dispatch(dragAction("chat-drop", x, y) ~ ":" ~ id);
+    else
+    {
+        dispatch("chat-drop:0:0:");
+        foreach (ref row; rail.rows)
+            if (row.id == id)
+            {
+                if (y < HeaderHeight && !row.pinned || y >= HeaderHeight + RowHeight && row.pinned)
+                    updateRail(RailAction.pin, id);
+                break;
+            }
+    }
+    return true;
+}
+
 mixin ModuleInputHandler!handleInput;
 
 private int handleInput(int kind, int x, int y,
     int button, int wheel, int width, int height, int key, uint modifiers)
 {
+    if (dragInput(kind, x, y, button, width, height, key)) return 1;
     if (kind == ModuleInputKind.pointerMove)
     {
-        return updateCursor(x, y);
+        const wasKeyboard = menuOpen && menuKeys;
+        menuKeys = false;
+        return updateCursor(x, y) || wasKeyboard ? 1 : 0;
     }
     if (popup != 0)
     {
@@ -407,35 +522,25 @@ private int handleInput(int kind, int x, int y,
         }
         return 0;
     }
-    if (menuOpen)
-    {
-        if (kind == ModuleInputKind.pointerDown && button == 1)
-        {
-            foreach (hit; hits)
-                if (hit.kind == 2 && hit.contains(x, y))
-                {
-                    menuOpen = false;
-                    action(hit.data);
-                    return 1;
-                }
-            menuOpen = false;
-            return 1;
-        }
-        if (kind == ModuleInputKind.pointerDown ||
-            (kind == ModuleInputKind.keyDown && key == ModuleKey.escape))
-        {
-            menuOpen = false;
-            return 1;
-        }
-        return 0;
-    }
+    if (menuOpen) return menuInput(kind, x, y, button, wheel, key);
     if (kind == ModuleInputKind.wheel)
     {
-        scrollY += wheel * 40;
+        scrollY -= wheel * RowHeight;
         return 1;
     }
     if (kind == ModuleInputKind.keyDown)
     {
+        if (key == deleteKey || key == renameKey)
+        {
+            const id = keyboardId.length ? keyboardId : rail.activeId;
+            foreach (ref row; rail.rows)
+                if (row.id == id && !row.header && !(id.length > 4 && id[0 .. 4] == "pro/"))
+                {
+                    menuAction((key == deleteKey ? "delete:" : "rename:") ~ id);
+                    break;
+                }
+            return 1;
+        }
         if (key == ModuleKey.down || key == ModuleKey.up || key == ModuleKey.enter)
         {
             int index = -1;
@@ -456,7 +561,7 @@ private int handleInput(int kind, int x, int y,
             {
                 keyboardId = rail.rows[index].id;
                 const top = layout.top(index);
-                scrollY = min(top, max(scrollY, top + RowHeight - height));
+                scrollY = min(top, max(scrollY, top + rowHeight(rail.rows[index]) - height));
             }
             return 1;
         }
@@ -489,7 +594,10 @@ private int handleInput(int kind, int x, int y,
                     openMenu(x, y, hit.data);
                     return 1;
                 }
-                dispatch("session-select:" ~ hit.data);
+                dragChat = hit.data;
+                startX = x;
+                startY = y;
+                dragging = pinZone = false;
                 return 1;
             }
     }

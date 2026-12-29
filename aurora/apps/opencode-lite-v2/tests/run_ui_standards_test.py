@@ -151,6 +151,10 @@ def main() -> int:
         popup_y = settings["y"] + settings["height"] + 6
         require_cursor(port, "settings field", popup_x + 100,
                        popup_y + 140, TEXT)
+        require_cursor(port, "unchanged settings", popup_x + popup_width - 88 + 35,
+                       popup_y + 640 - 42 + 15, ARROW)
+        request(port, {"id": 7, "command": "uiClick",
+                       "x": popup_x + 27, "y": popup_y + 397})
         require_cursor(port, "settings save", popup_x + popup_width - 88 + 35,
                        popup_y + 640 - 42 + 15, HAND)
 

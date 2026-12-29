@@ -8,14 +8,14 @@ import subprocess
 import tempfile
 import time
 
-from run_frame_trace_test import APP, HOST, request
+from run_frame_trace_test import APP, HOST, SCENE, request, wait_for_renderer
 
 
 def main():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    host = subprocess.Popen([str(HOST), "--scene", str(APP / "assets/lite.scene.json"),
+    host = subprocess.Popen([str(HOST), "--scene", str(SCENE),
         "--state-dir", tempfile.mkdtemp(prefix="lite-rapid-transition-"),
         "--embedded-controller", "--no-plugin", "--start-minimized", "--no-activate",
         "--no-single-instance", "--instance-group", "rapid-transition",
@@ -32,8 +32,7 @@ def main():
         else:
             raise RuntimeError("rapid-toggle fixture did not start")
         request(port, {"command": "restoreWindow"})
-        time.sleep(.2)
-        initial = request(port, {"command": "status"})["window"]
+        initial = wait_for_renderer(port)["window"]
         request(port, {"command": "startFrameTrace"})
         sizes = []
         for _ in range(8):

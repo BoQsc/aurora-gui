@@ -1,0 +1,329 @@
+{
+  "schemaVersion": 2,
+  "window": {
+    "title": "Aurora Companion",
+    "width": 1240,
+    "height": 820,
+    "minWidth": 1000,
+    "minHeight": 660,
+    "theme": "dark",
+    "decorated": false
+  },
+  "themeOverrides": {
+    "border": "#8c9aad"
+  },
+  "root": {
+    "id": "root",
+    "type": "column",
+    "background": "$windowBackground",
+    "spacing": 0,
+    "padding": 0,
+    "children": [
+      {
+        "id": "app-titlebar",
+        "type": "titleBar",
+        "text": "Aurora Companion",
+        "height": 34
+      },
+      {
+        "type": "row",
+        "flex": 1,
+        "padding": 20,
+        "spacing": 16,
+        "children": [
+          {
+            "id": "chat-panel",
+            "type": "column",
+            "flex": 1,
+            "background": "$panelBackground",
+            "radius": 12,
+            "padding": 20,
+            "spacing": 10,
+            "children": [
+              {
+                "id": "header-row",
+                "type": "row",
+                "height": 40,
+                "spacing": 12,
+                "children": [
+                  {
+                    "id": "heading",
+                    "type": "label",
+                    "text": "Aurora Companion",
+                    "flex": 1,
+                    "height": 40,
+                    "fontSize": 24,
+                    "textColor": "$text"
+                  },
+                  {
+                    "id": "status",
+                    "type": "label",
+                    "text": "Say hello — or tell me what you'd like to explore.",
+                    "width": 270,
+                    "height": 40,
+                    "fontSize": 13,
+                    "align": "right",
+                    "textColor": "$textMuted",
+                    "allowTextClip": true,
+                    "tooltip": "What your companion is doing right now"
+                  }
+                ]
+              },
+              {
+                "id": "intro",
+                "type": "label",
+                "text": "Remembers what matters, uses tools, and grows with you.",
+                "height": 24,
+                "textColor": "$textMuted",
+                "allowTextClip": true
+              },
+              {
+                "id": "conversation-header",
+                "type": "row",
+                "height": 20,
+                "spacing": 8,
+                "children": [
+                  {
+                    "id": "conversation-title",
+                    "type": "label",
+                    "text": "CONVERSATION · NEWEST FIRST",
+                    "width": 210,
+                    "height": 20,
+                    "fontSize": 12,
+                    "textColor": "$textMuted"
+                  },
+                  {
+                    "type": "spacer",
+                    "flex": 1
+                  },
+                  {
+                    "id": "meta",
+                    "type": "label",
+                    "text": "Ready",
+                    "width": 200,
+                    "height": 20,
+                    "fontSize": 12,
+                    "align": "right",
+                    "textColor": "$textMuted",
+                    "allowTextClip": true,
+                    "tooltip": "Model, latency and streaming state of the last reply"
+                  },
+                  {
+                    "id": "turn-count",
+                    "type": "label",
+                    "text": "Turn 0",
+                    "width": 90,
+                    "height": 20,
+                    "fontSize": 12,
+                    "align": "right",
+                    "textColor": "$textMuted",
+                    "allowTextClip": true
+                  }
+                ]
+              },
+              {
+                "id": "transcript",
+                "type": "textArea",
+                "flex": 1,
+                "readOnly": true,
+                "fontSize": 14,
+                "textColor": "$text",
+                "placeholder": "Start talking — your companion will remember what matters and can use tools to get things done.",
+                "tooltip": "The conversation, newest first. Replies appear here in real time."
+              },
+              {
+                "id": "composer",
+                "type": "textArea",
+                "height": 92,
+                "events": ["change"],
+                "submitAction": "send",
+                "fontSize": 15,
+                "placeholder": "Type a message… Enter sends, Shift+Enter adds a line.",
+                "tooltip": "Tell your companion a goal, a question, or something to remember."
+              },
+              {
+                "id": "action-row",
+                "type": "row",
+                "height": 36,
+                "spacing": 10,
+                "children": [
+                  {
+                    "id": "hint",
+                    "type": "label",
+                    "text": "Enter sends · Shift+Enter newline",
+                    "flex": 1,
+                    "height": 36,
+                    "fontSize": 12,
+                    "textColor": "$textMuted",
+                    "allowTextClip": true
+                  },
+                  {
+                    "id": "send-button",
+                    "type": "button",
+                    "text": "Send",
+                    "action": "send",
+                    "width": 96,
+                    "height": 36,
+                    "tooltip": "Send your message to the companion"
+                  },
+                  {
+                    "id": "stop-button",
+                    "type": "button",
+                    "text": "Stop",
+                    "action": "stop",
+                    "width": 88,
+                    "height": 36,
+                    "tooltip": "Stop the current reply or tool run"
+                  },
+                  {
+                    "id": "new-chat",
+                    "type": "button",
+                    "text": "New chat",
+                    "action": "new-chat",
+                    "width": 112,
+                    "height": 36,
+                    "tooltip": "Start a fresh conversation while keeping everything learned"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "side-panel",
+            "type": "column",
+            "width": 360,
+            "spacing": 12,
+            "children": [
+              {
+                "id": "memory-card",
+                "type": "column",
+                "flex": 1,
+                "padding": 14,
+                "spacing": 8,
+                "radius": 10,
+                "background": "$panelElevated",
+                "border": "$border",
+                "children": [
+                  {
+                    "id": "memory-header",
+                    "type": "row",
+                    "height": 22,
+                    "spacing": 8,
+                    "children": [
+                      {
+                        "id": "memory-title",
+                        "type": "label",
+                        "text": "LEARNED MEMORY",
+                        "width": 150,
+                        "height": 22,
+                        "fontSize": 12,
+                        "textColor": "$textMuted"
+                      },
+                      {
+                        "type": "spacer",
+                        "flex": 1
+                      },
+                      {
+                        "id": "memory-count",
+                        "type": "label",
+                        "text": "0 memories",
+                        "width": 130,
+                        "height": 22,
+                        "fontSize": 12,
+                        "align": "right",
+                        "textColor": "$textMuted",
+                        "allowTextClip": true
+                      }
+                    ]
+                  },
+                  {
+                    "id": "memory-view",
+                    "type": "textArea",
+                    "flex": 1,
+                    "readOnly": true,
+                    "fontSize": 13,
+                    "textColor": "$text",
+                    "placeholder": "Nothing learned yet — tell your companion something about you.",
+                    "tooltip": "Durable facts your companion has remembered; it grows as you talk."
+                  }
+                ]
+              },
+              {
+                "id": "activity-card",
+                "type": "column",
+                "flex": 1,
+                "padding": 14,
+                "spacing": 8,
+                "radius": 10,
+                "background": "$panelElevated",
+                "border": "$border",
+                "children": [
+                  {
+                    "id": "activity-header",
+                    "type": "row",
+                    "height": 22,
+                    "spacing": 8,
+                    "children": [
+                      {
+                        "id": "activity-title",
+                        "type": "label",
+                        "text": "TOOLS & KNOWLEDGE",
+                        "width": 150,
+                        "height": 22,
+                        "fontSize": 12,
+                        "textColor": "$textMuted"
+                      },
+                      {
+                        "type": "spacer",
+                        "flex": 1
+                      },
+                      {
+                        "id": "activity-count",
+                        "type": "label",
+                        "text": "0 actions",
+                        "width": 130,
+                        "height": 22,
+                        "fontSize": 12,
+                        "align": "right",
+                        "textColor": "$textMuted",
+                        "allowTextClip": true
+                      }
+                    ]
+                  },
+                  {
+                    "id": "activity-view",
+                    "type": "textArea",
+                    "flex": 1,
+                    "readOnly": true,
+                    "fontSize": 13,
+                    "textColor": "$text",
+                    "placeholder": "Tool calls, calculations and workspace files appear here.",
+                    "tooltip": "What your companion did: tools it ran and knowledge it gained."
+                  }
+                ]
+              },
+              {
+                "id": "workspace-label",
+                "type": "label",
+                "text": "Workspace: 0 files",
+                "height": 24,
+                "fontSize": 12,
+                "textColor": "$textMuted",
+                "allowTextClip": true,
+                "tooltip": "Confined folder where your companion can read and write files"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "pulse",
+        "type": "canvas",
+        "width": 1,
+        "height": 1,
+        "events": ["tick"],
+        "tickHz": 20
+      }
+    ]
+  }
+}

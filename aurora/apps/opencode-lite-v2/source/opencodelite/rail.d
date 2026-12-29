@@ -10,6 +10,13 @@ struct Row
     bool archived;
     bool pinned;
     string name;
+    string time, stamp, marker;
+    string workspace;
+}
+
+struct Destination
+{
+    string id, name, path;
 }
 
 struct Rail
@@ -17,6 +24,7 @@ struct Rail
     Row[] rows;
     string activeId;
     string search;
+    Destination[] destinations;
 }
 
 enum RailAction { pin, archive, duplicate, rename, remove, undo }
@@ -34,9 +42,12 @@ interface RailSource
 RailSource openRail()
 {
     import aurorahost.background : FileSnapshot;
-    import opencodelite.store : LiteSession, SessionStore, loadStore,
-        makeSession, saveStore, sessionIndex, sessionPreview, sessionsPath, sessionTitle;
+    import opencodelite.store : LiteSession, SessionStore, StoreView, loadStore,
+        duplicateChat, includesChat, removeChat, saveStore, searchSnippet, sessionIndex,
+        sessionsPath, sessionTitle;
+    import opencodelite.projects : projectsPath, readProjects;
     import std.conv : to;
+    import std.path : baseName;
     import std.string : indexOf, lastIndexOf, strip, toLower;
 
     static string shortTime(string value)
@@ -51,52 +62,50 @@ RailSource openRail()
 
     static void buildRows(ref SessionStore store, out Row[] rows)
     {
-        const needle = store.search.strip.toLower;
-        size_t[] matches, pinned, recent, archived;
+        import std.datetime : Clock, Date, days;
+        import opencodelite.store : stampKey, dayLabel;
+        import std.algorithm.sorting : sort;
+        const now = cast(Date) Clock.currTime();
+        const today = now.toISOExtString();
+        const yesterday = (now - days(1)).toISOExtString();
+        const needle = store.search.strip;
+        Row[] items;
+        const active = sessionIndex(store, store.activeId);
+        const workspace = active >= 0 ? store.sessions[active].workspace : "";
         foreach (index, ref session; store.sessions)
         {
-            if (needle.length)
-            {
-                bool found = sessionTitle(session).toLower.indexOf(needle) >= 0;
-                if (!found)
-                    foreach (ref message; session.messages)
-                        if (message.content.toLower.indexOf(needle) >= 0)
-                        {
-                            found = true;
-                            break;
-                        }
-                if (found) matches ~= index;
-            }
-            else if (session.archived) archived ~= index;
-            else if (session.pinned) pinned ~= index;
-            else recent ~= index;
+            if (!includesChat(store, session)) continue;
+            auto preview = needle.length ? searchSnippet(session, needle) : "";
+            if (needle.length && !preview.length) continue;
+            string marker;
+            if (session.archived && needle.length) marker = "Archive";
+            else if (session.workspace.length && session.workspace.toLower != workspace.toLower)
+                marker = baseName(session.workspace);
+            else if (session.draft.strip.length) marker = "Draft";
+            items ~= Row(false, session.id, sessionTitle(session), preview,
+                session.id == store.activeId, session.archived, session.pinned, session.name,
+                shortTime(session.updatedAt), stampKey(session.updatedAt), marker, session.workspace);
         }
-
-        void section(string title, size_t[] indices, bool header)
+        import opencodelite.links : railTitles;
+        foreach (link; railTitles(store))
+            items ~= Row(false, "pro/" ~ link.id, link.title, "", false, false, false,
+                "", shortTime(link.stamp), stampKey(link.stamp));
+        items.sort!((a,b) => a.pinned != b.pinned ? a.pinned : a.stamp > b.stamp);
+        string previous;
+        foreach (ref row; items)
         {
-            if (header)
-                rows ~= Row(true, "", title ~ "  (" ~ to!string(indices.length) ~ ")");
-            foreach (index; indices)
+            const label = needle.length ? "Search results" :
+                store.archiveView ? "Archived" :
+                row.pinned ? "Pinned" : dayLabel(row.stamp, today, yesterday);
+            if (label != previous)
             {
-                auto session = store.sessions[index];
-                auto preview = sessionPreview(session);
-                const stamp = shortTime(session.updatedAt);
-                if (stamp.length) preview ~= "  ·  " ~ stamp;
-                if (needle.length && session.archived) preview ~= "  ·  Archived";
-                rows ~= Row(false, session.id, sessionTitle(session), preview,
-                    session.id == store.activeId, session.archived, session.pinned, session.name);
+                rows ~= Row(true, "", label);
+                previous = label;
             }
+            rows ~= row;
         }
-
-        if (needle.length)
-        {
-            section("Search results", matches, true);
-            if (!matches.length) rows ~= Row(true, "", "No conversations match");
-            return;
-        }
-        if (pinned.length) section("Pinned", pinned, true);
-        if (recent.length) section("Recent", recent, pinned.length || archived.length);
-        if (archived.length) section("Archived", archived, true);
+        if (!items.length && needle.length) rows ~= Row(true, "", "No conversations match");
+        else if (!items.length && store.archiveView) rows ~= Row(true, "", "No archived chats");
     }
 
     static Rail summarize(ref SessionStore store)
@@ -105,12 +114,18 @@ RailSource openRail()
         result.activeId = store.activeId;
         result.search = store.search;
         buildRows(store, result.rows);
+        try
+        {
+            foreach (ref project; readProjects(projectsPath()).items)
+                result.destinations ~= Destination(project.id, project.name, project.path);
+        }
+        catch (Exception) { } // Local chats remain usable while the list is unavailable.
         return result;
     }
 
     static Rail readRail()
     {
-        auto store = loadStore(true);
+        auto store = loadStore(true, StoreView.rail);
         return summarize(store);
     }
 
@@ -143,14 +158,7 @@ RailSource openRail()
                     next.sessions[index].archived = !next.sessions[index].archived;
                     break;
                 case RailAction.duplicate:
-                    const source = next.sessions[index];
-                    auto duplicate = makeSession(sessionTitle(source) ~ " copy");
-                    duplicate.messages = source.messages.dup;
-                    duplicate.draft = source.draft;
-                    duplicate.model = source.model;
-                    duplicate.thinkingOn = source.thinkingOn;
-                    duplicate.thinkingSet = source.thinkingSet;
-                    duplicate.providerHistory = source.providerHistory;
+                    auto duplicate = duplicateChat(next.sessions[index]);
                     next.sessions ~= duplicate;
                     next.activeId = duplicate.id;
                     break;
@@ -161,10 +169,7 @@ RailSource openRail()
                     break;
                 case RailAction.remove:
                     removed = next.sessions[index];
-                    next.sessions = next.sessions[0 .. index] ~ next.sessions[index + 1 .. $];
-                    if (!next.sessions.length) next.sessions ~= makeSession();
-                    if (sessionIndex(next, next.activeId) < 0)
-                        next.activeId = next.sessions[0].id;
+                    removeChat(next, index);
                     break;
                 case RailAction.undo:
                     if (!deleted.id.length || sessionIndex(next, deleted.id) >= 0)

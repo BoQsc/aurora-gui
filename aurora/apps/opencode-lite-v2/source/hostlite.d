@@ -2,12 +2,16 @@ module hostlite;
 
 import aurorahost.runtime : runHostWindow;
 import aurorahost.scene : createWindow, loadScene, NodeRegistry, SceneWindow;
+import aurorahost.host_editor : EditorTextStyle, HostTextEditor;
+import aurora.color : Color;
 import aurora : Event, GuiWindow, Key;
 import aurorahost.console : errLine;
 import aurorahost.controller_supervisor : ControllerSupervisor;
 import aurorahost.single_instance : HostInstance, activateWindow;
 import aurorahost.lifecycle : HostRunJournal;
 import opencodelite.controller : LiteController;
+import opencodelite.attachments : maxAttachments, saveScreenshot;
+import opencodelite.clipboardimage : clipboardPng;
 import opencodelite.pluginloader : LitePlugin;
 import opencodelite.registryview : RegistryLiteView;
 import opencodelite.settings : LiteSettings, loadSettings;
@@ -15,13 +19,15 @@ import opencodelite.widgets : universalWidgetFactory;
 import opencodelite.messageview : messageListFactory;
 import opencodelite.settings_modal : settingsButtonFactory;
 import opencodelite.sessionlist : sessionListFactory;
+import opencodelite.projectrail : projectRailFactory, chatDividerFactory, configureChatDrags;
+import opencodelite.chrome : compactControlFactory, configureChrome;
 import opencodelite.commandpalette : commandPaletteFactory;
 import std.conv : to;
 import std.file : exists, mkdirRecurse, readText, thisExePath, write;
 import std.path : buildPath, dirName;
 import std.process : environment;
 import std.json : JSONType, parseJSON;
-import std.string : indexOf;
+import std.string : replace;
 import core.sys.windows.windef : RECT;
 import core.sys.windows.winuser : GetDC, GetSystemMetrics, ReleaseDC,
     SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SystemParametersInfoW;
@@ -29,6 +35,72 @@ import core.sys.windows.wingdi : GetDeviceCaps, LOGPIXELSX;
 
 
 private enum EmbeddedScene = import("lite.scene.json");
+
+private void highlightReview(HostTextEditor editor)
+{
+    const text = editor.textView();
+    EditorTextStyle[] styles;
+    size_t start;
+    bool patch;
+    foreach (i; 0 .. text.length + 1)
+    {
+        if (i < text.length && text[i] != '\n') continue;
+        const line = text[start .. i];
+        if (line.length >= 2 && line[0 .. 2] == "@@"d) patch = true;
+        if (line.length >= 4 && line[0 .. 4] == "*** "d)
+        {
+            patch = true;
+            styles ~= EditorTextStyle(start, i, Color.rgb(182, 170, 255));
+        }
+        else if (patch && line.length && (line[0] == '+' || line[0] == '-'))
+        {
+            const added = line[0] == '+';
+            styles ~= EditorTextStyle(start, i,
+                added ? Color.rgb(131, 224, 188) : Color.rgb(251, 156, 169),
+                added ? Color.rgb(24, 50, 45) : Color.rgb(55, 33, 45), true, true);
+        }
+        start = i + 1;
+    }
+    editor.setTextStyles(styles);
+}
+
+// Scene reload rebinds editor event handlers. Reattach the app's visual
+// behavior to both retained editors and replacements before refreshing text.
+private void configureEditors(NodeRegistry registry)
+{
+    configureChrome(&registry.widget);
+    configureChatDrags(&registry.widget);
+    if (auto composer = cast(HostTextEditor) registry.widget("lite-input"))
+    {
+        composer.setWordWrap(true);
+        composer.setShowBorder(false);
+        composer.setPadding(6);
+        composer.onPathsDropped = delegate(string[] paths)
+        {
+            foreach (i, path; paths)
+            {
+                if (i == maxAttachments)
+                {
+                    registry.dispatchAction("lite-input", "attach-error:Up to six attachments per message.");
+                    break;
+                }
+                registry.dispatchAction("lite-input", "attach-path:" ~ path);
+            }
+        };
+    }
+    if (auto review = cast(HostTextEditor) registry.widget("approval-text"))
+    {
+        review.setWordWrap(true);
+        review.startAtTop = true;
+        auto notify = review.onChanged;
+        review.onChanged = delegate()
+        {
+            highlightReview(review);
+            if (notify !is null) notify();
+        };
+        highlightReview(review);
+    }
+}
 
 private string stateDirectory()
 {
@@ -151,6 +223,34 @@ private void saveWindowState(GuiWindow window)
         ",\"height\":" ~ to!string(savedHeight) ~ "}\n");
 }
 
+// Pre-bootstrap releases left no version marker. Match only shipped scene
+// images so a local redesign is never mistaken for a stock installation.
+private bool shippedScene(string local)
+{
+    import std.digest : toHexString;
+    import std.digest.sha : sha256Of;
+
+    immutable string[] known = [
+        "C88A1E053949A75A7B6A2F8FD899D7C20DD5470EA0739B673C2AE72765208A86", // 92764ba17
+        "82E28C645D8C14C2D2E64A776877E0726C652EB3629B90C04B47BA9784E39039", // b638f87da
+        "F01A29018D36285FDCE94C96FED8FF4CF1ABFFF941800F1F8AD453BD1091DD29", // 9145515ad
+        "B7C0E2D773AB8790A5F5B0D123A8C000E9962CDFFB278AFDEA03354FA7CAD9CA", // 5933259de
+        "34A64F194F645AF3A048749D1A3DA6F98D055B517A8D264D3C5C056467F9442D", // 402a7b679
+        "2853F0C9CDB3D24B8BF87A114D5556F1A9F2AF4A8C34633A4DCDBDAB73C21031", // b28ce3c68
+        "27328E744667418E766ECE559239B8FFB963FDF53DB4517FED366E79447226F9", // a85ea1b04
+        "ED62AD316E07F431F7415F356C0B45C782AA826AF87E71892B1C98E1DBF6FD29", // 2b4f8b2a6
+        "61066809D9014702D28293AB078B32A09BD47AA138B948E85388D8A57DB1AE3A", // 0d3802893
+        "612C3482AB0ECE6C2E75A6C081981C5E3444D6FCCBC9ACE664D08801ADE67F45", // 0ac908f3f
+        "1EB4C9F37B409F78C75931EBC05E5BA2A693712CA9E32F9B5C16EDF5F2B18787", // 76044e336
+        "ABEE1B28092095C813DB28564C496B423F514C8873E8D7C2C2D02F25B0802615", // 2f8b6fa6b
+        "071732861905BDA5A556D65E973BD2057F311FF9F3BB0D65928CC86DEB748F08", // 9145cd10b
+    ];
+    const hash = toHexString(sha256Of(local.replace("\r\n", "\n")));
+    foreach (image; known)
+        if (image == hash) return true;
+    return false;
+}
+
 private string embeddedScenePath()
 {
     const directory = stateDirectory();
@@ -159,20 +259,8 @@ private string embeddedScenePath()
     const path = buildPath(directory, "lite.scene.json");
     const bootstrapPath = buildPath(directory, "lite.scene.bootstrap.json");
     const previousPath = buildPath(directory, "lite.scene.previous.json");
-    string local;
-    bool hasLocal;
-    try
-    {
-        if (exists(path))
-        {
-            local = readText(path);
-            hasLocal = true;
-        }
-    }
-    catch (Exception)
-    {
-        hasLocal = false;
-    }
+    const hasLocal = exists(path);
+    const local = hasLocal ? readText(path) : "";
     bool refresh;
     if (!hasLocal)
         refresh = true;
@@ -180,10 +268,7 @@ private string embeddedScenePath()
         refresh = false;
     else
     {
-        // The scene file is live-editable, so only replace it when it is an
-        // untouched copy of an earlier embedded default. Existing installs
-        // predate the bootstrap marker; those legacy defaults (raw hex colors
-        // and no design tokens) must be upgraded so app updates are visible.
+        // User-editable copies must survive delivery of new defaults.
         bool bootstrapMatches;
         try
         {
@@ -194,10 +279,7 @@ private string embeddedScenePath()
         {
             bootstrapMatches = false;
         }
-        const legacyDefault = local.indexOf("\"design\"") < 0 ||
-            local.indexOf("\"background\": \"#") >= 0 ||
-            local.indexOf("\"write-toggle\"") < 0;
-        if (bootstrapMatches || (!exists(bootstrapPath) && legacyDefault))
+        if (bootstrapMatches || shippedScene(local))
             refresh = true;
     }
     if (refresh)
@@ -346,22 +428,71 @@ int main(string[] args)
         registry.components.register("opencode.settings", settingsButtonFactory());
         registry.components.register("opencode.sessions", sessionListFactory());
         registry.components.register("opencode.commands", commandPaletteFactory());
+        registry.components.register("opencode.projects", projectRailFactory(&registry.widget));
+        registry.components.register("opencode.divider", chatDividerFactory(&registry.widget));
+        registry.components.register("opencode.control", compactControlFactory());
         const settings = loadSettings();
         auto window = createWindow(scene, registry, startMinimized, false,
-            noActivate);
+            noActivate, true);
+        configureEditors(registry);
+        registry.onAfterApply = delegate() { configureEditors(registry); };
         window.globalKeyHandler = delegate(ref Event event)
         {
-            if (!event.control() || event.alt() || event.shift())
+            if (event.alt() || event.shift() || event.repeat ||
+                window.root().topmostPopupSurface() !is null)
                 return false;
-            if (event.key == Key.k)
-                return registry.activate("commands-button");
-            if (event.key == Key.p)
-                return registry.activate("commands-button");
-            if (event.key == Key.n)
-                return registry.activate("new-session");
-            if (event.key == Key.comma)
-                return registry.activate("settings-button");
-            return false;
+            if (!event.control())
+            {
+                if (event.key == Key.f1)
+                {
+                    registry.dispatchAction("commands-button", "help");
+                    return true;
+                }
+                if (event.key != Key.escape) return false;
+                auto closeReview = registry.widget("review-close");
+                if (closeReview !is null && closeReview.visible())
+                    registry.dispatchAction("review-close", "close-review");
+                else if (registry.widget("lite-search") is window.focusedWidget())
+                {
+                    registry.dispatchAction("lite-search", "clear-search");
+                    registry.activate("lite-input");
+                }
+                else if (registry.text("lite-send") == "Stop")
+                    registry.dispatchAction("lite-send", "stop");
+                else return false;
+                return true;
+            }
+            if (event.key >= Key.digit1 && event.key <= Key.digit9)
+            {
+                registry.dispatchAction("projects-panel", "project-number:" ~
+                    to!string(cast(int)event.key - cast(int)Key.digit1));
+                return true;
+            }
+            switch (event.key)
+            {
+                case Key.k:
+                case Key.p: return registry.activate("commands-button");
+                case Key.n: return registry.activate("new-session");
+                case Key.comma: return registry.activate("settings-button");
+                case Key.f: registry.dispatchAction("lite-search", "focus-search"); return true;
+                case Key.b: registry.dispatchAction("sidebar-toggle", "toggle-sidebar"); return true;
+                case Key.l: registry.dispatchAction("lite-input", "focus-composer"); return true;
+                case Key.o: registry.dispatchAction("attach-file", "attach"); return true;
+                case Key.v:
+                    if (event.synthetic || registry.widget("lite-input") is null ||
+                        window.focusedWidget() !is registry.widget("lite-input"))
+                        return false;
+                    try
+                    {
+                        auto png = clipboardPng();
+                        if (!png.length) return false;
+                        registry.dispatchAction("lite-input", "attach-image:" ~ saveScreenshot(png));
+                    }
+                    catch (Exception problem)
+                        registry.dispatchAction("lite-input", "attach-error:" ~ problem.msg);
+                    return true;
+                default: return false;
+            }
         };
         if (scene.window.minWidth > 0 || scene.window.minHeight > 0)
             window.setMinimumSize(scene.window.minWidth, scene.window.minHeight);
@@ -409,6 +540,12 @@ int main(string[] args)
                     pluginPath);
                 auto plugin = new LitePlugin(registry, pluginPath);
                 scope (exit) plugin.dispose();
+                auto refresh = registry.onAfterApply;
+                registry.onAfterApply = delegate()
+                {
+                    configureEditors(registry);
+                    if (refresh !is null) refresh();
+                };
                 errLine("hostlite: plugin initialized");
                 const result = runHostWindow(window, registry, false,
                     scenePath, watch, controlPort, allowForcedTermination,
@@ -430,10 +567,15 @@ int main(string[] args)
             new RegistryLiteView(registry), settings);
         registry.onAction = &controller.handleAction;
         registry.onService = &controller.service;
-        registry.onAfterApply = &controller.refreshView;
+        registry.onAfterApply = delegate()
+        {
+            configureEditors(registry);
+            controller.refreshView();
+        };
         controller.refreshView();
         const result = runHostWindow(window, registry, false, scenePath, watch,
             controlPort, allowForcedTermination, allowInjectedInput);
+        controller.prepareClose();
         saveWindowState(window);
         journal.close("window closed");
         return result;

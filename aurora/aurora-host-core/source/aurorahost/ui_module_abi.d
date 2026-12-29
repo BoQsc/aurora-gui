@@ -14,6 +14,10 @@ module aurorahost.ui_module_abi;
 
 enum ModuleAbiVersion = 3;
 
+/// Values accepted by both CanvasApi text callbacks. Hosts predating
+/// the bold role display it using the regular UI font.
+enum ModuleFontRole : int { ui = 0, monospace = 1, bold = 2 }
+
 enum ModuleInputKind
 {
     pointerMove = 1,

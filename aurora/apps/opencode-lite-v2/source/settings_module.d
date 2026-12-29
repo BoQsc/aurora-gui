@@ -7,12 +7,11 @@ mixin RetirableModule;
 import aurorahost.ui_module_abi;
 import aurorahost.module_ui;
 mixin ModuleControls;
-import opencodelite.settings : LiteSettings, loadSettings, openAiBaseUrl,
-    openAiModel, openCodeBaseUrl, openCodeModel, isOpenAiBaseUrl,
-    isOpenCodeBaseUrl, saveSettings;
+import opencodelite.settings;
+import std.file : isDir, exists;
 import std.json : JSONType, JSONValue, parseJSON;
-import std.path : baseName;
-import std.string : fromStringz, split, splitLines, strip, toStringz;
+import std.path : baseName, isAbsolute;
+import std.string : fromStringz, indexOf, split, splitLines, strip, toStringz;
 
 private enum int ButtonMode = 0;
 private enum int SettingsMode = 1;
@@ -32,7 +31,10 @@ private __gshared bool keySet;
 private __gshared bool thinkingOn;
 private __gshared bool toolsOn;
 private __gshared bool allowWrites;
-private __gshared bool planOn;
+private __gshared bool planOn, commandsOn, keylessLocal;
+private __gshared LiteSettings original;
+private __gshared string feedback;
+private __gshared bool clearOnSave;
 private __gshared string[] recent;
 private __gshared string[] profiles;
 
@@ -45,11 +47,12 @@ private void loadForm()
     values[FieldModel] = settings.model;
     values[FieldWorkspace] = settings.workspace;
     values[FieldKey] = "";
-    keySet = settings.apiKey.length > 0;
-    if (isOpenCodeBaseUrl(settings.baseUrl))
-        keySet = settings.openCodeKey.length > 0;
-    else if (isOpenAiBaseUrl(settings.baseUrl))
-        keySet = settings.openAiKey.length > 0;
+    original = settings;
+    feedback = "";
+    clearOnSave = false;
+    keySet = settings.apiKey.length != 0;
+    commandsOn = settings.commandsOn;
+    keylessLocal = settings.keylessLocal;
     thinkingOn = settings.thinkingOn;
     toolsOn = settings.toolsOn;
     allowWrites = settings.allowWrites;
@@ -71,43 +74,87 @@ private void loadForm()
     values[FieldProfile] = "";
 }
 
+private bool dirty()
+{
+    return values[FieldBase].strip != original.baseUrl ||
+        values[FieldModel].strip != original.model ||
+        values[FieldWorkspace].strip != original.workspace ||
+        values[FieldKey].strip.length || clearOnSave ||
+        thinkingOn != original.thinkingOn || toolsOn != original.toolsOn ||
+        commandsOn != original.commandsOn || planOn != original.planOn ||
+        allowWrites != original.allowWrites || keylessLocal != original.keylessLocal;
+}
+
+private void selectBase(string base, string model)
+{
+    values[FieldBase] = base;
+    values[FieldModel] = model;
+    values[FieldKey] = "";
+    keySet = providerKey(original, base).length != 0;
+    clearOnSave = false;
+    feedback = "";
+    focus = FieldBase;
+    keylessLocal = isLoopback(base);
+}
+
+private void workspaceEdited()
+{
+    // Permission toggles refer to the current project. A different root
+    // always starts with reads, even when selected via a recent folder.
+    allowWrites = commandsOn = false;
+}
+
+export extern(C) void aurora_ui_module_folder_selected(const(char)* path)
+{
+    if (path is null || mode != SettingsMode) return;
+    const selected = fromStringz(path).idup;
+    if (values[FieldWorkspace] != selected) workspaceEdited();
+    values[FieldWorkspace] = selected;
+    focus = FieldWorkspace;
+    editor.reset();
+    feedback = "";
+}
+
 private void save()
 {
+    if (!dirty()) return;
     auto settings = loadSettings();
     const base = values[FieldBase].strip;
-    if (base != settings.baseUrl)
-        settings.apiKey = isOpenCodeBaseUrl(base) ? settings.openCodeKey :
-            isOpenAiBaseUrl(base) ? settings.openAiKey : "";
-    settings.baseUrl = base;
-    settings.model = values[FieldModel].strip;
-    settings.workspace = values[FieldWorkspace].strip;
-    if (values[FieldKey].strip.length > 0)
+    const model = values[FieldModel].strip;
+    const workspace = values[FieldWorkspace].strip;
+    ProviderUrl url;
+    if (!parseProviderUrl(base, url) || !model.length)
     {
-        settings.apiKey = values[FieldKey].strip;
-        if (isOpenCodeBaseUrl(settings.baseUrl))
-            settings.openCodeKey = values[FieldKey].strip;
-        else if (isOpenAiBaseUrl(settings.baseUrl))
-            settings.openAiKey = values[FieldKey].strip;
+        feedback = "Enter an HTTP(S) base URL and a model.";
+        return;
     }
+    if (!validApiKey(values[FieldKey].strip))
+    {
+        feedback = "Check the API key for spaces or line breaks.";
+        return;
+    }
+    if (workspace.length && workspace != original.workspace &&
+        (!isAbsolute(workspace) || !exists(workspace) || !isDir(workspace)))
+    {
+        feedback = "Choose an existing folder for the workspace.";
+        return;
+    }
+    const key = values[FieldKey].strip;
+    settings.apiKey = key.length ? key : clearOnSave ? "" : providerKey(settings, base);
+    settings.baseUrl = base;
+    settings.model = model;
+    settings.keylessLocal = keylessLocal && isLoopback(base);
+    rememberProvider(settings);
+    rememberWorkspace(settings, workspace);
     settings.thinkingOn = thinkingOn;
     settings.toolsOn = toolsOn;
     settings.allowWrites = allowWrites;
+    settings.commandsOn = commandsOn;
     settings.planOn = planOn;
-    saveSettings(settings);
+    try saveSettings(settings);
+    catch (Exception) { feedback = "Could not save settings. Try again."; return; }
     dispatch("settings-changed");
     closePopup();
-}
-
-private void clearKey()
-{
-    auto settings = loadSettings();
-    settings.apiKey = "";
-    if (isOpenCodeBaseUrl(settings.baseUrl)) settings.openCodeKey = "";
-    if (isOpenAiBaseUrl(settings.baseUrl)) settings.openAiKey = "";
-    saveSettings(settings);
-    keySet = false;
-    values[FieldKey] = "";
-    dispatch("settings-changed");
 }
 
 private void saveProfile()
@@ -115,8 +162,13 @@ private void saveProfile()
     const name = values[FieldProfile].strip;
     const base = values[FieldBase].strip;
     const model = values[FieldModel].strip;
-    if (name.length == 0 || base.length == 0 || model.length == 0)
+    ProviderUrl url;
+    if (!name.length || !parseProviderUrl(base, url) || !model.length ||
+        name.indexOf('|') >= 0 || model.indexOf('|') >= 0)
+    {
+        feedback = "Enter a profile name, base URL and model.";
         return;
+    }
     auto settings = loadSettings();
     string[] lines;
     lines ~= name ~ "|" ~ base ~ "|" ~ model;
@@ -136,6 +188,7 @@ private void saveProfile()
     settings.providerProfiles = combined;
     saveSettings(settings);
     profiles = lines;
+    feedback = "Saved the model and URL as a profile.";
     values[FieldProfile] = "";
     dispatch("settings-changed");
 }
@@ -156,7 +209,7 @@ private void drawField(CanvasApi* canvas, int x, int y, int width, int field,
                 color("$railSelection", 0xff302c4a));
         shown = editor.display(value, secret);
     }
-    shown = fitText(canvas, shown, width - 16, 12, active);
+    shown = fitText(canvas, shown, width - 16, 12, active || field == FieldWorkspace);
     if (shown.length == 0)
         shown = field == FieldKey && keySet ? "Key set — blank keeps it" :
             field == FieldWorkspace ? "Folder for read/write tools" : "";
@@ -170,17 +223,20 @@ private void drawField(CanvasApi* canvas, int x, int y, int width, int field,
 private void drawToggle(CanvasApi* canvas, int y, int kind, bool value,
     string label)
 {
-    const x = 18;
+    const x = kind == 22 || kind == 24 || kind == 25 ? 226 : 18;
+    const enabled = (kind != 22 && kind != 24) ||
+        (!planOn && toolsOn && values[FieldWorkspace].strip.length);
     canvas.roundedRect(canvas.context, x, y + 2, 18, 18, 5,
-        value ? color("$accent", 0xff4f8cff)
+        value && enabled ? color("$accentStrong", 0xff6555d9)
               : color("$canvas", 0xff0f1117),
         color("$border", 0xff3a3a45), 1);
-    if (value)
+    if (value && enabled)
         text(canvas, x, y + 2, 18, 18, "✓",
             color("$white", 0xffffffff), 12, ModuleAlignment.center);
-    text(canvas, x + 28, y, 240, 22, label,
-        color("$text", 0xffe8ecf4), 12, ModuleAlignment.left);
-    addHit(kind, x, y, 280, 22);
+    text(canvas, x + 26, y, 170, 22, label,
+        enabled ? color("$text", 0xffe8ecf4) : color("$faint", 0xff9598b0),
+        12, ModuleAlignment.left);
+    if (enabled) addHit(kind, x, y, 194, 22);
 }
 
 private void drawButton(CanvasApi* canvas, int x, int y, int width, int height,
@@ -221,6 +277,8 @@ export extern(C) void aurora_ui_module_popup_reset()
     recent = null;
     profiles = null;
     keySet = false;
+    original = LiteSettings.init;
+    feedback = "";
     hover = Hit.init;
     hits = null;
 }
@@ -274,8 +332,16 @@ export extern(C) void aurora_ui_module_paint(const(CanvasApi)* api,
         canvas.roundedRect(canvas.context, 0, 0, width, height, 8,
             hover.kind == 1 ? color("$buttonHover", 0xff303345) : color("$panelRaised", 0xff151b25),
             color("$border", 0xff3a3a45), 1);
-        text(canvas, 8, 0, width - 16, height, "Settings",
-            color("$text", 0xffe8ecf4), 12, ModuleAlignment.center);
+        const ink = color("$text", 0xffe8e8ec);
+        const cy = height / 2;
+        canvas.fillRect(canvas.context, 8, cy - 1, 21, 2, ink);
+        canvas.fillRect(canvas.context, 17, cy - 10, 2, 20, ink);
+        canvas.roundedRect(canvas.context, 11, cy - 7, 14, 14, 7,
+            color("$panel", 0xff1c1c23), ink, 2);
+        canvas.roundedRect(canvas.context, 16, cy - 2, 4, 4, 2,
+            color("$accent", 0xff8b7cf6), ink, 0);
+        text(canvas, 34, 0, width - 37, height, "Settings",
+            ink, 13, ModuleAlignment.left);
         addHit(1, 0, 0, width, height);
         return;
     }
@@ -285,11 +351,14 @@ export extern(C) void aurora_ui_module_paint(const(CanvasApi)* api,
     text(canvas, 18, 14, width - 36, 24, "Connection",
         color("$text", 0xffe8ecf4), 18, ModuleAlignment.left);
     text(canvas, 18, 40, width - 36, 20,
-        "Use any OpenAI-compatible endpoint. The key stays local.",
+        "Choose a provider or enter an OpenAI-compatible endpoint.",
         color("$muted", 0xff8b94a7), 11, ModuleAlignment.left);
 
-    drawButton(canvas, 18, 68, 96, 30, 2, "OpenCode", false);
-    drawButton(canvas, 122, 68, 96, 30, 3, "OpenAI", false);
+    const base = values[FieldBase].strip;
+    drawButton(canvas, 18, 68, 98, 30, 2, "OpenCode", isOpenCodeBaseUrl(base));
+    drawButton(canvas, 122, 68, 98, 30, 3, "OpenAI", isOpenAiBaseUrl(base));
+    drawButton(canvas, 226, 68, 116, 30, 4, "CommandCode", isCommandCodeBaseUrl(base));
+    drawButton(canvas, 348, 68, 74, 30, 5, "Local", isLoopback(base));
 
     text(canvas, 18, 106, width - 36, 18, "Base URL",
         color("$muted", 0xff8b94a7), 11, ModuleAlignment.left);
@@ -306,16 +375,30 @@ export extern(C) void aurora_ui_module_paint(const(CanvasApi)* api,
     drawButton(canvas, width - 88, 240, 70, 32, 60, "Browse", false);
     text(canvas, 18, 280, width - 36, 18, "API key",
         color("$muted", 0xff8b94a7), 11, ModuleAlignment.left);
-    drawField(canvas, 18, 298, width - 36, FieldKey, values[FieldKey], true);
-    if (!keySet)
-        text(canvas, 18, 334, width - 36, 18,
-            "No API key — enter one to connect",
-            color("$faint", 0xff5f6878), 11, ModuleAlignment.left);
+    const canImport = (isOpenCodeBaseUrl(base) || isCommandCodeBaseUrl(base)) && !keySet;
+    drawField(canvas, 18, 298, width - (canImport ? 152 : 36), FieldKey, values[FieldKey], true);
+    if (canImport)
+        drawButton(canvas, width - 126, 298, 108, 32, 6, "Use Pro key", false);
+    const note = feedback.length ? feedback : clearOnSave && !values[FieldKey].length ?
+        "Save to clear the key for this provider." :
+        isLoopback(base) && keylessLocal ? "Local server • key optional" :
+        !keySet && !values[FieldKey].length ? "Add a key to send messages." :
+        "The key is only used for the selected provider.";
+    text(canvas, 18, 334, width - 36, 18, fitText(canvas, note, width - 36, 11),
+        color("$muted", 0xffacafc3), 11, ModuleAlignment.left);
 
     drawToggle(canvas, 360, 20, thinkingOn, "Thinking");
     drawToggle(canvas, 386, 21, toolsOn, "Workspace tools");
-    drawToggle(canvas, 412, 22, allowWrites, "Allow writes");
-    drawToggle(canvas, 438, 23, planOn, "Plan mode");
+    drawToggle(canvas, 412, 23, planOn, "Plan mode");
+    drawToggle(canvas, 360, 22, allowWrites, "Allow edits");
+    drawToggle(canvas, 386, 24, commandsOn, "Allow commands");
+    if (isLoopback(base)) drawToggle(canvas, 412, 25, keylessLocal, "Allow without key");
+    text(canvas, 18, 439, width - 36, 20, planOn ?
+        "Plan is read-only. Turn it off to request edits or commands." :
+        !toolsOn || !values[FieldWorkspace].strip.length ?
+        "Choose a workspace and enable tools to request edits or commands." :
+        "Each edit and command needs your approval.",
+        color("$muted", 0xffacafc3), 11, ModuleAlignment.left);
 
     text(canvas, 18, 468, width - 36, 16, "Provider profile",
         color("$faint", 0xff5f6878), 10, ModuleAlignment.left);
@@ -345,9 +428,18 @@ export extern(C) void aurora_ui_module_paint(const(CanvasApi)* api,
             30 + cast(int) index, baseName(path), false, path);
     }
 
-    drawButton(canvas, 18, height - 42, 88, 30, 41, "Clear key", false);
+    if (keySet || values[FieldKey].length)
+        drawButton(canvas, 18, height - 42, 88, 30, 41, "Clear key", false);
     drawButton(canvas, width - 160, height - 42, 64, 30, 42, "Close", false);
-    drawButton(canvas, width - 88, height - 42, 70, 30, 43, "Save", true);
+    if (dirty())
+    {
+        text(canvas, 118, height - 42, 140, 30, "Unsaved changes",
+            color("$apricot", 0xfff0b78c), 11, ModuleAlignment.left);
+        drawButton(canvas, width - 88, height - 42, 70, 30, 43, "Save", true);
+    }
+    else
+        text(canvas, width - 88, height - 42, 70, 30, "Saved",
+            color("$faint", 0xff9598b0), 12, ModuleAlignment.center);
 }
 
 mixin ModuleInputHandler!handleInput;
@@ -392,12 +484,17 @@ private int handleInput(int kind, int x, int y,
             save();
             return 1;
         }
+        feedback = "";
         const before = values[focus];
         if (!editor.input(values[focus], key, modifiers)) return 0;
+        if (focus == FieldWorkspace && values[focus] != before)
+            workspaceEdited();
         if (focus == FieldBase && values[focus] != before)
         {
-            keySet = false;
+            keySet = providerKey(original, values[FieldBase].strip).length != 0;
             values[FieldKey] = "";
+            clearOnSave = false;
+            keylessLocal = false;
         }
         return 1;
     }
@@ -415,21 +512,18 @@ private int handleInput(int kind, int x, int y,
                         host.popupOpen(cast(void*) host.context,
                             "@exe/settings.dll", 440, 640, "{\"mode\":1}");
                 }
-                else if (hit.kind == 2)
+                else if (hit.kind >= 2 && hit.kind <= 5)
                 {
-                    values[FieldBase] = openCodeBaseUrl;
-                    values[FieldModel] = openCodeModel;
-                    values[FieldKey] = "";
-                    keySet = loadSettings().openCodeKey.length > 0;
-                    focus = FieldBase;
+                    const base = [openCodeBaseUrl, openAiBaseUrl, commandCodeBaseUrl,
+                        localBaseUrl][hit.kind - 2];
+                    selectBase(base, presetModel(original, base));
                 }
-                else if (hit.kind == 3)
+                else if (hit.kind == 6)
                 {
-                    values[FieldBase] = openAiBaseUrl;
-                    values[FieldModel] = openAiModel;
-                    values[FieldKey] = "";
-                    keySet = loadSettings().openAiKey.length > 0;
-                    focus = FieldBase;
+                    const saved = legacyProviderKey(values[FieldBase].strip);
+                    if (saved.length) values[FieldKey] = saved;
+                    feedback = saved.length ? "Key loaded for this provider. Save to use it."
+                        : "No matching saved key found.";
                 }
                 else if (hit.kind == 20)
                     thinkingOn = !thinkingOn;
@@ -439,6 +533,10 @@ private int handleInput(int kind, int x, int y,
                     allowWrites = !allowWrites;
                 else if (hit.kind == 23)
                     planOn = !planOn;
+                else if (hit.kind == 24)
+                    commandsOn = !commandsOn;
+                else if (hit.kind == 25)
+                    keylessLocal = !keylessLocal;
                 else if (hit.kind == 51)
                     saveProfile();
                 else if (hit.kind == 60)
@@ -449,9 +547,8 @@ private int handleInput(int kind, int x, int y,
                         const length = host.chooseFolder(cast(void*) host.context,
                             toStringz(values[FieldWorkspace]), buffer.ptr,
                             cast(int) buffer.length);
-                        if (length > 0)
-                            values[FieldWorkspace] =
-                                buffer[0 .. cast(size_t) length].idup;
+                        if (length > 0 && length < buffer.length)
+                            aurora_ui_module_folder_selected(buffer.ptr);
                     }
                 }
                 else if (hit.kind == 52 || hit.kind == 53)
@@ -462,18 +559,22 @@ private int handleInput(int kind, int x, int y,
                         const fields = profiles[cast(size_t) index].split("|");
                         if (fields.length >= 3)
                         {
-                            values[FieldKey] = "";
-                            keySet = false;
-                            values[FieldBase] = fields[1];
-                            values[FieldModel] = fields[2];
-                            focus = FieldBase;
+                            selectBase(fields[1], fields[2]);
                         }
                     }
                 }
                 else if (hit.kind == 30 || hit.kind == 31)
+                {
+                    if (values[FieldWorkspace] != hit.data) workspaceEdited();
                     values[FieldWorkspace] = hit.data;
+                }
                 else if (hit.kind == 41)
-                    clearKey();
+                {
+                    values[FieldKey] = "";
+                    keySet = false;
+                    clearOnSave = true;
+                    feedback = "";
+                }
                 else if (hit.kind == 42)
                     closePopup();
                 else if (hit.kind == 43)

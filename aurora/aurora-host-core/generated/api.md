@@ -55,6 +55,8 @@
 - `style-presets`
 - `host-components`
 - `ui-modules`
+- `scene-actions`
+- `portable-scene`
 
 ## Window
 
@@ -78,7 +80,7 @@
 | `menu` | no | yes | no | no |
 | `tabs` | no | no | no | no |
 | `separator` | no | no | no | no |
-| `titleBar` | no | yes | no | no |
+| `titleBar` | yes | yes | no | no |
 | `component` | no | no | no | no |
 | `textArea` | no | yes | no | no |
 | `textField` | no | yes | no | no |
@@ -87,14 +89,25 @@
 | `surface` | no | no | no | no |
 | `spacer` | no | no | no | no |
 
+A `titleBar` accepts one optional content widget. Use a `row` to group controls.
+With native window decorations the content appears in a separate row.
+`titleWidth` reserves logical pixels for the caption. Zero allocates two fifths of the available width.
+
 ## Common node fields
 
 - `id`: optional unique string; derived from the node path when omitted
-- `action`: optional button action name; emits an action event instead of the default activation event
+- `action`: Optional name that runs matching scene.actions steps before emitting the action event.
 - `preset`: optional named style from scene.design.styles; fills only properties the node leaves unset
 - `events`: optional canvas/surface events (pointer, key, tick) or editor events (change, cursor)
 - `tickHz`: optional canvas tick rate from 1 to 240; defaults to 0 (disabled)
 - `tooltip`: optional plain-text hover hint; shown after a short dwell and hidden by popups or pointer exit
+
+## Scene actions
+
+`actions` maps action names to ordered arrays of steps. Each step names a
+`command` and target `node`. Use `setText` with `text` or `from`, `setVisible`
+with `visible`, `setEnabled` with `enabled`, `toggleVisible` or `focus`.
+Steps run locally before the normal action callback and event.
 
 ## Commands
 
@@ -113,7 +126,9 @@ Transport: stdin/stdout JSON lines; launch --run <scene> --control
 | Command | Meaning |
 |---|---|
 | `ping` | Liveness check. |
-| `status` | Window size, renderer, and node count. |
+| `status` | Window size, renderer, rendererPending, node count, scenePath, sceneGeneration, sceneChecks and reloadError. |
+| `frameStats` | Cumulative native ticks, compositor builds, Vulkan uploads and frames, pending-presentation reason and VkResult, renderer fallback reason, and latest frame phase timings. Diagnostics only; not display scanout timing. |
+| `probePresentationPause` | Diagnostic only: make this host's own presentation source non-drawable for milliseconds (1000..10000), then restore it automatically. Used by the isolated real-WSI backpressure test. |
 | `tree` | List node IDs, types, and text. |
 | `setText` | Set label, button, or editor text by node ID; notify:false suppresses editor change events. |
 | `getText` | Read text from a text-editor node by ID. |
@@ -126,8 +141,8 @@ Transport: stdin/stdout JSON lines; launch --run <scene> --control
 | `setTick` | Set a canvas tick rate by node ID. |
 | `setTabs` | Replace the tab list on a tabs node by node ID. |
 | `setChrome` | Update button style, icon, active state, text color, or font size by node ID. |
-| `moduleState` | Report a UI module node's generation and exported JSON state. |
-| `moduleReload` | Load the next UI module generation from its source path; the window stays open. |
+| `moduleState` | Report a UI module's generation, exported state, preparation and activation timings, file reuse and optional popup bounds. |
+| `moduleReload` | Prepare a private module image in the background and reply after UI-thread activation or rejection. |
 | `setIcon` | Replace the live window, taskbar, and alt-tab icon from a base64 Windows ICO; the host owns the materialized cache. |
 | `setMenu` | Replace a menu node's popup items, including checked and enabled state. |
 | `getBounds` | Return a node's global rectangle. |
@@ -139,10 +154,10 @@ Transport: stdin/stdout JSON lines; launch --run <scene> --control
 | `menuState` | Report the open popup menu rectangle, item geometry, and item state. |
 | `menuClick` | Click a popup menu item by index and verify that the popup closed. |
 | `pointer` | Inject a pointer event into a canvas or surface. |
-| `key` | Inject a keyboard event into a canvas or surface. |
+| `key` | Route a keyboard event to a canvas or surface, or omit node to exercise window shortcuts and focus. |
 | `inputmap` | Report key, modifier, mouse-button, and event-kind codes used by the shared surface. |
 | `surface` | Report surface mapping, frame sequence, input ring position, coalescing/drop counters, and frame freshness. |
-| `fileDialog` | Open Aurora's generic open/save file dialog and return a path. |
+| `fileDialog` | Open a file or save dialog. In open mode selectFolders can request a directory. |
 | `click` | Activate a button by node ID. |
 | `screenshot` | Save the current surface as a PPM. |
 | `close` | Close the host window. |

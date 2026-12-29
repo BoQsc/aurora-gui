@@ -109,20 +109,22 @@ def main() -> int:
         conv = request(port, {"id": 2, "command": "getBounds",
                               "node": "conversation-widget"})["rect"]
         width, height = int(conv["width"]), int(conv["height"])
-        block = min(720, max(240, width - 48))
-        left = (width - block) // 2
-        button_width = max(120, (block - 24) // 3)
-        top = max(24, (height - 160) // 2)
-        px = int(conv["x"]) + left + button_width // 2
-        py = int(conv["y"]) + top + 88 + 33
+        # Developer and portable builds have different starter widths.
+        # Find the first real button using its hover cursor.
+        py = int(conv["y"]) + (height - 224) // 2 + 146 + 17
+        for offset in range(24, width // 2, 24):
+            px = int(conv["x"]) + offset
+            request(port, {"id": 3, "command": "uiMove", "x": px, "y": py})
+            if request(port, {"id": 4, "command": "status"}).get("cursor") == 1:
+                break
         request(port, {"id": 3, "command": "uiMove", "x": px, "y": py})
         time.sleep(0.1)
         cursor = request(port, {"id": 4, "command": "status"}).get("cursor")
         if cursor != 1:
             raise RuntimeError(f"empty-state starter cursor is not hand: {cursor}")
         request(port, {"id": 5, "command": "uiClick", "x": px, "y": py})
-        wait_text(port, "lite-input", "Explain this code")
-        wait_text(port, "app-status", "Starter prompt ready")
+        wait_text(port, "lite-input", "Search the web ")
+        wait_text(port, "app-status", "Enable Tools for web search · each lookup needs approval")
         # settings-open uses LiteView.activate, which the live plugin must bridge.
         response = request(port, {"id": 6, "command": "trigger",
                                   "node": "workspace-action",

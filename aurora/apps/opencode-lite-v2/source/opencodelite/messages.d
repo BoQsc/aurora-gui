@@ -1,5 +1,36 @@
 module opencodelite.messages;
 
+struct Attachment
+{
+    string id;
+    string name;
+    string mime;
+    int bytes;
+}
+
+struct QueuedPrompt
+{
+    string id;
+    string text;
+    Attachment[] attachments;
+}
+
+struct PlanItem
+{
+    string step;
+    string status;
+}
+
+struct ToolActivity
+{
+    string name;
+    string label;
+    string detail;
+    string result;
+    int elapsedMs;
+    bool failed;
+}
+
 /// One stored turn. Content is the raw Markdown the user/model produced.
 struct LiteMessage
 {
@@ -10,6 +41,18 @@ struct LiteMessage
     string reasoning;
     string status;     // streaming, done, failed, stopped
     string error;      // provider/detail text for failed turns
+    ToolActivity[] activity;
+    Attachment[] attachments;
+    int promptTokens;
+    int completionTokens;
+    int totalTokens;
+    int elapsedMs;
+    int historyStart = -1;
+    bool compacted;
+    // The last request is the size of the context. The entire turn can
+    // contain several billable requests when the model uses tools.
+    int contextTokens;
+    string usageProvider;
 }
 
 struct ChatMessage

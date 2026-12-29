@@ -13,7 +13,7 @@ from pathlib import Path
 APP = Path(__file__).resolve().parents[1]
 HOST = Path(os.environ.get("AURORA_LITE_TEST_HOST",
                           str(APP / "build" / "aurora-opencode-lite-v2-host.exe")))
-SCENE = APP / "assets" / "lite.scene.json"
+SCENE = Path(os.environ.get("AURORA_LITE_TEST_SCENE", APP / "assets" / "lite.scene.json"))
 
 
 def request(port: int, payload: dict) -> dict:
@@ -34,6 +34,20 @@ def request(port: int, payload: dict) -> dict:
     raise RuntimeError("host closed the control connection")
 
 
+def wait_for_renderer(port: int, timeout=8) -> dict:
+    """Wait for the asynchronous handoff, never accept a software fallback."""
+    deadline = time.monotonic() + timeout
+    while True:
+        status = request(port, {"command": "status"})
+        if not status.get("rendererPending"):
+            if status["renderer"] != "Vulkan" or status.get("rendererFallbackReason"):
+                raise RuntimeError(f"Vulkan did not start: {status}")
+            return status
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Vulkan startup did not complete: {status}")
+        time.sleep(.025)
+
+
 def main() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -50,7 +64,7 @@ def main() -> int:
     host = subprocess.Popen(
         [str(HOST), "--scene", str(SCENE), "--state-dir", str(state),
          "--no-single-instance", "--instance-group", "frame-trace",
-         "--no-activate", "--embedded-controller", "--no-plugin",
+         "--no-activate", "--start-minimized", "--embedded-controller", "--no-plugin",
          "--control-port", str(port), "--allow-termination"],
         cwd=str(APP), env=env, stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE, text=True)
@@ -64,13 +78,9 @@ def main() -> int:
                 time.sleep(0.05)
         else:
             raise RuntimeError("control port did not open")
-        time.sleep(0.3)
-        status = request(port, {"id": 1, "command": "status"})
+        request(port, {"command": "restoreWindow"})
+        status = wait_for_renderer(port)
         renderer = status.get("renderer")
-        if renderer != "Vulkan":
-            raise RuntimeError(
-                "renderer fell back to software: " +
-                str(status.get("rendererFallbackReason", "")))
         before = status["window"]
         titlebar = request(port, {"id": 2, "command": "getBounds",
                                   "node": "app-titlebar"})["rect"]

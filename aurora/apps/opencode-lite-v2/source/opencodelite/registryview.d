@@ -1,10 +1,26 @@
 module opencodelite.registryview;
 
-import aurora : FileDialogMode, FileDialogOptions, Theme,
-    runFileDialogWindow;
+import aurora : FileDialogOptions, showFileDialog;
 import aurorahost.scene : NodeRegistry;
-import opencodelite.controller : LiteView;
+import opencodelite.controller : FilePurpose, LiteView, fileAction;
 import std.json : JSONValue;
+
+// The host owns the callback. A live controller swap while the picker is
+// open must dispatch to the new controller, never into a retired DLL.
+void showPicker(NodeRegistry registry, FilePurpose purpose, string initialPath)
+{
+    FileDialogOptions options;
+    options.title = cast(string) purpose;
+    options.selectFolders = purpose == FilePurpose.workspace;
+    options.acceptLabel = options.selectFolders ? "Choose folder" :
+        purpose == FilePurpose.conversation ? "Import" : "Attach";
+    options.initialPath = initialPath;
+    const action = fileAction(purpose);
+    auto owner = registry.widget("lite-input");
+    if (owner is null) owner = registry.window.root();
+    showFileDialog(owner, options,
+        (path) { registry.dispatchAction("lite-input", action ~ path); });
+}
 
 /// Embedded host view backed directly by the host scene registry.
 final class RegistryLiteView : LiteView
@@ -56,15 +72,10 @@ final class RegistryLiteView : LiteView
         return _registry.setMenuItems(id, JSONValue(items)) >= 0;
     }
 
-    string pickFile(string title, string initialPath)
+    string pickFile(FilePurpose purpose, string initialPath)
     {
-        FileDialogOptions options;
-        options.mode = FileDialogMode.open;
-        options.title = title;
-        options.initialPath = initialPath;
-        string path;
-        return runFileDialogWindow(_registry.window, options, path,
-            Theme.light()) ? path : "";
+        showPicker(_registry, purpose, initialPath);
+        return "";
     }
 
     bool closeHost()

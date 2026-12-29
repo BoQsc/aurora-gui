@@ -188,6 +188,11 @@ private void testEditorClusters()
     assert(editor.cursorIndex == 2);
     assert(editor.onKeyDown(right));
     assert(editor.cursorIndex == 5); // Complete emoji ZWJ cluster.
+    auto backward = keyEvent(Key.left);
+    assert(editor.onKeyDown(backward) && editor.cursorIndex == 2);
+    assert(editor.onKeyDown(backward) && editor.cursorIndex == 0);
+    assert(editor.onKeyDown(right) && editor.cursorIndex == 2);
+    assert(editor.onKeyDown(right) && editor.cursorIndex == 5);
 
     auto backspace = keyEvent(Key.backspace);
     assert(editor.onKeyDown(backspace));

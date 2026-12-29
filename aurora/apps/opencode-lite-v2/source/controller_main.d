@@ -3,7 +3,7 @@ module controller_main;
 import core.sync.mutex : Mutex;
 import core.thread : Thread;
 import core.time : MonoTime, msecs, seconds;
-import opencodelite.controller : LiteController, LiteView;
+import opencodelite.controller : FilePurpose, LiteController, LiteView, fileAction;
 import opencodelite.settings : loadSettings;
 import std.conv : to;
 import std.json : JSONType, JSONValue, parseJSON;
@@ -167,17 +167,16 @@ final class HostLink
         return exchange(payload);
     }
 
-    string fileDialog(string title, string initialPath)
+    void fileDialog(string title, string initialPath, bool folder)
     {
         JSONValue payload;
-        payload["command"] = JSONValue("fileDialog");
+        payload["command"] = JSONValue("showFileDialog");
         payload["mode"] = JSONValue("open");
+        payload["selectFolders"] = folder;
         payload["title"] = JSONValue(title);
         payload["initialPath"] = JSONValue(initialPath);
-        const response = exchange(payload);
-        if (response["accepted"].type == JSONType.true_)
-            return response["path"].str;
-        return "";
+        payload["acceptLabel"] = folder ? "Choose folder" : "Open";
+        exchange(payload);
     }
 
     void setEnabled(string id, bool enabled)
@@ -297,9 +296,23 @@ final class RemoteLiteView : LiteView
         return true;
     }
 
-    string pickFile(string title, string initialPath)
+    private string _selection;
+    string pickFile(FilePurpose purpose, string initialPath)
     {
-        return _link.fileDialog(title, initialPath);
+        if (!_selection.length)
+        {
+            _link.fileDialog(cast(string) purpose, initialPath, purpose == FilePurpose.workspace);
+            _selection = fileAction(purpose);
+        }
+        return "";
+    }
+
+    void fileSelected(LiteController controller, JSONValue event)
+    {
+        const action = _selection;
+        _selection = "";
+        if (action.length && event["accepted"].type == JSONType.true_)
+            controller.handleAction("lite-input", action ~ event["path"].str);
     }
 
     bool closeHost()
@@ -351,6 +364,11 @@ int main(string[] args)
                 if (event.type != JSONType.object)
                     continue;
                 auto kind = "event" in event.object;
+                if (kind !is null && kind.str == "fileDialogResult")
+                {
+                    view.fileSelected(controller, event);
+                    continue;
+                }
                 if (kind is null || kind.str != "action")
                     continue;
                 auto node = "node" in event.object;

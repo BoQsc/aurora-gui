@@ -451,13 +451,13 @@ struct Canvas
     /** Shape text through the shared Unicode/OpenType layout engine. */
     TextLayout layoutText(const(dchar)[] text, int scale = 2,
         FontRole role = FontRole.ui, const(FontFace) font = null,
-        int maxWidth = 0, bool wrap = false)
+        int maxWidth = 0, bool wrap = false, int pixelSize = 0)
     {
         if (_fonts is null) _fonts = FontSystem.sharedInstance();
         TextLayoutOptions options;
         options.role = role;
         options.overrideFace = cast(FontFace) font;
-        options.pixelSize = fontPixelSize(maxInt(1, scale));
+        options.pixelSize = pixelSize > 0 ? pixelSize : fontPixelSize(maxInt(1, scale));
         options.maxWidth = maxWidth;
         options.wrap = wrap;
         return !wrap && maxWidth == 0 ?
@@ -785,19 +785,20 @@ struct Canvas
     void drawTextInRect(Rect rect, const(dchar)[] text, Color color, int scale = 2,
         HorizontalAlign horizontal = HorizontalAlign.left,
         VerticalAlign vertical = VerticalAlign.middle,
-        bool ellipsis = true, FontRole role = FontRole.ui, const(FontFace) font = null)
+        bool ellipsis = true, FontRole role = FontRole.ui, const(FontFace) font = null,
+        int pixelSize = 0)
     {
         scale = maxInt(1, scale);
         const(dchar)[] rendered = text;
-        auto layout = layoutText(rendered, scale, role, font, 0, false);
+        auto layout = layoutText(rendered, scale, role, font, 0, false, pixelSize);
         if (ellipsis && layout.width > rect.width)
         {
             immutable(dchar)[] dots = "..."d;
-            auto dotsLayout = layoutText(dots, scale, role, font, 0, false);
+            auto dotsLayout = layoutText(dots, scale, role, font, 0, false, pixelSize);
             if (dotsLayout.width > rect.width)
             {
                 rendered.length = 0;
-                layout = layoutText(rendered, scale, role, font, 0, false);
+                layout = layoutText(rendered, scale, role, font, 0, false, pixelSize);
             }
             else
             {
@@ -826,7 +827,7 @@ struct Canvas
                 {
                     boundary = previousGraphemeBoundary(rendered, boundary);
                     rendered = rendered[0 .. boundary] ~ dots;
-                    layout = layoutText(rendered, scale, role, font, 0, false);
+                    layout = layoutText(rendered, scale, role, font, 0, false, pixelSize);
                 }
                 else
                 {

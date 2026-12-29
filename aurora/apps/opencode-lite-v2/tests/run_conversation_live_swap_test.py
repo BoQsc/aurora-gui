@@ -194,12 +194,13 @@ def main() -> int:
     host = subprocess.Popen(
         [str(HOST), "--scene", str(SCENE), "--state-dir", str(state),
          "--no-single-instance", "--instance-group", "live-swap",
-         "--no-activate", "--embedded-controller", "--no-plugin",
+         "--no-activate", "--start-minimized", "--embedded-controller", "--no-plugin",
          "--control-port", str(port), "--allow-termination"],
         cwd=str(APP), env=env, stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE, text=True)
     try:
         wait_ready(port)
+        request(port, {"command": "restoreWindow"})
         first = wait_generation(port, 1)
         first_scroll = json.loads(first.get("state", "{}")).get("scroll")
         request(port, {"id": 2, "command": "screenshot", "path": str(before)})

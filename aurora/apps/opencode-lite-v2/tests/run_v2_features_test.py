@@ -13,7 +13,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1]
-HOST = APP / "build" / "aurora-opencode-lite-v2-host.exe"
+HOST = Path(os.environ.get("AURORA_LITE_TEST_HOST",
+                          str(APP / "build" / "aurora-opencode-lite-v2-host.exe")))
 SCENE = APP / "assets" / "lite.scene.json"
 TITLE = "Aurora Lite Features Test"
 PORT = 18824
@@ -272,7 +273,7 @@ def main() -> int:
                      node="new-session", action="session-new")
             texts, buffer = wait_for_text(sock, buffer, ids,
                                           "session-title", "New chat")
-            if "2 conversations" not in texts.get("session-count", ""):
+            if "2 project chats" not in texts.get("session-count", ""):
                 raise RuntimeError("new session was not added")
             exchange(sock, buffer, ids, "setText",
                      node="lite-input", text="draft for new")
@@ -395,7 +396,15 @@ def main() -> int:
             exchange(sock, buffer, ids, "trigger",
                      node="new-session", action="session-new")
             wait_for_text(sock, buffer, ids, "session-title", "New chat")
-            b_id = sessions_document(state)["activeId"]
+            # A scanner can briefly deny a Windows rename. Wait for the
+            # controller's pending save before reading the new ID off disk.
+            deadline = time.monotonic() + 4
+            b_id = first_id
+            while b_id == first_id and time.monotonic() < deadline:
+                b_id = sessions_document(state)["activeId"]
+                if b_id == first_id:
+                    time.sleep(.05)
+            assert b_id != first_id, "New chat did not reach the active session store"
             exchange(sock, buffer, ids, "trigger",
                      node="thinking-toggle", action="toggle-thinking")
             wait_for_text(sock, buffer, ids, "app-status", "Thinking enabled")
@@ -404,7 +413,7 @@ def main() -> int:
             wait_for_text(sock, buffer, ids, "session-title", "New chat")
             exchange(sock, buffer, ids, "trigger",
                      node="new-session", action="session-delete")
-            wait_for_text(sock, buffer, ids, "session-count", "2 conversations")
+            wait_for_text(sock, buffer, ids, "session-count", "2 project chats")
             exchange(sock, buffer, ids, "trigger", node="session-list",
                      action="session-select:" + first_id)
             texts, buffer = wait_for_text(sock, buffer, ids, "thinking-toggle",
@@ -436,7 +445,7 @@ def main() -> int:
             exchange(sock, buffer, ids, "trigger",
                      node="queue", action="queue-prompt")
             wait_for_text(sock, buffer, ids, "app-status",
-                          "Follow-up queued; it will send after this reply")
+                          "Follow-up queued")
             wait_for_text(sock, buffer, ids, "queue", "Queue (1)")
             exchange(sock, buffer, ids, "trigger",
                      node="queue-clear", action="clear-queue")
@@ -520,7 +529,7 @@ def main() -> int:
 
             exchange(sock, buffer, ids, "trigger",
                      node="new-session", action="session-delete")
-            wait_for_text(sock, buffer, ids, "session-count", "1 conversation")
+            wait_for_text(sock, buffer, ids, "session-count", "1 project chat")
             if len(sessions_document(state)["sessions"]) != 1:
                 raise RuntimeError("delete did not remove the active session")
 
@@ -541,16 +550,16 @@ def main() -> int:
             exchange(sock, buffer, ids, "trigger", node="file-menu",
                      action="import-path:" + str(imported_file))
             wait_for_text(sock, buffer, ids, "session-title", "imported")
-            wait_for_text(sock, buffer, ids, "session-count", "2 conversations")
+            wait_for_text(sock, buffer, ids, "session-count", "2 project chats")
             if len(sessions_document(state)["sessions"]) != 2:
                 raise RuntimeError("import did not create a session")
             exchange(sock, buffer, ids, "trigger",
                      node="new-session", action="session-delete")
-            wait_for_text(sock, buffer, ids, "session-count", "1 conversation")
+            wait_for_text(sock, buffer, ids, "session-count", "1 project chat")
 
             exchange(sock, buffer, ids, "trigger",
                      node="file-menu", action="session-delete")
-            wait_for_text(sock, buffer, ids, "session-count", "1 conversation")
+            wait_for_text(sock, buffer, ids, "session-count", "1 project chat")
             wait_for_text(sock, buffer, ids, "session-title", "New chat")
             if len(sessions_document(state)["sessions"]) != 1:
                 raise RuntimeError("deleting the last session did not replace it")
@@ -576,9 +585,11 @@ def main() -> int:
             active = next(session for session in sessions["sessions"]
                           if session["id"] == sessions["activeId"])
             content = active["messages"][-1]["content"]
-            trace = active["messages"][-1].get("reasoning", "")
-            if "Tool · read_file" not in trace or \
-                    "hello-from-tool" not in trace:
+            trace = active["messages"][-1].get("activity", [])
+            if len(trace) != 1 or trace[0]["name"] != "read_file" or \
+                    "hello-from-tool" not in trace[0]["result"] or \
+                    content != "Tool says: hello-from-tool" or \
+                    "Tool · read_file" in active["messages"][-1].get("reasoning", ""):
                 raise RuntimeError(
                     "tool round trip did not render a tool trace and answer")
             persisted = active.get("providerHistory", "")
@@ -587,7 +598,7 @@ def main() -> int:
             original_id = active["id"]
             exchange(sock, buffer, ids, "trigger",
                      node="new-session", action="session-new")
-            wait_for_text(sock, buffer, ids, "session-count", "2 conversations")
+            wait_for_text(sock, buffer, ids, "session-count", "2 project chats")
             exchange(sock, buffer, ids, "trigger", node="session-list",
                      action="session-select:" + original_id)
             wait_for_text(sock, buffer, ids, "session-title", "tool test")

@@ -1241,6 +1241,12 @@ else version (Windows)
                 applyFramelessFrame(_hwnd);
             setStartupBackground(background);
             seedStartupBackground();
+            // A minimized launch has no client area to present. Leave the
+            // first paint pending for WM_SIZE on restore, using its real DPI
+            // and extent. A visible launch always paints before ShowWindow.
+            if (options.parallelRendererStartup && options.startMinimized &&
+                !options.startMaximized && !options.startFullscreen)
+                return false;
 
             // A newly-created Win32 swapchain normally has an image available
             // immediately. Keep retries bounded for low-latency configurations

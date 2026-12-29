@@ -205,14 +205,15 @@ def main() -> int:
 
         def write_scene_text(text: str) -> None:
             document = json.loads(scene_text)
-            node = find_node(document, "session-controls-label")
+            node = find_node(document, "new-session")
             if node is None:
-                raise RuntimeError("scene missing session-controls-label")
-            node["text"] = text
+                raise RuntimeError("scene missing new-session")
+            assert node["component"] == "opencode.control"
+            node["props"]["label"] = text
             scene.write_text(json.dumps(document, indent=2), encoding="utf-8")
 
         write_scene_text("Scene live A")
-        wait_node_text(port, "session-controls-label", "Scene live A")
+        wait_node_text(port, "new-session", "Scene live A")
         wait_node_text(port, "live-status", "live · scene")
         document = json.loads(STATUS.read_text(encoding="utf-8"))
         if document["state"] != "scene":
@@ -223,11 +224,11 @@ def main() -> int:
         document = json.loads(STATUS.read_text(encoding="utf-8"))
         if document["state"] != "scene-error" or not document["error"]:
             raise RuntimeError(f"missing scene error detail: {document}")
-        if node_text(port, "session-controls-label") != "Scene live A":
+        if node_text(port, "new-session") != "Scene live A":
             raise RuntimeError("invalid scene replaced the previous tree")
 
         write_scene_text("Scene live B")
-        wait_node_text(port, "session-controls-label", "Scene live B")
+        wait_node_text(port, "new-session", "Scene live B")
         wait_node_text(port, "live-status", "live · scene")
         if not request(port, {"id": 7, "command": "ping"}).get("ok"):
             raise RuntimeError("host died during scene recovery")

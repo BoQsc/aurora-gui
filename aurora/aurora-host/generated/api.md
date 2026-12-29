@@ -80,7 +80,7 @@
 | `menu` | no | yes | no | no |
 | `tabs` | no | no | no | no |
 | `separator` | no | no | no | no |
-| `titleBar` | no | yes | no | no |
+| `titleBar` | yes | yes | no | no |
 | `component` | no | no | no | no |
 | `textArea` | no | yes | no | no |
 | `textField` | no | yes | no | no |
@@ -88,6 +88,10 @@
 | `image` | no | no | no | no |
 | `surface` | no | no | no | no |
 | `spacer` | no | no | no | no |
+
+A `titleBar` accepts one optional content widget. Use a `row` to group controls.
+With native window decorations the content appears in a separate row.
+`titleWidth` reserves logical pixels for the caption. Zero allocates two fifths of the available width.
 
 ## Common node fields
 
@@ -122,7 +126,7 @@ Transport: stdin/stdout JSON lines; launch --run <scene> --control
 | Command | Meaning |
 |---|---|
 | `ping` | Liveness check. |
-| `status` | Window size, renderer, node count, scenePath, sceneGeneration, sceneChecks and reloadError. |
+| `status` | Window size, renderer, rendererPending, node count, scenePath, sceneGeneration, sceneChecks and reloadError. |
 | `frameStats` | Cumulative native ticks, compositor builds, Vulkan uploads and frames, pending-presentation reason and VkResult, renderer fallback reason, and latest frame phase timings. Diagnostics only; not display scanout timing. |
 | `probePresentationPause` | Diagnostic only: make this host's own presentation source non-drawable for milliseconds (1000..10000), then restore it automatically. Used by the isolated real-WSI backpressure test. |
 | `tree` | List node IDs, types, and text. |
@@ -150,10 +154,10 @@ Transport: stdin/stdout JSON lines; launch --run <scene> --control
 | `menuState` | Report the open popup menu rectangle, item geometry, and item state. |
 | `menuClick` | Click a popup menu item by index and verify that the popup closed. |
 | `pointer` | Inject a pointer event into a canvas or surface. |
-| `key` | Inject a keyboard event into a canvas or surface. |
+| `key` | Route a keyboard event to a canvas or surface, or omit node to exercise window shortcuts and focus. |
 | `inputmap` | Report key, modifier, mouse-button, and event-kind codes used by the shared surface. |
 | `surface` | Report surface mapping, frame sequence, input ring position, coalescing/drop counters, and frame freshness. |
-| `fileDialog` | Open Aurora's generic open/save file dialog and return a path. |
+| `fileDialog` | Open a file or save dialog. In open mode selectFolders can request a directory. |
 | `click` | Activate a button by node ID. |
 | `screenshot` | Save the current surface as a PPM. |
 | `close` | Close the host window. |

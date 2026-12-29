@@ -2,7 +2,8 @@ module opencodelite.pluginloader;
 
 import aurorahost.scene : NodeRegistry;
 import aurorahost.console : errLine;
-import aurora : FileDialogMode, FileDialogOptions, Theme, runFileDialogWindow;
+import opencodelite.controller : FilePurpose;
+import opencodelite.registryview : showPicker;
 import aurorahost.live_library : LiveLibrary, ReloadSource;
 import core.sys.windows.windows : GetCurrentProcessId;
 import std.conv : to;
@@ -10,7 +11,10 @@ import std.file : tempDir;
 import std.json : JSONValue, parseJSON;
 import std.path : buildPath;
 
-import std.string : fromStringz, toStringz;
+import std.string : fromStringz, startsWith, toStringz;
+
+// Keep the pickFile ABI compatible with already running development hosts.
+enum folderDialogPrefix = "folder:";
 
 alias PluginInit = extern(C) int function(LitePluginApi*);
 alias PluginAction = extern(C) void function(const(char)*, const(char)*);
@@ -104,18 +108,16 @@ extern(C) private int pluginPickFile(void* context, const(char)* title,
     auto self = cast(LitePlugin) context;
     try
     {
-        FileDialogOptions options;
-        options.mode = FileDialogMode.open;
-        options.title = fromStringz(title).idup;
-        options.initialPath = fromStringz(initialPath).idup;
-        string path;
-        if (!runFileDialogWindow(self.registry.window, options, path,
-                Theme.light()) || path.length + 1 > capacity)
-            return 0;
-        foreach (index, ch; path)
-            output[index] = ch;
-        output[path.length] = '\0';
-        return 1;
+        auto name = fromStringz(title).idup;
+        if (name.startsWith(folderDialogPrefix)) name = name[folderDialogPrefix.length .. $];
+        import std.traits : EnumMembers;
+        foreach (purpose; EnumMembers!FilePurpose)
+            if (name == cast(string) purpose)
+            {
+                showPicker(self.registry, purpose, fromStringz(initialPath).idup);
+                break;
+            }
+        return 0;
     }
     catch (Exception)
     {
@@ -147,6 +149,7 @@ final class LitePlugin
     private PluginTick _tick;
     private PluginRefresh _refresh;
     private PluginCanReload _canReload;
+    private PluginShutdown _closing;
     string textBuffer;
 
     this(NodeRegistry registry, string path)
@@ -204,6 +207,11 @@ final class LitePlugin
 
     void dispose()
     {
+        if (_closing !is null)
+        {
+            auto call = _module.enter();
+            _closing();
+        }
         registry.onAction = null;
         registry.onService = null;
         registry.onAfterApply = null;
@@ -226,6 +234,7 @@ final class LitePlugin
             auto tick = candidate.symbol!PluginTick("aurora_lite_plugin_tick");
             auto refresh = candidate.symbol!PluginRefresh("aurora_lite_plugin_refresh");
             auto shutdown = candidate.symbol!PluginShutdown("aurora_lite_plugin_shutdown");
+            auto closing = candidate.symbol!PluginShutdown("aurora_lite_plugin_closing");
             auto canReload = candidate.symbol!PluginCanReload("aurora_lite_plugin_can_reload");
             enforce(init !is null && action !is null && tick !is null &&
                 refresh !is null, "controller plugin exports are incomplete");
@@ -239,6 +248,7 @@ final class LitePlugin
             _tick = tick;
             _refresh = refresh;
             _canReload = canReload;
+            _closing = closing;
             _reload.accept(old);
             _lastError = "";
             return true;

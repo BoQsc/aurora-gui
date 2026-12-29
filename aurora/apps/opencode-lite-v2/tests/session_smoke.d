@@ -63,6 +63,9 @@ int main(string[] args)
                 case SessionEventKind.reasoning:
                     break;
                 case SessionEventKind.tool:
+                case SessionEventKind.progress:
+                case SessionEventKind.output:
+                case SessionEventKind.usage:
                     break;
                 case SessionEventKind.approval:
                     break;

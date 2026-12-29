@@ -446,7 +446,15 @@ class ChromeButton : Button
             x += iconSize + gap;
         }
         if (text().length > 0)
-            canvas.drawLayout(Point(x, y), layout, textColor);
+        {
+            if (x + measured.width > width)
+                canvas.drawTextInRect(Rect(x, 0, max(0, width - x - 2), height),
+                    toUTF32(text()), textColor, palette.fontScale,
+                    HorizontalAlign.left, VerticalAlign.middle, true,
+                    FontRole.ui, palette.uiFont, textPixelSize());
+            else
+                canvas.drawLayout(Point(x, y), layout, textColor);
+        }
 
         if (_active && _chromeStyle == ChromeStyle.toolbar)
             canvas.drawLine(Point(3, height - 2),

@@ -3,10 +3,13 @@ module opencodelite.http;
 import core.atomic : atomicLoad, atomicStore;
 import core.sys.windows.winhttp;
 import core.sys.windows.windows : DWORD, ERROR_HANDLE_EOF, GetLastError;
+import aurorahost.text_preview : utf8Prefix;
+import opencodelite.settings : ProviderUrl, parseProviderUrl, isCommandCodeBaseUrl, sessionHeader;
+public import opencodelite.settings : validApiKey;
 import std.algorithm.searching : startsWith;
 import std.conv : to;
 import std.json : JSONType, JSONValue, parseJSON;
-import std.string : indexOf, lastIndexOf, strip, stripRight, toLower;
+import std.string : indexOf, replace, strip, stripRight;
 import std.utf : toUTF16z;
 
 /// Thread-safe cancellation shared by the UI thread and the stream worker.
@@ -30,6 +33,7 @@ struct SseResult
     uint status;
     int events;
     bool canceled;
+    bool complete;
     string error;
 }
 
@@ -37,50 +41,31 @@ struct ModelsResult
 {
     string[] models;
     string error;
+    int[string] limits;
+}
+
+string providerAgent(string base)
+{
+    return isCommandCodeBaseUrl(base)
+        ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " ~
+          "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 AuroraOpenCodeLite/2"
+        : "AuroraOpenCodeLite/2";
 }
 
 alias SseEvent = void delegate(string data);
 
-private struct ParsedUrl
+// Never forward a key, a request body or a session id to a redirect target.
+private bool pinEndpoint(HINTERNET request)
 {
-    bool secure;
-    string host;
-    ushort port;
-    string path;
+    DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    return WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY,
+        &policy, policy.sizeof) != 0;
 }
 
-private ParsedUrl parseUrl(string url)
+string providerError(string message, string key)
 {
-    const schemeEnd = url.indexOf("://");
-    if (schemeEnd < 0)
-        throw new Exception("URL is missing a scheme: " ~ url);
-    const scheme = url[0 .. schemeEnd].toLower;
-    const rest = url[schemeEnd + 3 .. $];
-    const slash = rest.indexOf('/');
-    const authority = slash < 0 ? rest : rest[0 .. slash];
-    if (authority.length == 0 || authority.indexOf('@') >= 0)
-        throw new Exception("unsupported URL authority: " ~ url);
-
-    ParsedUrl parsed;
-    parsed.secure = scheme == "https";
-    if (scheme != "http" && scheme != "https")
-        throw new Exception("unsupported URL scheme: " ~ scheme);
-
-    const colon = authority.lastIndexOf(':');
-    if (colon >= 0)
-    {
-        parsed.host = authority[0 .. colon];
-        parsed.port = to!ushort(authority[colon + 1 .. $]);
-    }
-    else
-    {
-        parsed.host = authority;
-        parsed.port = parsed.secure ? 443 : 80;
-    }
-    parsed.path = slash < 0 ? "/" : rest[slash .. $];
-    if (parsed.host.length == 0)
-        throw new Exception("URL is missing a host: " ~ url);
-    return parsed;
+    if (key.length) message = message.replace(key, "[redacted]");
+    return utf8Prefix(message, 1000);
 }
 
 private string winError(string operation)
@@ -91,15 +76,13 @@ private string winError(string operation)
 /// Fetch an OpenAI-compatible `/models` catalog. This is intentionally a
 /// short-lived synchronous request: the controller process can block briefly
 /// without freezing the host window.
-ModelsResult fetchModels(string baseUrl, string apiKey)
+ModelsResult fetchModels(string baseUrl, string apiKey, string sessionId = "aurora-lite-catalog")
 {
     ModelsResult result;
-    ParsedUrl target;
-    try
-        target = parseUrl(baseUrl.stripRight("/") ~ "/models");
-    catch (Exception error)
+    ProviderUrl target;
+    if (!parseProviderUrl(baseUrl.stripRight("/") ~ "/models", target))
     {
-        result.error = error.msg;
+        result.error = "Check your provider URL and port in Settings.";
         return result;
     }
 
@@ -113,7 +96,7 @@ ModelsResult fetchModels(string baseUrl, string apiKey)
         if (session !is null) WinHttpCloseHandle(session);
     }
 
-    session = WinHttpOpen(toUTF16z("AuroraOpenCodeLiteV2/0.1"),
+    session = WinHttpOpen(toUTF16z(providerAgent(baseUrl)),
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (session is null)
@@ -136,7 +119,12 @@ ModelsResult fetchModels(string baseUrl, string apiKey)
         result.error = winError("WinHttpOpenRequest");
         return result;
     }
-    string headers = "Accept: application/json\r\n";
+    if (!pinEndpoint(request) || !validApiKey(apiKey))
+    {
+        result.error = "Check your provider URL and API key.";
+        return result;
+    }
+    string headers = "Accept: application/json\r\n" ~ sessionHeader(baseUrl, sessionId);
     if (apiKey.length > 0)
         headers ~= "Authorization: Bearer " ~ apiKey ~ "\r\n";
     if (!WinHttpSendRequest(request, toUTF16z(headers), cast(DWORD) -1,
@@ -173,8 +161,7 @@ ModelsResult fetchModels(string baseUrl, string apiKey)
     if (status < 200 || status >= 300)
     {
         result.error = "HTTP status " ~ to!string(status) ~
-            (body.length > 0 ? ": " ~ body[0 ..
-                (body.length > 400 ? 400 : body.length)].strip : "");
+            (body.length > 0 ? ": " ~ utf8Prefix(providerError(body, apiKey), 400).strip : "");
         return result;
     }
     try
@@ -186,13 +173,25 @@ ModelsResult fetchModels(string baseUrl, string apiKey)
                 {
                     if (entry.type != JSONType.object)
                         continue;
-                    if (auto value = "id" in entry.object)
-                        if (value.type == JSONType.string)
-                            result.models ~= value.str;
-                    if (auto value = "name" in entry.object)
-                        if (value.type == JSONType.string &&
-                            result.models.length == 0)
-                            result.models ~= value.str;
+                    string name;
+                    foreach (key; ["id", "name"])
+                        if (auto value = key in entry.object)
+                            if (value.type == JSONType.string && value.str.strip.length)
+                            {
+                                name = value.str.strip;
+                                break;
+                            }
+                    if (!name.length || name in result.limits) continue;
+                    result.models ~= name;
+                    result.limits[name] = 0;
+                    foreach (key; ["context_length", "context_window", "max_context_length"])
+                        if (auto value = key in entry.object)
+                            if (value.type == JSONType.integer && value.integer >= 512 &&
+                                value.integer <= int.max)
+                            {
+                                result.limits[name] = cast(int) value.integer;
+                                break;
+                            }
                 }
         if (result.models.length == 0)
             result.error = "Provider returned no models";
@@ -214,12 +213,10 @@ SseResult streamSse(string url, string headers, string body,
         result.canceled = true;
         return result;
     }
-    ParsedUrl target;
-    try
-        target = parseUrl(url);
-    catch (Exception error)
+    ProviderUrl target;
+    if (!parseProviderUrl(url, target))
     {
-        result.error = error.msg;
+        result.error = "Check your provider URL and port in Settings.";
         return result;
     }
 
@@ -260,6 +257,11 @@ SseResult streamSse(string url, string headers, string body,
         return result;
     }
 
+    if (!pinEndpoint(request))
+    {
+        result.error = winError("WinHttpSetOption");
+        return result;
+    }
     const headerText = toUTF16z(headers);
     if (!WinHttpSendRequest(request, headerText, cast(DWORD) -1,
             body.length == 0 ? null : cast(void*) body.ptr,
@@ -299,18 +301,18 @@ SseResult streamSse(string url, string headers, string body,
         }
         detail = detail.strip;
         if (detail.length > 600)
-            detail = detail[0 .. 600];
+            detail = utf8Prefix(detail, 600);
         result.error = "HTTP status " ~ to!string(status)
             ~ (detail.length > 0 ? ": " ~ detail : "");
         return result;
     }
 
     string pending;
-    bool done;
     bool modeDecided;
     bool jsonMode;
     string jsonBody;
-    while (!done && !cancellation.requested)
+    size_t totalBytes;
+    while (!result.complete && !cancellation.requested)
     {
         ubyte[4096] buffer;
         // A synchronous full-buffer read can hold a short SSE delta until
@@ -333,15 +335,29 @@ SseResult streamSse(string url, string headers, string body,
         }
         if (read == 0)
             break;
+        totalBytes += read;
+        if (totalBytes > 32_000_000)
+        {
+            result.error = "Response exceeds 32 MB.";
+            return result;
+        }
         const chunk = cast(string) buffer[0 .. read];
         if (jsonMode)
         {
             jsonBody ~= chunk;
             if (jsonBody.length > 8_000_000)
-                break;
+            {
+                result.error = "Response exceeds 8 MB";
+                return result;
+            }
             continue;
         }
         pending ~= chunk;
+        if (pending.length > 8_000_000)
+        {
+            result.error = "Stream event exceeds 8 MB";
+            return result;
+        }
         if (!modeDecided)
         {
             size_t lead;
@@ -377,7 +393,7 @@ SseResult streamSse(string url, string headers, string body,
             const data = line[5 .. $].strip;
             if (data == "[DONE]")
             {
-                done = true;
+                result.complete = true;
                 break;
             }
             if (data.length == 0)
@@ -388,91 +404,31 @@ SseResult streamSse(string url, string headers, string body,
             if (cancellation.requested)
             {
                 result.canceled = true;
-                done = true;
                 break;
             }
         }
         if (lineStart != 0)
             pending = pending[lineStart .. $];
     }
-    if (jsonMode && jsonBody.length > 0 && !cancellation.requested)
+    if (!cancellation.requested && !result.error.length && !result.complete)
     {
-        try
+        // A JSON completion has the same choice envelope as SSE, with a
+        // message instead of delta. Decode it once in the session parser.
+        if (jsonMode)
         {
-            const document = parseJSON(jsonBody);
-            JSONValue synthetic;
-            if (document.type == JSONType.object)
-            {
-                if (auto errorField = "error" in document.object)
-                    synthetic["error"] = *errorField;
-                else
-                {
-                    JSONValue delta;
-                    if (auto choicesValue = "choices" in document.object)
-                        if (choicesValue.type == JSONType.array &&
-                            choicesValue.array.length > 0 &&
-                            choicesValue.array[0].type == JSONType.object)
-                        {
-                            if (auto message = "message" in
-                                choicesValue.array[0].object)
-                                if (message.type == JSONType.object)
-                                {
-                                    if (auto value = "content" in
-                                        message.object)
-                                        if (value.type == JSONType.string)
-                                            delta["content"] = value.str;
-                                    string reasoningText;
-                                    if (auto value = "reasoning_content" in
-                                        message.object)
-                                        if (value.type == JSONType.string)
-                                            reasoningText = value.str;
-                                    if (reasoningText.length == 0)
-                                        if (auto aliasValue = "reasoning" in
-                                            message.object)
-                                            if (aliasValue.type ==
-                                                JSONType.string)
-                                                reasoningText = aliasValue.str;
-                                    if (reasoningText.length > 0)
-                                        delta["reasoning_content"] =
-                                            reasoningText;
-                                    if (auto value = "tool_calls" in
-                                        message.object)
-                                        if (value.type == JSONType.array)
-                                        {
-                                            JSONValue[] calls;
-                                            foreach (i, item; value.array)
-                                            {
-                                                if (item.type !=
-                                                    JSONType.object)
-                                                    continue;
-                                                JSONValue call = item;
-                                                if (("index" in call.object)
-                                                        is null)
-                                                    call["index"] =
-                                                        JSONValue(cast(long) i);
-                                                calls ~= call;
-                                            }
-                                            delta["tool_calls"] =
-                                                JSONValue(calls);
-                                        }
-                                }
-                        }
-                    JSONValue choice;
-                    choice["delta"] = delta;
-                    JSONValue[] choices;
-                    choices ~= choice;
-                    synthetic["choices"] = JSONValue(choices);
-                    if (auto usage = "usage" in document.object)
-                        synthetic["usage"] = *usage;
-                }
-            }
             ++result.events;
-            if (onEvent !is null)
-                onEvent(synthetic.toString());
+            if (onEvent !is null) onEvent(jsonBody);
+            result.complete = true;
         }
-        catch (Exception error)
+        else if (pending.startsWith("data:"))
         {
-            result.error = "Could not parse response: " ~ error.msg;
+            const tail = pending[5 .. $].strip;
+            if (tail == "[DONE]") result.complete = true;
+            else if (tail.length)
+            {
+                ++result.events;
+                if (onEvent !is null) onEvent(tail);
+            }
         }
     }
     if (cancellation.requested)

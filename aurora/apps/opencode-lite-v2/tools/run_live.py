@@ -44,6 +44,23 @@ def newest_host() -> pathlib.Path:
     return HOST
 
 
+def promote_staged_host(attempts: int = 40, delay: float = 0.25) -> None:
+    """Promote a newer staged host, retrying brief Windows file locks."""
+    from windows_processes import running_image_at
+    if running_image_at(HOST):
+        return
+    last_error = None
+    for attempt in range(attempts):
+        try:
+            NEXT_HOST.replace(HOST)
+            return
+        except PermissionError as error:
+            last_error = error
+            if attempt + 1 < attempts:
+                time.sleep(delay)
+    raise last_error
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scene", default=str(SCENE))
@@ -75,9 +92,7 @@ def main() -> int:
     # Keep @exe sidecars beside the normal host. Promotion is atomic and
     # happens only at launch, never while attaching to a working window.
     if newest_host() == NEXT_HOST and not host_reachable(port):
-        from windows_processes import running_image_at
-        if not running_image_at(HOST):
-            NEXT_HOST.replace(HOST)
+        promote_staged_host()
     for path in [HOST, PLUGIN, *[APP / "build" / name for name in MODULES]]:
         if not path.is_file():
             print(f"missing live artifact: {path}", file=sys.stderr)

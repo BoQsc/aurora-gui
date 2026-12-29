@@ -1,12 +1,13 @@
 # Lite Redundancy, Usability, Completeness, and Interaction Plan
 
-Status: **planning complete; Phase 0 plus message context actions, code-block copy menu, session duplication/pinning/archiving, structured tool history, model metadata, searchable Commands palette, hover tooltips, connection busy/latency, settings dirty state, and the first UI organization pass implemented live**
-Source audited: current `opencode-lite-v2` scene, controller, session/tool engine, settings, and message components.
-Live surface checked: one window, 50 nodes, no helper window.
+This is a historical audit of the earlier 50-node scene. The [current product
+contract](EXPECTATIONS.md) and [quick start](QUICKSTART.md) supersede the
+backlog below. The compact release adds reviewed patches and commands,
+attachments, queued prompts, project switching, plans, model effort, chat
+branches and history management. Desktop automation, subagents and persistent
+terminal sessions remain outside Lite.
 
-This plan is intentionally not an implementation claim. Items become contract work only when promoted into `EXPECTATIONS.md` with an acceptance check.
-
-### Implemented in the current live slice
+### Earlier implementation notes
 
 - R1: connection-card Settings duplicate removed; header + View menu remain.
 - R2: model-menu Test duplicate removed; card + View remain.

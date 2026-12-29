@@ -8,6 +8,7 @@ non-streaming JSON), and the bounded tool-round status.
 from __future__ import annotations
 
 import json
+import os
 import socket
 import struct
 import subprocess
@@ -19,7 +20,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1]
-HOST = APP / "build" / "aurora-opencode-lite-v2-host.exe"
+HOST = Path(os.environ.get("AURORA_LITE_TEST_HOST",
+                          str(APP / "build" / "aurora-opencode-lite-v2-host.exe")))
 SCENE = APP / "assets" / "lite.scene.json"
 
 
@@ -239,6 +241,15 @@ def active_last_message(state: Path):
     return active["messages"][-1]
 
 
+def tool_result(message, name, failed=False):
+    activities = message.get("activity", [])
+    assert len(activities) == 1, activities
+    item = activities[0]
+    assert item["name"] == name and bool(item.get("failed")) == failed, item
+    assert item["result"] and item["result"] not in message["content"]
+    return item["result"]
+
+
 def ppm_to_png(ppm_path: Path, png_path: Path) -> None:
     data = ppm_path.read_bytes()
     if not data.startswith(b"P6"):
@@ -320,7 +331,7 @@ def main() -> int:
          "--start-minimized", "--no-activate", "--embedded-controller",
          "--no-plugin", "--control-port", str(control_port),
          "--allow-termination"],
-        cwd=str(APP), stdout=subprocess.DEVNULL,
+        cwd=str(APP), env=dict(os.environ, AURORA_WEBSEARCH="on"), stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL)
     try:
         wait_for_port(control_port)
@@ -355,12 +366,10 @@ def main() -> int:
                      action="approve-write")
             wait_for_text(sock, buffer, ids, "app-status", "Complete")
             message = active_last_message(state)
-            for wanted in ("Command finished", "Tool · run_command",
-                           "command-ok", "Exit code: 0"):
-                if wanted not in message["content"]:
-                    raise RuntimeError(
-                        f"approved command result missing {wanted!r}: "
-                        f"{message['content'][-400:]!r}")
+            output = tool_result(message, "run_command")
+            assert message["content"] == "Command finished"
+            assert "command-ok" in output and "Exit code: 0" in output, output
+            assert "echo command-ok" in message["activity"][0]["detail"]
 
             # Denied command execution never runs.
             exchange(sock, buffer, ids, "setText", node="lite-input",
@@ -374,7 +383,7 @@ def main() -> int:
             if (workspace / "denied.txt").exists():
                 raise RuntimeError("denied command executed anyway")
             message = active_last_message(state)
-            if "Command denied by user." not in message["content"] or \
+            if "Command denied by user." not in tool_result(message, "run_command", True) or \
                     "Command denied handled" not in message["content"]:
                 raise RuntimeError("denied command result was not reported")
 
@@ -389,7 +398,7 @@ def main() -> int:
             wait_for_text(sock, buffer, ids, "app-status", "Complete",
                           timeout=20)
             message = active_last_message(state)
-            if "Command timed out after 1s." not in message["content"] or \
+            if "Command timed out after 1s." not in tool_result(message, "run_command", True) or \
                     "Timeout handled" not in message["content"]:
                 raise RuntimeError(
                     f"timeout result not reported: {message['content']!r}")
@@ -410,7 +419,7 @@ def main() -> int:
                     encoding="utf-8") != "alpha gamma\n":
                 raise RuntimeError("edit_file did not replace the text")
             message = active_last_message(state)
-            if "Edited note.txt (1 replacement)" not in message["content"]:
+            if "Edited note.txt (1 replacement)" not in tool_result(message, "edit_file"):
                 raise RuntimeError("edit result was not reported")
 
             # Ambiguous edit refuses without approval and leaves file intact.
@@ -423,7 +432,7 @@ def main() -> int:
                     encoding="utf-8") != "dup one dup two\n":
                 raise RuntimeError("ambiguous edit modified the file")
             message = active_last_message(state)
-            if "old_text matched 2 times" not in message["content"]:
+            if "old_text matched 2 times" not in tool_result(message, "edit_file", True):
                 raise RuntimeError("ambiguous edit was not refused")
 
             # Provider compatibility: reasoning alias and non-streaming JSON.
@@ -485,14 +494,15 @@ def main() -> int:
             if (workspace / "blocked.txt").exists():
                 raise RuntimeError("plan mode allowed a workspace write")
             message = active_last_message(state)
-            if "Plan mode is read-only" not in message["content"] or \
+            if "Plan mode is read-only" not in tool_result(message, "write_file", True) or \
                     "Plan blocked handled" not in message["content"]:
                 raise RuntimeError("plan mode refusal was not reported")
             plan_requests = [item for item in MockProvider.requests[request_mark:]
                              if item["prompt"] == "plan blocked write"]
             if len(plan_requests) != 2 or \
                     set(plan_requests[0]["tools"]) != {
-                        "list_files", "read_file", "search_files"}:
+                        "list_files", "read_file", "search_files", "read_plan",
+                        "read_history", "update_plan", "view_image", "websearch", "webfetch"}:
                 raise RuntimeError(
                     f"plan mode advertised unexpected tools: {plan_requests}")
 

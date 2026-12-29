@@ -94,6 +94,7 @@ struct SceneNode
     bool highlightCurrentLine;
     bool readOnly;
     int fontSize;
+    int titleWidth;
     string textAlign;
     bool hasTextColor;
     Color textColor;
@@ -440,6 +441,7 @@ class NodeRegistry
     {
         auto widget = id in _widgets;
         if (widget is null) return false;
+        const preferred = (*widget).layoutHints().preferredWidth;
         if (auto editor = cast(HostTextEditor) *widget)
             editor.setText(text, notify);
         else if (auto editor = cast(TextEditor) *widget)
@@ -450,6 +452,11 @@ class NodeRegistry
             button.setText(text);
         else
             return false;
+        // Labels and buttons remeasure their preferred width on setText.
+        // A clipped caption must stay in its allotted space so a long model
+        // name or progress message cannot push siblings past the right edge.
+        if (id in _allowTextClip)
+            (*widget).layoutHints().preferredWidth = preferred;
         _texts[id] = text;
         _assignedTexts[id] = true;
         return true;
@@ -1379,15 +1386,26 @@ class NodeRegistry
         foreach_reverse (candidate; _order)
         {
             auto tooltip = candidate in _tooltips;
-            if (tooltip is null || (*tooltip).length == 0) continue;
+            const explicitTip = tooltip !is null && (*tooltip).length;
+            if (!explicitTip && !(candidate in _allowTextClip)) continue;
             auto widget = candidate in _widgets;
             if (widget is null || *widget is null) continue;
             if (!(*widget).visible() || !(*widget).enabled() ||
                 !(*widget).hovered()) continue;
+            if (explicitTip) text = *tooltip;
+            else
+            {
+                // Recheck the actual width on hover. A resize can change
+                // whether the current caption needs an overflow hint.
+                import aurorahost.text_preview : previewText;
+                auto label = cast(Label) *widget;
+                if (label is null || !label.textOverflows() || candidate in _quiet) continue;
+                text = previewText(_texts.get(candidate, ""), 80);
+                if (!text.length) continue;
+            }
             const origin = (*widget).globalOrigin();
             const bounds = (*widget).bounds();
             id = candidate;
-            text = *tooltip;
             rect = Rect(origin.x, origin.y, bounds.width, bounds.height);
             return true;
         }
@@ -1421,6 +1439,12 @@ class NodeRegistry
         auto component = cast(ModuleWidget) *widget;
         if (component !is null)
             return component.activate();
+        if (cast(HostTextEditor) *widget !is null || cast(TextEditor) *widget !is null)
+        {
+            if (!(*widget).visible() || !(*widget).enabled()) return false;
+            (*widget).requestFocus();
+            return true;
+        }
         return false;
     }
 
@@ -1758,7 +1782,7 @@ private bool isNodeSpecificField(string type, string name)
             return name == "text" || name == "events" || name == "menu" ||
                 name == "submitAction" || name == "placeholder";
         case "titleBar":
-            return name == "text";
+            return name == "text" || name == "children" || name == "titleWidth";
         case "component":
             return name == "component" || name == "props";
         case "canvas":
@@ -2334,9 +2358,13 @@ private SceneNode parseNode(JSONValue value, ref int count, int depth,
                 node.menuItems = parseMenuItems(*menu, label ~ ".menu");
             break;
         case "titleBar":
-            requireNoChildren(value, label);
             node.text = readString(value, "text", "", label);
             enforce(node.text.length > 0, label ~ ".text is required");
+            node.titleWidth = readRange(value, "titleWidth", 0, 0, 4096, label);
+            node.children = parseChildren(value, count, depth, label, node.id,
+                assetBase);
+            enforce(node.children.length <= 1,
+                label ~ " accepts a single content widget (use a row for multiple controls)");
             break;
         case "component":
             requireNoChildren(value, label);
@@ -3075,7 +3103,6 @@ Widget reconcileWidget(const SceneNode node, NodeRegistry registry,
                 button.layoutHints().preferredWidth = 96;
             if (node.height == 0)
                 button.layoutHints().preferredHeight = 36;
-            applyHints(button, node);
             button.setChromeStyle(parseChromeStyle(node.style));
             button.setChromeIcon(iconForName(node.icon));
             button.setPixelSize(node.fontSize > 0 ? node.fontSize : 0);
@@ -3088,6 +3115,9 @@ Widget reconcileWidget(const SceneNode node, NodeRegistry registry,
                 registry.hasKeyedText(node.id, node.text);
             if (!preserveText)
                 button.setText(node.text);
+            // Text and pixel size remeasure a button. Apply the scene's
+            // explicit dimensions last, just as for menu buttons.
+            applyHints(button, node);
             if (node.action.length > 0)
             {
                 registry.setAction(node.id, node.action);
@@ -3125,7 +3155,7 @@ Widget reconcileWidget(const SceneNode node, NodeRegistry registry,
             }
             button.setChromeStyle(parseChromeStyle(node.style,
                 ChromeStyle.menu));
-            button.setChromeIcon(IconKind.none);
+            button.setChromeIcon(iconForName(node.icon));
             button.setPixelSize(node.fontSize > 0 ? node.fontSize : 0);
             if (node.hasTextColor)
                 button.setTextColor(node.textColor);
@@ -3308,6 +3338,23 @@ Widget reconcileWidget(const SceneNode node, NodeRegistry registry,
         {
             if (registry.decorated)
             {
+                // With a native caption the controls still need an ordinary
+                // toolbar in the client area.
+                if (node.children.length)
+                {
+                    auto row = cast(HBox) existing;
+                    if (row is null)
+                    {
+                        row = new HBox(0, Insets(0));
+                        registry.rememberBaseHints(node.id, row);
+                    }
+                    else registry.resetHints(node.id, row);
+                    applyHints(row, node);
+                    registry.registerNode(node.id, node.type, row, node.text);
+                    reconcileChildWidgets(row, node, registry, previousWidgets,
+                        previousTypes, prepared);
+                    return row;
+                }
                 Spacer spacer = null;
                 const reused = previousType == "titleBar" &&
                     (cast(Spacer) existing) !is null;
@@ -3341,6 +3388,7 @@ Widget reconcileWidget(const SceneNode node, NodeRegistry registry,
                 registry.rememberBaseHints(node.id, bar);
             }
             bar.setTitle(node.text);
+            bar.setTitleWidth(node.titleWidth);
             bar.setShowIcon(true);
             if (registry.iconImage !is null)
                 bar.setIconImage(registry.iconImage);
@@ -3356,6 +3404,10 @@ Widget reconcileWidget(const SceneNode node, NodeRegistry registry,
                 bar.setCornerRadius(node.radius);
             applyHints(bar, node);
             registry.registerNode(node.id, node.type, bar, node.text);
+            auto content = node.children.length ?
+                reconcileWidget(node.children[0], registry, previousWidgets,
+                    previousTypes, prepared) : null;
+            if (bar.content() !is content) bar.setContent(content);
             return bar;
         }
         case "component":
@@ -3380,7 +3432,17 @@ Widget reconcileWidget(const SceneNode node, NodeRegistry registry,
                     node.component, propsText);
             }
             applyHints(widget, node);
-            registry.registerNode(node.id, node.type, widget, node.text);
+            // A component's initial button caption comes from its factory
+            // props. Treat that as authored text so a later props change
+            // cannot be overwritten by the old default at state restore.
+            string authored = node.text;
+            if (auto button = cast(Button) widget)
+            {
+                auto saved = node.id in registry._keyedState;
+                authored = reused && saved !is null && saved.hasText ?
+                    saved.authoredText : toUTF8(button.text());
+            }
+            registry.registerNode(node.id, node.type, widget, authored);
             return widget;
         }
         case "canvas":
@@ -3515,7 +3577,7 @@ Widget reconcileWidget(const SceneNode node, NodeRegistry registry,
 
 GuiWindow createWindow(const Scene scene, NodeRegistry registry,
     bool startMinimized = false, bool startMaximized = false,
-    bool noActivate = false)
+    bool noActivate = false, bool parallelRendererStartup = false)
 {
     WindowOptions options;
     options.title = scene.window.title;
@@ -3530,6 +3592,7 @@ GuiWindow createWindow(const Scene scene, NodeRegistry registry,
     options.startMinimized = startMinimized;
     options.startMaximized = startMaximized;
     options.startNoActivate = noActivate;
+    options.parallelRendererStartup = parallelRendererStartup;
     options.noActivate = noActivate;
     options.darkTitleBar = scene.window.theme == "dark";
     auto iconPath = sceneIconPath(scene.window.iconData);
@@ -3650,7 +3713,12 @@ private void registerTooltips(const SceneNode node, NodeRegistry registry)
 private void collectTextClipPolicy(const SceneNode node, NodeRegistry registry)
 {
     if (node.allowTextClip)
+    {
         registry.markAllowTextClip(node.id);
+        if (node.width > 0 || node.flex > 0)
+            if (auto widget = registry.widget(node.id))
+                widget.layoutHints().preferredWidth = node.width > 0 ? node.width : 0;
+    }
     foreach (child; node.children)
         collectTextClipPolicy(child, registry);
 }

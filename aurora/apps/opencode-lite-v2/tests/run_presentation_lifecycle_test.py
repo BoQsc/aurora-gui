@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 
-from run_frame_trace_test import request, APP
+from run_frame_trace_test import request, APP, SCENE, wait_for_renderer
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -18,7 +18,7 @@ def main():
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     state = tempfile.mkdtemp(prefix="lite-source-lifecycle-")
-    host = subprocess.Popen([str(args.host.resolve()), "--scene", str(APP / "assets/lite.scene.json"),
+    host = subprocess.Popen([str(args.host.resolve()), "--scene", str(SCENE),
         "--state-dir", state, "--instance-group", "source-lifecycle", "--no-single-instance",
         "--no-activate", "--start-minimized", "--embedded-controller", "--no-plugin", "--control-port", str(port),
         "--allow-termination"], cwd=APP, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -31,7 +31,7 @@ def main():
                 time.sleep(.05)
         else:
             raise RuntimeError("fixture did not start")
-        assert status["renderer"] == "Vulkan", status
+        wait_for_renderer(port)
         request(port, {"command": "minimizeWindow"})
         time.sleep(.1)
         request(port, {"command": "restoreWindow"})

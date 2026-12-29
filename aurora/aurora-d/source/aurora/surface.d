@@ -5,16 +5,52 @@ import aurora.types : Rect, Size, clampInt, maxInt, minInt;
 import std.exception : enforce;
 import std.stdio : File;
 
+// Private storage for the temporary Win32 renderer. These pixels are copied
+// synchronously by GDI. No widget, readback or resize proxy borrows them.
+private final class StartupPixels
+{
+    import core.stdc.stdlib : free, realloc;
+    private void* data;
+
+    uint[] resize(size_t width, size_t height)
+    {
+        enforce(height && width <= size_t.max / uint.sizeof / height,
+            "Invalid startup surface dimensions");
+        auto block = realloc(data, width * height * uint.sizeof);
+        enforce(block !is null, "Could not allocate startup pixels");
+        data = block;
+        return (cast(uint*) data)[0 .. width * height];
+    }
+
+    void release() nothrow @nogc { free(data); data = null; }
+    ~this() { release(); }
+}
+
 /** A CPU-side 32-bit ARGB pixel buffer. */
 final class Surface
 {
     private uint[] _pixels;
+    private StartupPixels _startup;
     private int _width;
     private int _height;
 
     this(int width, int height)
     {
         resize(width, height);
+    }
+
+    package(aurora) this(int width, int height, bool temporary)
+    {
+        if (temporary) _startup = new StartupPixels();
+        resize(width, height);
+    }
+
+    package(aurora) void releaseStartupPixels()
+    {
+        if (_startup is null) return;
+        _pixels = null;
+        _width = _height = 0;
+        _startup.release();
     }
 
     int width() const @safe pure nothrow @nogc { return _width; }
@@ -30,9 +66,12 @@ final class Surface
         height = maxInt(1, height);
         if (width == _width && height == _height)
             return;
+        if (_startup !is null)
+            _pixels = _startup.resize(width, height);
+        else
+            _pixels.length = cast(size_t) width * cast(size_t) height;
         _width = width;
         _height = height;
-        _pixels.length = cast(size_t) width * cast(size_t) height;
         clear(Color.rgb(0, 0, 0));
     }
 

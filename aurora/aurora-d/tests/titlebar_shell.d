@@ -23,6 +23,14 @@ void main()
     auto bar = new FramelessWindowTitleBar(window);
     auto preview = new TitleBarSnapPreview();
     bar.setSnapPreview(preview);
+    // Resize preparation renders the attached root at the target bounds.
+    // Exercise an embedded toolbar, as used by compact host captions.
+    bar.setTitle("Aurora");
+    bar.setTitleWidth(180);
+    auto content = new HBox();
+    content.add(new Button("Settings"));
+    bar.setContent(content);
+    window.setRoot(bar);
 
     // Caption maximize uses the monitor work area and restores exact bounds.
     bar.onMaximizeToggle();
@@ -30,6 +38,8 @@ void main()
     assert(native.lastWindowBounds(actual) && actual == workArea);
     assert(bar.maximizedState() && bar.maximized());
     assert(bar.restoredBounds() == restored);
+    assert(bar.titleRect().width == 180);
+    assert(content.bounds() == bar.contentRect());
     bar.onMaximizeToggle();
     assert(native.lastWindowBounds(actual) && actual == restored);
     assert(!bar.maximizedState() && !bar.maximized());

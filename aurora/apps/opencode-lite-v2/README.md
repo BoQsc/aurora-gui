@@ -1,5 +1,7 @@
 # Aurora OpenCode Lite V2
 
+Read the [quick start](QUICKSTART.md) for provider setup, shortcuts, the project workflow and the limits of each permission. The same guide ships inside the portable ZIP.
+
 ## Live showcase
 
 The [Host roadmap](../../HOST-ROADMAP.md) tracks the integration tests and
@@ -9,13 +11,10 @@ once to start Lite or attach a watcher to the existing host. Leave a working
 watcher attached. Scene edits, four UI DLLs and the controller can change in
 place. The current launcher leaves the window running when its watcher exits.
 
-The controller saves the composer after two stable 300 ms samples in the
-plugin and embedded modes. Switching chats also saves the draft immediately.
-During a reply the button becomes Stop. Enter queues one follow-up, and a
-second queued submission stays in the editor. Stop, failure and switching
-return the queued text to the source chat. The updated development host defers
-controller replacement until the current reply finishes. A host executable
-change takes effect when that executable is next launched.
+The controller saves drafts after editing settles and immediately before
+switching chats or closing. Enter sends or queues up to 12 items while busy.
+Stop, failure, a chat switch or a restart pauses pending items in their source
+chat. The development host defers controller replacement during replies.
 
 Use `python -B tools/run_live.py --stage-host` to compile the native loader
 while the current executable is locked. The showcase test selects the newer
@@ -24,54 +23,67 @@ the normal DLLs. Attaching to a running Host leaves its executable untouched.
 
 All four widget DLLs and the controller use Host's
 [retirement contract](../../aurora-host-core/UI-MODULES.md#opting-in-to-safe-unloading).
-The controller waits for reply completion, cancelled workers, model lookups
-and pending saves. UI DLLs remain replaceable throughout a reply.
+The controller waits for reply completion, cancelled workers, model lookups,
+project and usage reads, developer builds and pending saves. UI DLLs remain
+replaceable throughout a reply.
 
 ## Features
 
-V2 is a host-rendered, workspace-enabled OpenCode client:
+Lite is a single-window OpenAI-compatible workspace client. A 48 px project
+selector expands to 150 px for names. The adjacent chat list has a draggable
+divider. The caption groups Commands, Checkpoint, Profile, Settings, Update and
+provider status. A developer checkout also shows Rebuild. The bottom of the
+window holds the chat goal, composer, model, context, reasoning, Tools, Plan
+and send action. A compact menu keeps secondary actions accessible at 980 × 680.
 
-- a real session rail backed by `sessions.json` (create, select, rename,
-  delete, and scroll; no fixed workspace slots)
-- structured user/assistant turns, streaming state, failure detail, and retry
-- a Markdown conversation surface with headings, lists, inline code, fenced
-  code blocks, and proportional prose
-- connection settings for base URL, model, and API key, including a clean
-  first-run key state
-- provider model discovery and a real connection test through the model menu
-- a real tool-calling agent loop with workspace list/read/search/write/edit
-  tools plus approval-gated shell commands
-- Tools and workspace controls plus tool traces and reasoning in the transcript
-- conversation search by title/message content, next-match navigation, import,
-  copy-last-reply, copy-transcript, clear-search, and regenerate actions
-- per-session composer drafts plus model/Thinking memory
-- a visible connection test, queued follow-up count, and guarded empty/no-match/
-  last-session states
-- a searchable Commands palette, provider card and compact status in the header
-- a multiline composer with Enter-to-send and Shift+Enter newline
-- persistent history under `AuroraOpenCodeLiteV2`; legacy `workspace.json`
-  transcripts are migrated once into the session store
-- CLI `status`, `send`, `clear`, `retry`, `screenshot`, and `close` commands
-- process-isolated supervised controller with hidden console
+- Reorder projects, create a sandbox or add a folder. Drag a chat to pin it,
+  move it to another project or attach it to the draft. Search, archive and
+  restore chats. Each chat has a draft, queue, goal and reminder.
+- OpenCode, CommandCode, OpenAI, custom and local endpoints. Discover models,
+  test the connection, choose reasoning effort and inspect provider usage.
+- Streaming Markdown, collapsible thinking and tool output, in-chat Find
+  (Ctrl+F), text selection across messages and code copy. Edit or regenerate
+  in a branch, retry, continue or shorten context.
+- File and screenshot attachments, read-only plans, progress, multi-file
+  patch review, undo, saved checkpoints, command output and verification.
+- Approved web search and page lookup, Markdown export and import,
+  and selected Pro conversation import without executable state.
+- A searchable command palette, an in-app keyboard guide and a CLI.
+  The portable app embeds the controller. Development also supports a
+  reloadable plugin or a supervised external controller.
 
-A complete single-window chat product built from the Aurora v2 host core.
+On the first normal launch Lite can seed its local project list from Pro.
+Pro chat titles come from the local index. Opening a title imports the
+selected conversation into Lite. No Pro file is edited. The two clients can
+work on the same folders. A separate `--state-dir` disables automatic Pro
+lookup. Integration fixtures use `AURORA_LITE_PRO_DIR` to point at a
+disposable catalogue. This override cannot import a provider key.
 
-UI behavior follows [UI-STANDARDS.md](UI-STANDARDS.md): pointer semantics,
+UI behavior follows [UI-STANDARDS.md](UI-STANDARDS.md). Pointer semantics,
 hover/press/focus, popup behavior, spacing, type, contrast, and module-state
 continuity are enforced by the full gate, including real hover-cursor checks.
-Window behavior follows [WINDOW-SYSTEM-EXPECTATIONS.md](WINDOW-SYSTEM-EXPECTATIONS.md):
-exact maximize/restore frames, resize-to-present budgets, drag ownership, and
+Window behavior follows [WINDOW-SYSTEM-EXPECTATIONS.md](WINDOW-SYSTEM-EXPECTATIONS.md).
+Exact maximize/restore frames, resize-to-present budgets, drag ownership and
 renderer requirements are named and measured.
-Window movement is owner-driven; black or pre-drag snapshot frames are forbidden.
+The app controls window movement to prevent black or stale frames.
 
 ## Conversation and session list regression check
 
+Run `python -B tests/run_projects_test.py` for project switching, drag targets,
+title-only Pro indexing, copying a thread, layout persistence and folder
+isolation. `python -B tests/run_compact_workflows_test.py` exercises the full
+conversation, tool review, approval, profile and checkpoint flow against a
+loopback service. `python -B tests/run_large_history_test.py` exercises a
+larger local store. `python -B tests/run_linked_history_test.py --large`
+copies an active branch from 30,001 Pro records into a disposable profile,
+finds text in the last reply and continues with a local test provider.
+
 Build the UI modules, then run `python -B tools/row_layout_test.py`.
 It exercises the actual DLLs with a deterministic 800 × 480 mock canvas,
-counts text measurements, and checks width changes, streaming, scrolling,
+checks that only nearby rows need exact text measurements and covers width changes, streaming, scrolling,
 expanded reasoning, switching sessions, search and incomplete store writes.
 The mock also covers stale background reads, a 12,000-character code line,
-right-click dismissal, palette scrolling and Unicode deletion.
+right-click dismissal, palette scrolling, Unicode selection and deletion.
 
 For a real Vulkan run use
 `python -B tests/run_showcase_test.py --messages 2500 --check-controller --check-popups`
@@ -264,33 +276,38 @@ watcher to that host instead of opening another window:
 python -B tools/run_live.py --watch --control-port 8792
 ```
 
-Lite uses an OpenAI-compatible `/chat/completions` endpoint and a bounded
-workspace tool loop (`list_files`, `read_file`, `search_files`, `write_file`,
-`edit_file`, `run_command`). Writes and edits need the `Writes` toggle and
-Approval; commands need the `Commands` toggle, a workspace, and per-command
-Approve/Deny, with a 1–120s timeout and Stop cancellation. `Plan` is a real
-read-only gate that advertises only list/read/search tools and refuses edits or
-commands. Streaming accepts `reasoning` as an alias for `reasoning_content`,
-surfaces SSE error payloads, and accepts non-streaming JSON chat completions.
-Computer-use, subagents, unattended command execution, attachments, and the
-full Pro orchestration stack remain Pro features. The Tools and workspace path
-controls are user-visible and real.
+Lite uses an OpenAI-compatible `/chat/completions` endpoint with up to 12
+tool rounds per request. With Tools enabled it can read and search a project,
+inspect images, recall earlier turns and maintain a checklist. Web queries
+and page requests require approval. Edits and multi-file patches require
+Writes and a review. Commands and verification require Commands, a project
+folder and approval for each run. They have a 1–120 second timeout. Stop
+cancels a running process tree. Plan blocks file changes and commands.
+
+Lite handles `reasoning`, `reasoning_content`, SSE errors and non-streaming
+JSON chat completions. Desktop automation, subagents, persistent terminals
+and unattended command execution stay outside Lite.
 
 ## Connection settings
 
 Open **Settings** in the header or via Commands. A blank key field keeps
 the saved key for that destination. Changing providers switches keys.
-**Clear key** removes the current key. An isolated state directory never
-inherits a legacy key. Use **Details** for connection testing and model
-filtering. Model discovery and connection tests run in the background.
+**Clear key** removes the current key. On first use the default OpenCode profile can reuse a matching
+legacy key. **Use Pro key** imports a matching OpenCode or CommandCode key.
+An isolated state directory skips legacy lookup. Click the provider status
+in the caption for connection testing and model filtering. Model discovery
+and connection tests run in the background.
 A configured provider is labeled connected only after a successful lookup.
 
 ## Sessions
 
-The controller owns `sessions.json`; the host-side session rail and message
-surface read the same file. Each session has structured messages, so Markdown
-and code render without reparsing a flat transcript. The active session,
-message count, and model are restored on launch. Legacy three-slot
+The controller owns `sessions.json`. The chat list and transcript read the
+same file. Each session has structured messages, so Markdown
+and code render without reparsing a flat transcript. The active session, workspace,
+model for its provider, reasoning effort, Plan mode, goal, reminder and queue are restored
+on launch. The store also maintains an optional inline index. Unopened message
+arrays and provider histories can be copied directly on save. Plain JSON files
+without that index still load. Attachment snapshots live beside the store. Legacy three-slot
 `workspace.json` data is imported only when no session store exists.
 
 The old direct-window `source/app.d`/`LiteShell` path remains only as the
@@ -410,7 +427,7 @@ cursor, focus, restore, or visible window:
 build\aurora-opencode-lite-v2-cli.exe --port 8792 list
 build\aurora-opencode-lite-v2-cli.exe --port 8792 get lite-input
 build\aurora-opencode-lite-v2-cli.exe --port 8792 set lite-input "hello"
-build\aurora-opencode-lite-v2-cli.exe --port 8792 trigger lite-provider-openai preset-openai
+build\aurora-opencode-lite-v2-cli.exe --port 8792 trigger profile-menu preset-openai
 ```
 
 The CLI uses the host control protocol, so it works while the app is minimized
@@ -536,18 +553,20 @@ journal behavior, controller supervision/restart, and a host-painted
 screenshot. It finishes by building the standalone EXE and checking OS-only
 imports, subsystem, icon, size, and startup.
 
-Historical release baseline, before the live showcase changes:
+The standalone executable must fit in 8 MiB and reach a median warm startup
+of at most 350 ms. Lite opts into parallel renderer startup. A temporary
+software renderer can paint while Vulkan initializes. Presentation tests wait
+for initialization to finish and require the expected hardware renderer.
 
-- size: `6,342,755` bytes;
-- imports: `advapi32`, `avrt`, `gdi32`, `kernel32`, `ole32`, `shell32`,
-  `user32`, `winhttp`, `winmm`, `ws2_32`;
-- PE subsystem: `2` (WINDOWS);
-- embedded icon: `1`;
-- warm startup: median `377.4–403.2 ms` measured on the current loaded host
-  (window created before the UI module generations finish loading); this is
-  above the `350 ms` budget on this host while a pristine HEAD baseline measured
-  `465.2 ms`, so the budget miss is environmental and is recorded in
-  `EXPECTATIONS.md` rather than waived.
+For faster targeted checks run `python -B tests/run_compact_contracts.py` and
+`python -B tests/run_compact_workflows_test.py`. The latter runs a disposable
+host with a loopback provider. You can point it at a staged image via
+`AURORA_LITE_TEST_HOST` and an optional scene via `AURORA_LITE_TEST_SCENE`.
+It captures review, queue and plan screenshots under `build/`.
+
+Run `python -B tests/run_large_history_test.py` for a 40-chat, 8,000-message
+store with synthetic tool output. It times switching, filtering, typing,
+queuing and stopping while checking that unopened chats survive unchanged.
 
 ## Expectations and development workflow
 

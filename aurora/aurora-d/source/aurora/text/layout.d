@@ -1407,9 +1407,12 @@ final class TextLayoutEngine
         size_t count = prefix;
         foreach (caret; layout.carets[prefix .. $])
         {
+            // Fallback fonts, combining marks and letter spacing can make
+            // the two glyph edges at one boundary disagree on x. Crossing
+            // that boundary still takes one keypress. Keep separate lines
+            // and non-adjacent occurrences at bidi transitions distinct.
             if (count && layout.carets[count - 1].logicalIndex == caret.logicalIndex &&
-                layout.carets[count - 1].lineIndex == caret.lineIndex &&
-                abs(layout.carets[count - 1].x - caret.x) < 0.01)
+                layout.carets[count - 1].lineIndex == caret.lineIndex)
                 continue;
             layout.carets[count++] = caret;
         }

@@ -27,6 +27,16 @@ int main()
     assert(flushLogs());string after;
     foreach(entry;dirEntries(logs,SpanMode.shallow))if(entry.isFile)after~=readText(entry.name);
     assert(after.count("filesystem-host-retry")==3,"An actual missing file was retried as infrastructure");
+    const missingGrepStart=MonoTime.currTime;
+    const missingGrep=executeTool(OpenCodeToolCall("missing-grep","grep",
+        `{"pattern":"needle","path":"absent-directory"}`),workspace);
+    assert(missingGrep.failed,"An absent grep path must fail cleanly");
+    assert((MonoTime.currTime-missingGrepStart).total!"msecs"<2000,
+        "An absent grep path was retried as a filesystem-host infrastructure failure");
+    assert(flushLogs());string afterGrep;
+    foreach(entry;dirEntries(logs,SpanMode.shallow))if(entry.isFile)afterGrep~=readText(entry.name);
+    assert(afterGrep.count("filesystem-host-retry")==3,
+        "An absent grep path was retried as infrastructure");
     auto cancel=new ToolCancellation();int starts;const begin=MonoTime.currTime;
     const stopped=executeTool(OpenCodeToolCall("stop-retry","read",`{"filePath":"source.txt","_fixtureDropCount":20}`),workspace,cancel,ChangeContext.init,(string payload){
         ReadProgress progress;

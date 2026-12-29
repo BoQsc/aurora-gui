@@ -83,6 +83,8 @@ struct WindowOptions
     string uiFontPath;
     string monospaceFontPath;
     FontRenderMode fontRenderMode = FontRenderMode.sharp;
+    /// Opt in to drawing the real scene while the Windows driver loads.
+    bool parallelRendererStartup;
 }
 
 interface NativeWindowSink

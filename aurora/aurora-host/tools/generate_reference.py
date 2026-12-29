@@ -11,6 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCHEMA = ROOT / "protocol" / "aurora-host.api.json"
 D_OUTPUT = ROOT / "generated" / "aurorahost" / "protocol.d"
 CORE_OUTPUT = ROOT.parent / "aurora-host-core/source/aurorahost/protocol.d"
+CORE_REFERENCE = ROOT.parent / "aurora-host-core/generated/api.md"
 MD_OUTPUT = ROOT / "generated" / "api.md"
 
 
@@ -108,6 +109,14 @@ def render_markdown(schema: dict) -> str:
                 "yes" if fields["spacing"] else "no",
             )
         )
+    caption = schema["nodeTypes"].get("titleBar", {})
+    if caption.get("maxChildren") == 1:
+        lines += [
+            "",
+            "A `titleBar` accepts one optional content widget. Use a `row` to group controls.",
+            "With native window decorations the content appears in a separate row.",
+            f"`titleWidth` {caption['titleWidth']}",
+        ]
     if "common" in schema:
         lines += [
             "",
@@ -217,6 +226,7 @@ def main() -> int:
     # The CLI consumes the core copy. Keep the distributable reference in sync.
     if args.output_root is None or args.check:
         files[CORE_OUTPUT] = files[D_OUTPUT]
+        files[CORE_REFERENCE] = files[MD_OUTPUT]
     if args.check:
         return check_files(files)
     write_files(files, args.output_root or ROOT)

@@ -157,6 +157,8 @@ class HostTextEditor : Widget
     /// Optional submit hook for chat-style multiline inputs. Enter submits
     /// without a newline; Shift+Enter keeps the normal newline behavior.
     void delegate() onSubmitted;
+    /// Optional file intake for composers. The source must retain its files.
+    void delegate(string[] paths) onPathsDropped;
 
     this(string text = "", bool multiline = true)
     {
@@ -185,6 +187,8 @@ class HostTextEditor : Widget
 
     bool multiline() const @safe pure nothrow @nogc { return _multiline; }
     bool readOnly() const @safe pure nothrow @nogc { return _readOnly; }
+    /// Begin each new document at its heading instead of following its tail.
+    bool startAtTop;
     bool wordWrap() const @safe pure nothrow @nogc { return _wordWrap; }
     bool lineNumbers() const @safe pure nothrow @nogc { return _showLineNumbers; }
     bool currentLineHighlight() const @safe pure nothrow @nogc
@@ -261,7 +265,7 @@ class HostTextEditor : Widget
             normalized ~= ch;
         }
         _buffer = normalized;
-        _cursor = _buffer.length;
+        _cursor = startAtTop ? 0 : _buffer.length;
         _anchor = _cursor;
         _undo.length = 0;
         _redo.length = 0;
@@ -1284,6 +1288,18 @@ class HostTextEditor : Widget
         _userScrolled = true;
         synchronizeScrollbar();
         invalidate();
+        return true;
+    }
+
+    override bool onFilesDropped(ref Event event)
+    {
+        if (_readOnly || onPathsDropped is null || !event.paths.length) return false;
+        if (event.type == EventType.dropped)
+        {
+            if (!allowsDragAction(event.allowedDragActions, DragAction.copy)) return false;
+            event.dragAction = DragAction.copy;
+        }
+        onPathsDropped(event.paths);
         return true;
     }
 

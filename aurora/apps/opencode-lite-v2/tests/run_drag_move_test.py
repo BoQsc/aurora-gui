@@ -17,7 +17,7 @@ from image_io import read_ppm
 
 HOST = Path(os.environ.get("AURORA_LITE_TEST_HOST",
                           str(APP / "build" / "aurora-opencode-lite-v2-host.exe")))
-SCENE = APP / "assets" / "lite.scene.json"
+SCENE = Path(os.environ.get("AURORA_LITE_TEST_SCENE", APP / "assets" / "lite.scene.json"))
 
 
 def request(port: int, payload: dict) -> dict:
@@ -56,7 +56,7 @@ def main() -> int:
     host = subprocess.Popen(
         [str(HOST), "--scene", str(SCENE), "--state-dir", str(state),
          "--no-single-instance", "--instance-group", "drag-move",
-         "--no-activate", "--embedded-controller", "--no-plugin",
+         "--no-activate", "--start-minimized", "--embedded-controller", "--no-plugin",
          "--control-port", str(port), "--allow-termination"],
         cwd=str(APP), env=env, stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE, text=True)
@@ -71,8 +71,9 @@ def main() -> int:
                 time.sleep(0.05)
         else:
             raise RuntimeError("control port did not open")
-        time.sleep(0.3)
-        status = request(port, {"id": 0, "command": "status"})
+        from run_frame_trace_test import wait_for_renderer
+        request(port, {"command": "restoreWindow"})
+        status = wait_for_renderer(port)
         window = status.get("window", {})
         if int(window.get("width", 0)) > 1840 or \
                 int(window.get("height", 0)) > 910:

@@ -7,6 +7,7 @@ from ctypes import wintypes
 import json
 import os
 import re
+import shutil
 import statistics
 import struct
 import subprocess
@@ -26,11 +27,32 @@ HOST_IMAGE = APP / "build" / "aurora-opencode-lite-v2-host.exe"
 CONTROL_PORT = os.environ.get("AURORA_LITE_CONTROL_PORT", "8792")
 
 
-def run(command: list[object], timeout: int = 1800) -> None:
+def run(command: list[object], timeout: int = 1800, *, env=None) -> None:
     printable = " ".join(str(part) for part in command)
     print(f"+ {printable}", flush=True)
     subprocess.run([str(part) for part in command], cwd=APP,
-                   check=True, timeout=timeout)
+                   check=True, timeout=timeout, env=env)
+
+
+def verify_workflows() -> None:
+    """Run embedded-controller cases against the source under test, even when
+    the live development host has an older controller linked into its EXE."""
+    def exercise(env=None):
+        for name in ("v2_features", "practical_agent", "compact_workflows", "projects",
+                     "large_history", "linked_history"):
+            run([PYTHON, "-B", f"tests/run_{name}_test.py"], env=env)
+
+    if "AURORA_LITE_TEST_HOST" in os.environ or not running_image_at(HOST_IMAGE):
+        exercise()
+        return
+    # Keep this image disposable. Only the explicit --stage-host action
+    # should change which executable the live launcher promotes on restart.
+    with tempfile.TemporaryDirectory(dir=APP / "build", prefix="verify-embedded-") as work:
+        run([DUB, "build", "--config=host-lite", f"--compiler={COMPILER}", f"--dest={work}"])
+        image = Path(work) / "build" / HOST_IMAGE.name
+        for module in ("commands", "conversation", "sessions", "settings"):
+            shutil.copyfile(APP / "build" / f"{module}.dll", image.with_name(f"{module}.dll"))
+        exercise(dict(os.environ, AURORA_LITE_TEST_HOST=str(image)))
 
 
 def build_conversation_module() -> None:
@@ -241,7 +263,15 @@ def main() -> int:
                      "connection-hint", "conversation-widget", "lite-input",
                      "lite-send", "app-status", "status-kind", "settings-button",
                      "footer-model", "queue-clear", "approval-text",
-                     "approve-write", "deny-write"):
+                     "approve-write", "deny-write", "undo-confirm",
+                     "workspace-menu", "sidebar-toggle", "goal-input",
+                     "plan-summary", "approve-plan", "context-meter",
+                     "attach-file", "attachment-menu", "composer-more",
+                     "projects-panel", "opencode.projects", "opencode.divider",
+                     "project-archive", "project-path", "new-session", "rail-divider",
+                     "profile-menu", "checkpoint-menu", "update-menu", "rebuild-menu",
+                     "goal-bar", "peak-badge", "reminder-input", "time-total",
+                     "find-row", "find-input", "find-count", "find-next", "find-previous", "find-close"):
         if required not in scene_text:
             raise RuntimeError(f"host scene is missing {required}")
 
@@ -301,6 +331,7 @@ def main() -> int:
     run([DUB, "build", "--config=session-smoke", f"--compiler={COMPILER}"])
     run([PYTHON, "-B", "tests/run_http_smoke.py"])
     run([PYTHON, "-B", "tests/run_session_smoke.py"])
+    run([PYTHON, "-B", "tests/run_compact_contracts.py"])
     build_conversation_module()
     build_sessions_module()
     build_commands_module()
@@ -321,8 +352,7 @@ def main() -> int:
     run([PYTHON, "-B", "tests/run_run_live_watch_test.py"])
     run([PYTHON, "-B", "tests/run_verify_guard_test.py"])
     run([PYTHON, "-B", "tests/run_verify_live_check_test.py"])
-    run([PYTHON, "-B", "tests/run_v2_features_test.py"])
-    run([PYTHON, "-B", "tests/run_practical_agent_test.py"])
+    verify_workflows()
     run([PYTHON, "-B", "tests/run_enter_submit_test.py"])
     if not dev:
         run([PYTHON, "-B", "tests/run_conversation_live_swap_test.py"])
@@ -358,7 +388,13 @@ def main() -> int:
     run([PYTHON, "-B", "tests/run_single_instance_test.py"])
     run([PYTHON, "-B", "tests/run_run_journal_test.py"])
     run([PYTHON, "-B", "tools/build_standalone.py"])
+    verify_portable()
+    print("Aurora OpenCode Lite V2 verification passed.")
+    return 0
 
+
+def verify_portable() -> None:
+    """Validate the standalone build, package it and exercise the resulting ZIP."""
     module = APP / "build" / "conversation.dll"
     if not module.is_file() or module.stat().st_size < 100000:
         raise RuntimeError("conversation module sidecar is missing")
@@ -405,8 +441,6 @@ def main() -> int:
     print(f"Lite: {size} bytes, subsystem 2, icon 1, imports {', '.join(imports)}")
     print(f"Lite startup: median {median:.1f} ms "
           f"({', '.join(f'{value:.1f}' for value in startup)})")
-    print("Aurora OpenCode Lite V2 verification passed.")
-    return 0
 
 
 if __name__ == "__main__":

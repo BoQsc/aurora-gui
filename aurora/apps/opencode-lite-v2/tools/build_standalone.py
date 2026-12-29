@@ -102,6 +102,8 @@ def main() -> int:
             relative(APP / "source" / "controller_main.d"),
             relative(APP / "source" / "plugin_main.d"),
             relative(APP / "source" / "plugin_entry.d"),
+            # UI entry points are separate DLLs with the same exported ABI.
+            *[relative(path) for path in sorted((APP / "source").glob("*_module.d"))],
         ],
         "stringImportPaths": [
             relative(APP / "assets"),

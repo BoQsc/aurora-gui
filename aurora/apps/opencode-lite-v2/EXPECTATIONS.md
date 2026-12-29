@@ -6,31 +6,21 @@ fail. New work must update this file when the contract changes.
 
 ## Product scope
 
-Lite is a complete single-window, host-rendered, OpenAI-compatible
-**workspace-enabled agent chat product**: sessions, search, navigation menus,
-Markdown, streaming, provider model discovery, connection testing,
-import/export, copy/regenerate, settings, an honest first-run state, and a
-bounded workspace tool loop with approval-gated edits and shell commands.
-Computer-use, subagents, and the full Pro orchestration stack remain Pro
-features. These are explicit non-goals:
+Lite is a single-window workspace chat client for OpenAI-compatible endpoints.
+Keep the model, reasoning level, Tools, Plan, context, attachments and primary
+action within reach. Use one compact caption and composer toolbar, a hideable
+project rail and optional rows for work in progress. Support full keyboard
+access to frequent actions. See the [quick start](QUICKSTART.md).
 
-- no computer-use or desktop automation;
-- no subagents or full Pro orchestration;
-- no unattended command execution, terminal pane, or persistent shell;
-- no file/terminal attachments;
-- no dedicated multi-result search page (search selects the next matching
-  conversation instead);
-- no custom themes or plugin marketplace;
-- no second app window or helper console.
+Tools can inspect a selected folder, recall history and update a checklist.
+Plan mode blocks edits and shell execution. Writes and Commands require
+separate consent, followed by review of each action. Shell commands start
+in the workspace with the user's permissions. The working directory is no
+sandbox. Each web request requires approval.
 
-Lite's bounded workspace tools (`list_files`, `read_file`, `search_files`,
-`write_file`, `edit_file`, `run_command`) run behind explicit consent and
-per-action Approve/Deny approval. Plan mode is a real read-only gate: only
-list/read/search tools are advertised and edits or commands are refused.
-Streaming accepts `reasoning` as an alias for `reasoning_content`, surfaces SSE
-`error` payloads as failed turns, and accepts non-streaming JSON chat
-completions. Computer-use, subagents, and the full Pro orchestration stack
-remain Pro features.
+Keep desktop automation, unattended runs, subagents, persistent terminals,
+custom themes, a plugin marketplace and extra app windows outside Lite.
+Use the chat rail for search results.
 
 ## Functional expectations
 
@@ -62,9 +52,9 @@ remain Pro features.
 | P24 | Discover provider models and test the connection without fake status. | `fetchModels`, `model-menu`, `refresh-models`, `test-connection` | `run_v2_features_test.py` model-list case |
 | P25 | Import a Markdown/JSON conversation, copy the last reply, regenerate the last turn. | `importSession`, `copyLastReply`, `retry`/regenerate action | `run_v2_features_test.py` import/copy cases |
 | P26 | Show connection readiness, model, key presence, and chat count in persistent onboarding/status surfaces. | connection card, footer, `refreshView` | production screenshot; live tree check |
-| P27 | Settings can be opened from the menus and sidebar, not only the header. | `settings-open`, second `opencode.settings` component | visual modal check |
+| P27 | Settings opens from the caption, Commands palette and Ctrl+comma. | `settings-button`, `settings-open`, `hostlite.d` | `run_compact_workflows_test.py`, `run_settings_module_test.py` |
 | P28 | A real Thinking toggle updates settings and survives relaunch. | `thinking-toggle`, `controller.toggleThinking` | `run_v2_features_test.py` thinking case |
-| P29 | Queue a follow-up while a reply is streaming; it sends automatically when the reply ends. | `queue-prompt`, `_queuedPrompt`, controller service loop | `run_v2_features_test.py` queue case |
+| P29 | Queue follow-ups while streaming. Automatically send the next one after successful completion outside plan review. | `LiteSession.queue`, `advanceQueue` | `run_compact_workflows_test.py` |
 | P30 | Preserve a per-session composer draft when switching conversations. | `LiteSession.draft`, `selectSession` | `run_v2_features_test.py` draft case |
 | P31 | Remember model and Thinking choice per conversation. | `LiteSession.model/thinkingOn`, controller preference handoff | live session switch; store fields |
 | P32 | Command surface includes Copy transcript, Clear search, a visible connection Test, and a live queue-count label. | `copy-transcript`, `clear-search`, `connection-test`, `queue` | `run_v2_features_test.py` copy/test/clear/queue cases |
@@ -74,13 +64,13 @@ remain Pro features.
 | P36 | Host-side Copy, Jump to latest, reasoning block, and session timestamps are part of the message surface. | `messageview.d`, `sessionlist.d` | production frame + component source |
 | P37 | Command owners are non-duplicated, and the follow-up queue is visible and clearable. | scene/controller cleanup, `clear-queue` | `run_v2_features_test.py`; live scene check |
 | P38 | Workspace writes require explicit Writes consent; missing workspace is visible and tool calls fail cleanly. | `allowWrites`, Writes toggle, workspace validation | `run_v2_features_test.py` write round trip; live scene check |
-| P39 | Workspace Browse, status severity, and collapsible reasoning/tool traces are part of the live surface. | `settings_modal.d`, scene status badge, `messageview.d` | `run_v2_features_test.py`; live scene check |
+| P39 | Browse for a workspace and inspect status, collapsible reasoning and tool history. | `settings_module.d`, `conversation_module.d`, `controller.d` | `run_compact_workflows_test.py`, `row_layout_test.py` |
 | P40 | `write_file`, `edit_file`, and `run_command` pause for explicit Approve/Deny with a target/content preview before acting. | session approval gate, scene approval row | `run_v2_features_test.py` write approval round trip; `run_practical_agent_test.py` |
-| P41 | Settings is anchored, scrollable, and masks the API key field. | `settings_modal.d` SecretField/ScrollView | settings screenshot; focused suite |
+| P41 | Settings fits the minimum window and masks the key. | `settings_module.d` | `run_settings_module_test.py`, `run_ui_standards_test.py` |
 | P42 | Model filter and a single Commands surface are available. | model filter action/menu, Commands menu | `run_v2_features_test.py` model filter; live scene check |
 | P43 | The Commands surface is a searchable palette with clean labels and live actions. | `commandpalette.d`, `commands-button` component | live palette screenshot; focused suite |
 | P44 | Structured tool-call history persists and restores across session switches/restarts. | `providerHistory` store/controller | `run_v2_features_test.py` providerHistory + restore assertion |
-| P45 | Model count, active model, and filter are visible in the sidebar. | `model-meta`, model filter/controller | live scene check; focused suite |
+| P45 | The composer shows the active model. The provider status opens model count and filtering in the sidebar. | `model-meta`, model filter and controller | live scene check and focused suite |
 | P46 | Message right-click actions and session duplication are available. | `messageview.d`, `sessionlist.d` | focused suite; live scene check |
 | P47 | Sessions can be pinned persistently from the rail. | `pinned` store field, session-list context action | focused suite; live scene check |
 | P48 | Sessions can be archived/unarchived persistently from the rail. | `archived` store field, session-list context action | live rail interaction; focused suite |
@@ -92,10 +82,10 @@ remain Pro features.
 | P54 | Connection test shows busy state and latency, then restores the button. | controller testConnection, connection-latency label | `run_v2_features_test.py` latency assertion |
 | P55 | Settings Save is disabled until a field changes and shows unsaved/saved state. | settings dirty tracking | focused suite; live Settings frame |
 | P56 | Message context menus show Copy code; clipboard copy is not yet verified. | messageview fencedCode/context menu | live code-message menu; clipboard pending |
-| P57 | Primary header and Session controls have separate hierarchy. | scene session-bar | live 63-node frame |
+| P57 | Keep Commands, Checkpoint, Profile, Settings, Update and the provider status in one compact caption. Show Rebuild in a developer checkout. | `chat-toolbar`, `chrome.d`, title bar content slot | `run_compact_workflows_test.py`, `run_projects_test.py`, `titlebar-shell-test` |
 | P58 | Session rail uses Pinned/Recent/Archived sections. | sessionlist sections | live rail |
-| P59 | Provider card is compact with explicit Details expansion. | connection-card visibility/height | live collapsed/expanded card |
-| P60 | Approval row is hidden until a write is pending. | approval-row visibility | focused suite; live composer |
+| P59 | The caption shows a compact provider status. Click it to expand connection details and permissions. | `connection-details` and provider status | `run_projects_test.py` |
+| P60 | Show the review row for an approval, undo, plan details or keyboard help and hide it otherwise. | `refreshComposer` | `run_compact_workflows_test.py` |
 | P61 | Queue/Clear queue are hidden when inactive. | queue visibility | live composer |
 | P62 | Composer secondary actions live in More; Send is primary. | composer-more menu | live composer |
 | P63 | Message context menus open at the pointer with full labels and Copy code reaches the clipboard. | messageview globalPosition, short labels | live menu + clipboard |
@@ -118,7 +108,7 @@ remain Pro features.
 | P80 | Repeated real window moves keep a present, non-black frame instead of a pre-drag snapshot. | titlebar move path, win32 SetWindowPos, control moveWindow | `run_drag_move_test.py` |
 | P81 | Maximize/restore presents exact frames, never white-border flashes or dead transitions. | win32 WM_SIZE/frame margins, titlebar maximize | `run_maximize_restore_test.py` |
 | P82 | Maximize/restore commits final native bounds and caption controls immediately; only live content animates. DWM size interpolation and white borders are forbidden. | titlebar.d, win32 DWM transitions/borders, window.d live reflow | `run_maximize_restore_test.py`; W16/W17 desktop inspection |
-| P83 | The production host uses hardware Vulkan by default; software rendering is fallback/diagnostic only. | hostlite.d, app.d, render/select.d, control.d | `status.renderer`; maximize timing |
+| P83 | Vulkan is the default production renderer. The first frame can paint during initialization. Only a fallback or explicit diagnostic may keep software active. | `render/select.d`, `window.d`, `status.rendererPending` | `run_frame_trace_test.py`, `run_maximize_restore_test.py`, `verify.py --full` |
 | P84 | Every presented frame during maximize/restore is traced; no intermediate/stretched widths and hardware rendering is required. | window.d frame trace, control frameTrace, run_frame_trace_test | `run_frame_trace_test.py` |
 | P85 | Maximize/restore renders and queues the target Vulkan scene before bounds change, then switches live composition in WM_SIZE; resize-to-visible-commit stays under 1 ms. | window.d pre-render, titlebar prepareResizeFrame, separate queue/commit trace | `run_frame_trace_test.py` |
 | P86 | Window behavior is governed by named, measured expectations for renderer, bounds changes, first present, intermediate frames, resize, drag, state restore, DWM artifacts, and startup. | WINDOW-SYSTEM-EXPECTATIONS.md | frame trace, move/maximize/visual gates |
@@ -128,12 +118,40 @@ remain Pro features.
 | P90 | `run_live.py --watch` starts the host and its watcher in one command, and attaches the watcher in-process to an already-running host without opening another window. | `tools/run_live.py` | `tests/run_run_live_watch_test.py` |
 | P91 | Editing the watched scene file while the live watcher runs reloads it through host control, reports `live · scene`, reports invalid scenes as `live · scene error` while keeping the previous tree, and recovers on the next valid edit. | `tools/live_dev.py` scene watch, control `reload`, `run_live.py --scene` | `tests/run_run_live_watch_test.py` |
 | P92 | The live check accepts `--port` (and `verify.py` honors `AURORA_LITE_CONTROL_PORT`), and the dev gate skips relinking the host image while a live host runs it so validation never attempts to overwrite the locked executable. | `tools/live_v2_check.py`, `verify.py` | `tests/run_verify_guard_test.py`; `tests/run_verify_live_check_test.py`; isolated-host dev-gate run |
-| P93 | Commands consent is explicit (`Commands` toggle, disabled in Plan mode); `run_command` runs only inside the workspace after per-command approval, returns a bounded output with exit code, times out after 1–120s, and Stop terminates a pending or running command. | `settings.d` `commandsOn`, `session.d` `runWorkspaceCommand`, `controller.d` `toggleCommands` | `run_practical_agent_test.py` command approve/deny/timeout cases |
-| P94 | `edit_file` replaces exact text only for a unique match (or `replace_all`), requires Writes consent plus an approval preview, and leaves the file untouched when denied or ambiguous. | `session.d` `edit_file`, approval gate | `run_practical_agent_test.py` edit/ambiguous cases |
-| P95 | Plan mode is read-only: only list/read/search tools are advertised, write/edit/command calls are refused even if requested, Writes/Commands toggles are disabled, and the workspace hint reports read-only planning. | `modeInstructions`, tool filtering, `executeTool` plan gate, `controller.d` `refreshView` | `run_practical_agent_test.py` plan-mode cases; `build/practical-plan.png` |
+| P93 | Commands require consent and per-command approval. Start in the workspace, return bounded output and exit code, time out after 1–120 s and stop the process tree on cancel. | `command.d`, `agenttools.d` | `run_practical_agent_test.py`, `run_compact_workflows_test.py` |
+| P94 | Exact edits require a unique match or replace_all and Writes consent plus approval. | `changes.d`, `agenttools.d` | `run_practical_agent_test.py`, `run_compact_contracts.py` |
+| P95 | Plan mode blocks writes, edits, patches, commands and verification in tool definitions and execution. Inspection, history, checklist updates and reviewed web lookups remain available. | `agenttools.d`, `refreshWorkspace` | `run_practical_agent_test.py`, `run_compact_contracts.py` |
 | P96 | Provider compatibility: `reasoning` streams like `reasoning_content`, SSE `error` payloads fail the turn with the provider message, and non-streaming JSON chat completions parse into the same transcript path. | `session.d` `parseDelta`, `http.d` `streamSse` | `run_practical_agent_test.py` alias/error/JSON cases |
 | P97 | Tool rounds are bounded at 12 and reaching the bound reports `Step limit reached` instead of claiming completion; cancellation is checked before each provider turn and tool call. | `session.d` `runStreamGuarded`, `http.d` `streamSse` | `run_practical_agent_test.py` step-cap case |
 | P98 | The live-development contract is unambiguous: `run_live.py --watch` is the single visible canonical live host (instance group `lite-live`, control port 8792, repo scene `assets/lite.scene.json`), isolated test hosts are separate (distinct instance group, state directory, free control port, `--start-minimized`, `--no-activate`), and `live_v2_check.py` requires the Commands toggle and never accepts a test fixture as a substitute for live development. | EXPECTATIONS.md D4/D5/D12/D13, README preflight, `tools/live_v2_check.py` | `tests/run_verify_live_check_test.py`, `tests/run_verify_guard_test.py`; live `verify.py` run |
+| P99 | Hide the rail, focus composer or search, attach, navigate Commands and open Help by keyboard. Keep the 980 × 680 caption and idle 136 px composer free of overlaps. | `hostlite.d`, scene | `run_compact_workflows_test.py`, `run_visual_standards_test.py` |
+| P100 | Recent workspaces restore a matching chat or open a fresh one. Reset write and command consent across projects. Search and project filters preserve unrelated chats. | `controller.d`, `store.d`, `rail.d` | `run_compact_workflows_test.py`, `run_compact_contracts.py` |
+| P101 | Keep up to 12 queued items, including files, separately from drafts. Edit, drag, remove, pause and resume. Preserve drafts and paused work across close. | `conversation_module.d`, controller, store | `row_layout_test.py`, `run_showcase_test.py`, `run_compact_workflows_test.py` |
+| P102 | Attach bounded UTF-8 files or images, including screenshot paste and dropped files. Snapshot the contents and send supported images as image_url parts. | `attachments.d`, `clipboardimage.d`, host editor | `run_compact_contracts.py`, `run_compact_workflows_test.py` |
+| P103 | Persist a goal and checklist. Approve, adjust or dismiss a proposed plan independently of tool consent. | `context.d`, controller | `run_compact_workflows_test.py` |
+| P104 | Review multi-file adds and updates with context. Preserve line endings, reject unsafe paths and stale input, and allow a checked undo of the last retained batch. | `workspace.d`, `changes.d` | `run_compact_contracts.py`, `run_compact_workflows_test.py` |
+| P105 | Show live command progress and exit results, with expandable details for tools and verification. | `agenttools.d`, `command.d`, conversation module | `run_compact_workflows_test.py`, `row_layout_test.py` |
+| P106 | Keep credentials scoped to an endpoint. Support CommandCode, provider session IDs, optional keyless loopback and model context metadata. | `settings.d`, `settings_module.d`, `http.d` | `run_compact_contracts.py`, `run_compact_workflows_test.py` |
+| P107 | Show usage and model effort. Shorten large requests without changing local chat history. Continue partial responses and reject truncated tool calls. | `context.d`, `session.d`, `http.d` | `run_compact_contracts.py`, `run_compact_workflows_test.py` |
+| P108 | Branch, edit and regenerate without overwriting the original thread. Import selected Pro or Markdown dialogue without importing commands, secrets or permissions from configuration. | `transfer.d`, controller | `run_compact_contracts.py`, `run_compact_workflows_test.py` |
+| P109 | Require approval for every public web query or page lookup, respect the offline flag and keep chat credentials out of web requests. | `web.d`, `agenttools.d` | `run_compact_contracts.py`, `run_compact_workflows_test.py` denial case |
+| P110 | Read old stores, preserve unopened chats without decoding every message during navigation, and handle in-place updates. | `store.d`, `store_watch.d`, `atomic_file.d` | `run_compact_contracts.py`, `run_large_history_test.py`, `run_showcase_test.py --messages 2000` |
+| P111 | Show the project selector on the far left. Switch projects by tile or Ctrl+1 through Ctrl+9. Expand names, reorder tiles, resize the chat list and persist the layout. | `projectrail.d`, `projects.d`, `hostlite.d` | `run_projects_test.py` |
+| P112 | Create, rename, relink or remove a project locally. Preserve chats and files, reset approvals on folder changes, and keep the console project at the bottom. | Controller project actions, `projects.d` | `run_projects_test.py` |
+| P113 | Seed the catalogue from Pro, index linked titles in the background and import only the chosen conversation. Leave Pro storage unchanged. | `projects.d`, `links.d`, `rail.d`, `transfer.d` | `run_projects_test.py` disposable profiles and byte comparison |
+| P114 | Drag a chat to pin it, move it across projects, or attach a visible-text copy to the draft. | `sessions_module.d`, `projectrail.d`, `attachments.d` | `run_projects_test.py` pointer cases |
+| P115 | Keep the goal above the composer. Fit model, context, reasoning, Tools, Plan and send at the smallest editor width. Fold secondary details into the menu. | Scene, `chrome.d`, `controller.d` | `run_compact_workflows_test.py`, `run_projects_test.py` |
+| P116 | Include a saved per-chat reminder in future requests. Keep it separate from visible conversation messages. | Controller, `context.d` | `run_projects_test.py` |
+| P117 | Record direct changes after a file checkpoint. Review or restore the batch after reopening. Protect newer external changes and cap retained history. | `checkpoints.d`, `changes.d` | `run_compact_contracts.py`, `run_compact_workflows_test.py` |
+| P118 | Report current chat, project, overall and monthly token usage on request. Count shared branch history once. Track latest request size separately. | `usage.d`, message records, controller | `run_compact_contracts.py`, `run_compact_workflows_test.py` |
+| P119 | Render dated message groups, bold Markdown, inline code copy and Regenerate. Keep measured and drawn text styles identical. | `conversation_module.d`, Host UI module font roles | `row_layout_test.py` |
+| P120 | Preserve live scene editing, rollback and recovery with a component-backed New chat button. | Host scene component baselines | `run_run_live_watch_test.py` |
+| P121 | Ctrl+F finds displayed text in the open chat. Show the current match, move both ways and close with Esc. Keep the draft and the sidebar search independent. | `passage.d`, controller, conversation module | `run_compact_workflows_test.py`, `run_large_history_test.py`, `row_layout_test.py` |
+| P122 | Select text across messages, copy with Ctrl+C or the menu and handle Unicode graphemes. Exclude reasoning and tool details. | `selection.d`, conversation module | `row_layout_test.py` mock clipboard |
+| P123 | Exercise fresh embedded code when the live executable is locked. Use a disposable build without replacing the next launch candidate. | `verify.py` | `verify.py --dev` |
+| P124 | For a linked Pro conversation, follow its active branch through internal records. Keep visible text, an unsent draft and compatible checklist steps. Ignore alternate replies, settings, goals and queued actions. Reject broken ancestry. | `snapshot.d`, `transfer.d` | `run_compact_contracts.py`, `run_projects_test.py` |
+| P125 | Open linked threads up to 128 MiB on a worker. For large threads keep older tool names and timings while retaining recent output excerpts. | `copyProThread` | `run_linked_history_test.py --large` |
+| P126 | Shape nearby rows first, reuse them across Find and draft updates, and keep the active viewport anchored while replacing height estimates. | Conversation module, `TranscriptCache` | `row_layout_test.py`, `run_compact_contracts.py` |
 
 ## Development-workflow expectations
 
@@ -158,56 +176,23 @@ Lite is itself a live host application.
 
 ## Acceptance status
 
-- P1–P97 are implemented in the current source. The behavioral checks cover the
-  session lifecycle, Markdown, streaming/stop/retry, fresh-key state, search,
-  copy, model discovery, import, delete, controller isolation, packaging,
-  approved/denied/timed-out commands, targeted edits, Plan-mode read-only
-  gating, provider compatibility, and the visible tool-round cap.
-- Per-session model/thinking handoff is implemented; its store fields and
-  thinking toggle are exercised by the v2 test.
-- Current results (2026-12-24): `tests/run_v2_features_test.py`,
-  `tests/run_practical_agent_test.py`, `tests/run_visual_standards_test.py`,
-  `tests/run_commands_module_test.py`, and the module/UI/window/release checks
-  in `verify.py --full` pass. `verify.py --full` passes every functional,
-  module, UI-standards, transition, single-instance, journal, standalone-build,
-  import, icon, and packaging check, then fails only the final warm-startup
-  budget: median `403.2 ms` against `<=350 ms` on this host. Re-measurements of
-  the current build were median `377.4–395.9 ms`; a pristine HEAD standalone
-  built in a scratch worktree measured median `465.2 ms` on the same host, so
-  this is host load rather than a change regression. The 350 ms budget remains
-  unmet in this run and is not waived here.
-- Shared framework fix: `aurora-d/source/aurora/widgets/button.d` no longer
-  resets `preferredHeight` when text or font pixel size changes, preserving
-  authored scene heights; `run_visual_standards_test.py` now passes at
-  1180x780 and 980x720.
-- Release-only: P2 and the crash-journal relaunch test (`run_run_journal_test.py`)
-  intentionally exercise process close/activation behavior; they are not part of
-  the live development loop.
-- Visual acceptance: pixel evidence `build/practical-plan.png` (Plan on:
-  Writes/Commands controls dimmed, workspace hint "Plan mode — read-only
-  planning", tool refusal visible) and `build/practical-commands.png`
-  (Commands: On, edited content visible in tool traces), both 1475x975,
-  inspected from control-channel screenshots. No live Lite host was running
-  during the implementation turn.
-- Live-development follow-up (2026-12-24): the canonical live host was launched
-  once with `python -B tools/run_live.py --watch` (PID 15072) after correcting
-  the contradictory isolation wording in D4/D5/D12 and README. `live_v2_check.py`
-  passed (one window, 90 nodes, no helper; `commands-toggle` is now required),
-  `python verify.py` live check passed while rebuilding the controller DLL and
-  four modules without touching the host (conversation module generation 2),
-  and touching the watched scene reloaded it as `live · scene` with the host PID
-  unchanged. Pixel evidence `build/live-dev-proof.png` (1536x824) inspected from
-  a control-channel screenshot showing the live frame and `live · scene` label.
-  The host was left open for the session.
+Run `verify.py --dev` with the canonical host present and `verify.py --full`
+at release. The latter also covers the single-instance and crash-journal
+relaunch tests, portable ZIP, OS-only imports, Windows subsystem and icon,
+8 MiB executable limit and the existing 350 ms median warm-start gate.
+The 2026-12-24 build previously missed that startup gate. The new startup
+path overlaps renderer preparation with showing the first window.
 
-## Regular-program parity boundary
-
-The host-side Copy, Jump to latest, reasoning block, and timestamps are now in
-the rebuilt host. Approved workspace shell commands and targeted edits are now
-Lite capabilities with explicit consent and per-action approval. The remaining
-Pro-only boundary is unattended command execution, attachments, computer-use,
-subagents, and the full orchestration stack, not the regular chat/message
-surface.
+The compact test suite uses a loopback provider and disposable files. It
+does not exercise a paid provider account. Provider support for vision,
+reasoning effort and tool calling varies. Undo covers the last retained
+direct file change. File checkpoints persist across restarts but cover only
+edits made through Lite's file tools. Attachment copies, Pro title metadata,
+checkpoint contents and tool output stay in local state. Linked folders can
+contain files shared with Pro. Voice typing requires Windows support and a
+physical click or key activation. Automated checks never start a microphone.
+Commands can affect files outside the workspace. Public web requests use
+Exa and depend on network and service availability.
 
 ## Definition of done
 
@@ -220,13 +205,7 @@ A change is done only when:
 4. the live host PID is unchanged across the development check;
 5. any remaining limitation is named in this file rather than hidden in the UI.
 
-## Planning backlog
+## Planning history
 
-The redundancy, usability, feature-completeness, and interaction audit is
-maintained in
-[`PLAN-REDUNDANCY-USABILITY-GAPS.md`](PLAN-REDUNDANCY-USABILITY-GAPS.md).
-
-That document is **planning only**; it does not create a new P-number until an
-item is promoted, implemented, and given a failing check. The first-cut
-sequence is redundancy cleanup, workspace safety/usability, queue management,
-settings usability, status feedback, and collapsible reasoning/tool traces.
+[The original audit](PLAN-REDUNDANCY-USABILITY-GAPS.md) records the scope
+before the compact release. Use the expectations above for current behavior.

@@ -18,6 +18,7 @@ class Label : Widget
     private int _scale = 2;
     private int _pixelSizeOverride;
     private bool _ellipsis = true;
+    private int _textWidth;
 
     this(string text = "")
     {
@@ -25,6 +26,9 @@ class Label : Widget
     }
 
     dstring text() const @safe pure nothrow @nogc { return _text; }
+
+    /// Layout constraints may replace the preferred width after measurement.
+    bool textOverflows() const { return _textWidth > bounds().width; }
 
     void setText(string value)
     {
@@ -48,6 +52,7 @@ class Label : Widget
             fontPixelSize(_scale);
         options.wrap = false;
         const measured = fontSystem().textEngine.layout(_text, options).measuredSize();
+        _textWidth = measured.width;
         layoutHints().preferredWidth = measured.width;
         layoutHints().preferredHeight = measured.height;
         invalidate();
@@ -107,30 +112,8 @@ class Label : Widget
     {
         const palette = theme();
         const color = _customColor ? _color : (enabled() ? palette.text : palette.disabled);
-        if (_pixelSizeOverride > 0)
-        {
-            // Draw with a fixed pixel size so the label can match native
-            // control text (e.g. the 12 px status-bar text of Windows 10
-            // Notepad) regardless of the theme fontScale tier.
-            TextLayoutOptions options;
-            options.role = FontRole.ui;
-            options.overrideFace = cast() palette.uiFont;
-            options.pixelSize = _pixelSizeOverride;
-            options.wrap = false;
-            auto layout = fontSystem().textEngine.layoutCached(_text, options);
-            const measured = layout.measuredSize();
-            int x = _horizontal == HorizontalAlign.center ? maxInt(0,
-                (bounds().width - measured.width) / 2) :
-                (_horizontal == HorizontalAlign.right ? maxInt(0,
-                    bounds().width - measured.width) : 0);
-            int y = _vertical == VerticalAlign.middle ? maxInt(0,
-                (bounds().height - measured.height) / 2) :
-                (_vertical == VerticalAlign.bottom ? maxInt(0,
-                    bounds().height - measured.height) : 0);
-            canvas.drawLayout(Point(x, y), layout, color);
-            return;
-        }
         canvas.drawTextInRect(Rect(0, 0, bounds().width, bounds().height), _text, color,
-            _scale, _horizontal, _vertical, _ellipsis);
+            _scale, _horizontal, _vertical, _ellipsis, FontRole.ui,
+            _pixelSizeOverride > 0 ? palette.uiFont : null, _pixelSizeOverride);
     }
 }

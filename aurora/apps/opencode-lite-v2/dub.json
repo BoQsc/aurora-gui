@@ -13,6 +13,12 @@
   "sourcePaths": [
     "source"
   ],
+  "excludedSourceFiles": [
+    "source/commands_module.d",
+    "source/conversation_module.d",
+    "source/sessions_module.d",
+    "source/settings_module.d"
+  ],
   "stringImportPaths": [
     "assets"
   ],

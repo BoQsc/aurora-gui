@@ -4,8 +4,8 @@ import aurorahost.module_runtime : initializeModuleRuntime, releaseModuleMemory,
     RetirableModule;
 
 mixin RetirableModule;
-import opencodelite.controller : LiteController, LiteView;
-import opencodelite.pluginloader : LitePluginApi;
+import opencodelite.controller : FilePurpose, LiteController, LiteView;
+import opencodelite.pluginloader : LitePluginApi, folderDialogPrefix;
 import opencodelite.settings : loadSettings;
 import std.json : JSONValue;
 import std.string : fromStringz, toStringz;
@@ -77,10 +77,11 @@ final class PluginView : LiteView
             toStringz(JSONValue(items).toString())) != 0;
     }
 
-    string pickFile(string title, string initialPath)
+    string pickFile(FilePurpose purpose, string initialPath)
     {
         if (api.pickFile is null)
             return "";
+        const title = (purpose == FilePurpose.workspace ? folderDialogPrefix : "") ~ cast(string) purpose;
         char[] buffer = new char[32768];
         if (!api.pickFile(api.context, toStringz(title),
                 toStringz(initialPath), buffer.ptr,
@@ -144,6 +145,11 @@ extern(C) export void aurora_lite_plugin_tick()
 extern(C) export void aurora_lite_plugin_refresh()
 {
     invoke(() => controller.refreshView());
+}
+
+extern(C) export void aurora_lite_plugin_closing()
+{
+    invoke(() => controller.prepareClose());
 }
 
 extern(C) export void aurora_lite_plugin_shutdown()

@@ -1,11 +1,19 @@
 module opencodelite.transcript;
 
-public import opencodelite.messages : LiteMessage;
+public import opencodelite.messages : LiteMessage, QueuedPrompt, ToolActivity;
+public import opencodelite.passage : Passage, displayedText;
+
+bool hasLiteSource()
+{
+    import opencodelite.projects : liteSourceRoot;
+    return liteSourceRoot().length != 0;
+}
 
 /// The view needs only the selected transcript, never the full session store.
 interface TranscriptSource
 {
-    bool read(out string selected, out LiteMessage[] messages);
+    bool read(out string selected, out LiteMessage[] messages, out QueuedPrompt[] queue);
+    Passage highlight();
     bool refreshWorkspace(ref string note, bool force = false);
     bool pending() const;
     void finish();
@@ -28,16 +36,32 @@ TranscriptSource openTranscript()
         private StoreWatch store;
         private FileWatch settings;
         private string path;
+        private string activeFolder;
+        private bool folderChanged;
+        private Passage selection;
+
+        override Passage highlight() { return selection; }
 
         this() { path = defaultSettingsPath(); }
 
-        override bool read(out string selected, out LiteMessage[] messages)
+        override bool read(out string selected, out LiteMessage[] messages, out QueuedPrompt[] queue)
         {
             SessionStore next;
             if (!store.read(next)) return false;
             selected = next.activeId;
+            selection = next.highlight;
             const index = sessionIndex(next, selected);
-            if (index >= 0) messages = next.sessions[cast(size_t) index].messages;
+            if (index >= 0)
+            {
+                auto chat = next.sessions[cast(size_t) index];
+                messages = chat.messages;
+                queue = chat.queue;
+                if (activeFolder != chat.workspace)
+                {
+                    activeFolder = chat.workspace;
+                    folderChanged = true;
+                }
+            }
             return true;
         }
 
@@ -45,10 +69,15 @@ TranscriptSource openTranscript()
         {
             SysTime stamp;
             const changed = settings.changed(path, stamp, 250);
-            if (!force && !changed) return false;
-            const workspace = loadSettings().workspace.strip;
+            if (!force && !changed && !folderChanged) return false;
+            folderChanged = false;
+            // A new installation already has a sandbox or a linked project
+            // before the user has ever saved the Settings form.
+            const workspace = activeFolder.length ? activeFolder :
+                exists(path) ? loadSettings(path).workspace.strip : "";
             note = workspace.length && exists(workspace)
-                ? "Review a workspace file" : "Choose a workspace";
+                ? "Working in " ~ workspace
+                : "Ask a question, attach a file or choose a project.";
             if (changed) settings.accept(stamp);
             return true;
         }
@@ -96,6 +125,16 @@ bool loadView(string saved, string activeId, ref int scrollY, ref bool follow,
                 if (item.type == JSONType.string)
                     expanded ~= item.str;
     return true;
+}
+
+/// Only compute labels at day boundaries. Draft and streaming revisions
+/// reuse all measured prefix rows.
+string dateCaption(string value)
+{
+    import opencodelite.store : dayLabel;
+    import std.datetime : Clock, Date, days;
+    const now = cast(Date) Clock.currTime();
+    return dayLabel(value, now.toISOExtString(), (now - days(1)).toISOExtString());
 }
 
 string shortStamp(string value)

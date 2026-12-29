@@ -853,11 +853,12 @@ class FileDialogPanel : VBox
 }
 
 FileDialogOverlay showFileDialog(Widget owner, FileDialogOptions options,
-    void delegate(string path) onAccepted, void delegate() onCanceled = null)
+    void delegate(string path) onAccepted, void delegate() onCanceled = null,
+    bool keepOwnerPopup = false)
 {
     auto root = popupRoot(owner);
     if (root is null) return null;
-    dismissTransientPopups(root);
+    if (!keepOwnerPopup) dismissTransientPopups(root);
 
     auto panel = new FileDialogPanel(options);
     panel.setPanelDragging(true);

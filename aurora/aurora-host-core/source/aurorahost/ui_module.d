@@ -5,9 +5,9 @@ import aurorahost.ui_module_abi;
 import aurorahost.live_library : LiveLibrary, ReloadSource;
 
 import aurora : Canvas, Color, CursorKind, Event, FileDialogOptions, FontRole,
-    GuiWindow, HorizontalAlign, Point, Rect, Size, TextLayout,
+    GuiWindow, HorizontalAlign, MouseButton, Point, Rect, Size, TextLayout,
     TextLayoutOptions, Theme, VerticalAlign, Widget, maxInt,
-    runFileDialogWindow;
+    runFileDialogWindow, showFileDialog;
 import aurora.widgets.texteditor : TextArea;
 import aurora.widgets.popup : PopupOverlay, PopupPlacement, showPopup;
 import core.time : MonoTime, msecs;
@@ -182,6 +182,8 @@ final class ModuleWidget : Widget
     // be retained after dismissal. One private instance per anchor.
     private alias PopupReset = extern(C) void function();
     private PopupReset _popupReset;
+    private alias FolderSelected = extern(C) void function(const(char)*);
+    private FolderSelected _folderSelected;
     private ModuleWidget _popupContent;
     private string _popupPath;
     private HostApi _hostApi;
@@ -283,9 +285,15 @@ final class ModuleWidget : Widget
         return Color.rgba(0, 0, 0, 0);
     }
 
+    /// Opt in when a module supports drags outside its paint area. Only
+    /// the owning window knows how to resolve cross-widget drop targets.
+    bool captureDrags;
+    string delegate(string action) mapAction;
+
     void dispatchAction(string action)
     {
-        if (_dispatch !is null)
+        if (mapAction !is null) action = mapAction(action);
+        if (_dispatch !is null && action.length)
             _dispatch(action);
     }
 
@@ -381,6 +389,23 @@ final class ModuleWidget : Widget
         options.selectFolders = true;
         options.title = "Choose workspace";
         options.initialPath = initial;
+        // Modules with the optional asynchronous callback keep their form
+        // and focus under an in-window picker. A retired module can never
+        // be called after a hot swap or dismissal.
+        if (_folderSelected !is null && _popup !is null)
+        {
+            auto owner = _popup;
+            auto generation = _generation;
+            showFileDialog(this, options, delegate(string selected)
+            {
+                if (_disposed || _popup !is owner || owner.dismissed() ||
+                    generation != _generation || _folderSelected is null) return;
+                auto call = _library.enter();
+                _folderSelected(toStringz(selected));
+                invalidate();
+            }, null, true);
+            return 0;
+        }
         string path;
         if (!runFileDialogWindow(_window, options, path, Theme.light()))
             return 0;
@@ -482,6 +507,7 @@ final class ModuleWidget : Widget
             _state = stateFn;
             _restore = restore;
             _popupReset = candidate.symbol!PopupReset("aurora_ui_module_popup_reset");
+            _folderSelected = candidate.symbol!FolderSelected("aurora_ui_module_folder_selected");
             candidate = null;
             _reload.accept(old);
             _commitMicros = (MonoTime.currTime - start).total!"usecs";
@@ -501,17 +527,26 @@ final class ModuleWidget : Widget
         }
     }
 
+    private static TextLayoutOptions moduleTextOptions(int fontRole, int pixelSize,
+        int wrap, int maxWidth)
+    {
+        import aurora.font : SystemFonts;
+        TextLayoutOptions options;
+        options.role = fontRole == ModuleFontRole.monospace ? FontRole.monospace : FontRole.ui;
+        if (fontRole == ModuleFontRole.bold) options.overrideFace = SystemFonts.sansBold();
+        options.pixelSize = pixelSize > 0 ? pixelSize : 15;
+        options.wrap = wrap != 0;
+        options.maxWidth = options.wrap ? maxInt(1, maxWidth) : 0;
+        return options;
+    }
+
     /** Draw text through the host's font system and layout cache. */
     private void paintModuleText(Canvas canvas, Rect rect, string text,
         Color color, int pixelSize, int alignment, int wrap, int fontRole)
     {
         if (text.length == 0)
             return;
-        TextLayoutOptions options;
-        options.role = fontRole == 1 ? FontRole.monospace : FontRole.ui;
-        options.pixelSize = pixelSize > 0 ? pixelSize : 15;
-        options.wrap = wrap != 0;
-        options.maxWidth = options.wrap ? maxInt(1, rect.width) : 0;
+        auto options = moduleTextOptions(fontRole, pixelSize, wrap, rect.width);
         auto layout = fontSystem().textEngine.layoutForPaint(toUTF32(text), options);
         const measured = layout.measuredSize();
         int x = rect.x;
@@ -526,11 +561,7 @@ final class ModuleWidget : Widget
     private void measureModuleText(string text, int pixelSize, int maxWidth,
         int wrap, int fontRole, int* outWidth, int* outHeight)
     {
-        TextLayoutOptions options;
-        options.role = fontRole == 1 ? FontRole.monospace : FontRole.ui;
-        options.pixelSize = pixelSize > 0 ? pixelSize : 15;
-        options.wrap = wrap != 0;
-        options.maxWidth = options.wrap ? maxInt(1, maxWidth) : 0;
+        auto options = moduleTextOptions(fontRole, pixelSize, wrap, maxWidth);
         auto layout = fontSystem().textEngine.layoutForPaint(toUTF32(text), options);
         const measured = layout.measuredSize();
         if (outWidth !is null)
@@ -590,11 +621,13 @@ final class ModuleWidget : Widget
     override bool onMouseDown(ref Event event)
     {
         requestFocus();
+        if (captureDrags && event.button == MouseButton.left) captureMouse();
         return forwardInput(ModuleInputKind.pointerDown, event);
     }
 
     override bool onMouseUp(ref Event event)
     {
+        if (captureDrags && event.button == MouseButton.left) releaseMouse();
         return forwardInput(ModuleInputKind.pointerUp, event);
     }
 
@@ -659,6 +692,7 @@ final class ModuleWidget : Widget
         _state = null;
         _restore = null;
         _popupReset = null;
+        _folderSelected = null;
         _reload.dispose();
         if (_library !is null) _library.close();
         _library = null;

@@ -440,8 +440,10 @@ def controller_contract(ask, select, editor, temp, controller, process, cache,
             trigger("lite-input", "send")
             compose("Next draft")
             trigger("lite-input", "send")
-            assert editor() == "Next draft"
-            assert label("queue") == "Queue (1)"
+            assert editor() == ""
+            assert label("queue") == "Queue (2)"
+            compose("Third prompt still being written")
+            assert [q["text"] for q in chat()["queue"]] == ["Only for B", "Next draft"]
             issues = ask("layoutAudit", width=980, height=680)["issues"]
             assert not issues, ("queued follow-up", issues)
             select("s")
@@ -449,8 +451,14 @@ def controller_contract(ask, select, editor, temp, controller, process, cache,
             assert editor() == "Keep this draft"
             select("b")
             assert chat()["messages"][-1]["status"] == "stopped"
-            assert editor() == "Only for B\n\nNext draft"
+            assert editor() == "Third prompt still being written"
             assert label("lite-send") == "Send"
+            assert label("queue") == "Resume (2)"
+            assert [q["text"] for q in chat()["queue"]] == ["Only for B", "Next draft"]
+            assert prompts == ["界" * 50], prompts
+            trigger("queue-clear", "clear-queue")
+            assert not chat().get("queue")
+            assert editor() == "Third prompt still being written"
             assert label("queue") == "Queue"
             # Deliberately deny delete sharing longer than the short retry.
             # The editor and its unsaved revision must survive a pending swap.
@@ -695,7 +703,7 @@ def exercise(temp, options):
             ask("trigger", node="session-list", action="session-select:"+sid)
             wait(lambda: active() == sid)
         wait(lambda: active() == "s")
-        time.sleep(.2)
+        wait(lambda: not ask("status").get("rendererPending"))
         status = ask("status")
         assert status["renderer"] == "Vulkan", status
         for width, height in ((980, 680), (1180, 780), (1600, 940)):

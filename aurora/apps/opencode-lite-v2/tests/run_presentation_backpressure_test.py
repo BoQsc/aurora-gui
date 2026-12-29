@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import time
 
-from run_frame_trace_test import request, APP
+from run_frame_trace_test import request, APP, SCENE, wait_for_renderer
 
 
 def main():
@@ -28,7 +28,7 @@ def main():
     # Owned display views can remain WSI-drawable even when hidden/zero-sized.
     # Exercise renderer backpressure on a real canonical HWND instead. The
     # companion lifecycle test covers the normal frameless owned-view path.
-    scene = json.loads((APP / "assets/lite.scene.json").read_text(encoding="utf-8"))
+    scene = json.loads(SCENE.read_text(encoding="utf-8"))
     scene["window"].update(decorated=True, minWidth=0, minHeight=0)
     fixture = state / "wsi.scene.json"
     fixture.write_text(json.dumps(scene), encoding="utf-8")
@@ -46,6 +46,8 @@ def main():
                 time.sleep(.05)
         else:
             raise RuntimeError("fixture did not start")
+        wait_for_renderer(port)
+        initial = request(port, {"command": "frameStats"})
         assert initial["renderer"] == "Vulkan", initial
         assert request(port, {"command": "restoreWindow"}).get("ok")
         time.sleep(.2)

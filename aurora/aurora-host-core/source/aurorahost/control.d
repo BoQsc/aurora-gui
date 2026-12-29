@@ -746,6 +746,7 @@ class ControlServer
         JSONValue[string] extra;
         extra["protocol"] = JSONValue(cast(long) ProtocolVersion);
         extra["renderer"] = JSONValue(_window.rendererName());
+        extra["rendererPending"] = JSONValue(_window.rendererPending());
         extra["rendererFallbackReason"] = JSONValue(
             _window.rendererFallbackReason());
         extra["resizePreparationFallbackReason"] = JSONValue(
@@ -1739,13 +1740,21 @@ class ControlServer
 
     private void key(long id, JSONValue document)
     {
-        const node = requireString(document, "node");
+        const node = optionalString(document, "node", "");
         const kind = optionalString(document, "kind", "down");
         enforce(kind == "down" || kind == "up",
             "kind must be down or up");
         const key = parseKey(requireString(document, "key"));
         const modifiers = readModifiers(document);
-        if (!_registry.injectKey(node, kind, key, modifiers))
+        // As with pointer events, an untargeted key exercises window
+        // shortcuts and dispatch to the currently focused widget.
+        if (!node.length)
+        {
+            auto driver = new UiTestDriver(_window);
+            if (kind == "down") driver.keyDown(key, modifiers);
+            else driver.keyUp(key, modifiers);
+        }
+        else if (!_registry.injectKey(node, kind, key, modifiers))
         {
             respond(id, false, "node is not an input surface: " ~ node);
             return;
@@ -1799,6 +1808,8 @@ class ControlServer
             "mode must be 'open' or 'save'");
         FileDialogOptions options;
         options.mode = mode == "save" ? FileDialogMode.save : FileDialogMode.open;
+        if (auto folders = "selectFolders" in document.object)
+            options.selectFolders = mode == "open" && folders.type == JSONType.true_;
         options.title = optionalString(document, "title",
             mode == "save" ? "Save File" : "Open File");
         options.initialPath = optionalString(document, "initialPath", "");
@@ -1815,10 +1826,16 @@ class ControlServer
         respond(id, true, null, extra);
     }
 
+    private FileDialogOverlay activeFileDialog()
+    {
+        if (_fileDialogOverlay !is null) return _fileDialogOverlay;
+        return cast(FileDialogOverlay) _window.root().topmostPopupSurface();
+    }
+
     private FileDialogPanel activeFileDialogPanel()
     {
-        if (_fileDialogOverlay is null) return null;
-        return cast(FileDialogPanel) _fileDialogOverlay.content();
+        auto overlay = activeFileDialog();
+        return overlay is null ? null : cast(FileDialogPanel) overlay.content();
     }
 
     private void emitFileDialogResult(bool accepted, string path)
@@ -1843,6 +1860,8 @@ class ControlServer
         }
         FileDialogOptions options;
         options.mode = mode == "save" ? FileDialogMode.save : FileDialogMode.open;
+        if (auto folders = "selectFolders" in document.object)
+            options.selectFolders = mode == "open" && folders.type == JSONType.true_;
         options.title = optionalString(document, "title",
             mode == "save" ? "Save File" : "Open File");
         options.initialPath = optionalString(document, "initialPath", "");
@@ -1876,8 +1895,7 @@ class ControlServer
 
     private void dismissFileDialogOverlay(long id)
     {
-        if (_fileDialogOverlay !is null)
-            _fileDialogOverlay.dismiss();
+        if (auto overlay = activeFileDialog()) overlay.dismiss();
         JSONValue[string] extra;
         extra["open"] = JSONValue(false);
         respond(id, true, null, extra);
@@ -1885,7 +1903,7 @@ class ControlServer
 
     private void fileDialogState(long id)
     {
-        const overlay = _fileDialogOverlay;
+        const overlay = activeFileDialog();
         JSONValue[string] extra;
         extra["open"] = JSONValue(overlay !is null);
         if (overlay is null)

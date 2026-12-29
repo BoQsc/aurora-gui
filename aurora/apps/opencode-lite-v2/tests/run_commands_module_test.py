@@ -120,7 +120,7 @@ def main() -> int:
                                   "x": popup_x, "y": popup_y})
         if not response.get("ok"):
             raise RuntimeError(f"commands row click failed: {response}")
-        wait_text(port, "session-count", "2 conversations")
+        wait_text(port, "session-count", "2 project chats")
         if host.poll() is not None:
             raise RuntimeError("host exited during command dispatch")
         print("commands module test passed: popup opened, New chat action "

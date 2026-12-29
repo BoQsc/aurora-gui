@@ -16,9 +16,9 @@ private final class CachedLayerSurface
     ulong revision;
     ulong lastSeenScene;
 
-    this(Size size)
+    this(Size size, bool temporary)
     {
-        surface = new Surface(maxInt(1, size.width), maxInt(1, size.height));
+        surface = new Surface(size.width, size.height, temporary);
     }
 }
 
@@ -35,6 +35,7 @@ private struct PreviousLayerState
 final class SoftwareRenderer : RenderBackend
 {
     private Surface _surface;
+    private bool _temporary;
     private CachedLayerSurface _baseCache;
     private CachedLayerSurface[ulong] _layerCaches;
     private ulong _sceneGeneration;
@@ -46,7 +47,15 @@ final class SoftwareRenderer : RenderBackend
 
     this(Size size)
     {
-        _surface = new Surface(maxInt(1, size.width), maxInt(1, size.height));
+        this(size, false);
+    }
+
+    // Only the window's private startup renderer may use temporary pixels.
+    // Ordinary software surfaces keep their existing GC-owned lifetimes.
+    package(aurora) this(Size size, bool temporary)
+    {
+        _temporary = temporary;
+        _surface = new Surface(size.width, size.height, temporary);
     }
 
     override string name() const { return "Software"; }
@@ -57,7 +66,13 @@ final class SoftwareRenderer : RenderBackend
     override Surface softwareSurface() { return _surface; }
     override RendererStats stats() const { return _stats; }
     override void resetStats() { _stats = RendererStats.init; }
-    override void shutdown() {}
+    override void shutdown()
+    {
+        if (!_temporary) return;
+        _surface.releaseStartupPixels();
+        if (_baseCache !is null) _baseCache.surface.releaseStartupPixels();
+        foreach (layer; _layerCaches) layer.surface.releaseStartupPixels();
+    }
 
     override void resize(Size size)
     {
@@ -88,7 +103,11 @@ final class SoftwareRenderer : RenderBackend
         }
 
         if (_baseCache is null || _baseCache.surface.size() != scene.base.viewport)
-            _baseCache = new CachedLayerSurface(scene.base.viewport);
+        {
+            if (_temporary && _baseCache !is null)
+                _baseCache.surface.releaseStartupPixels();
+            _baseCache = new CachedLayerSurface(scene.base.viewport, _temporary);
+        }
         if (_baseCache.revision != scene.baseRevision)
         {
             renderIntoInternal(scene.base, _baseCache.surface, true);
@@ -111,7 +130,7 @@ final class SoftwareRenderer : RenderBackend
             CachedLayerSurface cache;
             if (found is null)
             {
-                cache = new CachedLayerSurface(layer.drawList.viewport);
+                cache = new CachedLayerSurface(layer.drawList.viewport, _temporary);
                 cache.lastSeenScene = _sceneGeneration;
                 _layerCaches[layer.id] = cache;
             }
@@ -205,7 +224,11 @@ final class SoftwareRenderer : RenderBackend
         ulong[] stale;
         foreach (id, cache; _layerCaches)
             if (cache.lastSeenScene != _sceneGeneration) stale ~= id;
-        foreach (id; stale) _layerCaches.remove(id);
+        foreach (id; stale)
+        {
+            if (_temporary) _layerCaches[id].surface.releaseStartupPixels();
+            _layerCaches.remove(id);
+        }
         return true;
     }
 
@@ -1153,6 +1176,36 @@ final class SoftwareRenderer : RenderBackend
     {
         return a > b ? (a > c ? a : c) : (b > c ? b : c);
     }
+}
+
+unittest
+{
+    // The automatic startup renderer must match normal compositing across
+    // resize, retained layer removal, and an early handoff or close.
+    auto temp = new SoftwareRenderer(Size(64, 32), true);
+    auto normal = new SoftwareRenderer(Size(64, 32));
+    auto base = new DrawList();
+    auto overlay = new DrawList();
+    auto scene = new RenderScene();
+    foreach (i; 1 .. 5)
+    {
+        const size = Size(64 * i, 32 * i);
+        base.reset(size, Color.rgb(10, 20, 30));
+        overlay.reset(Size(20 * i, 16), Color.rgba(0, 0, 0, 0));
+        overlay.addSolidRect(Rect(0, 0, 12, 12), Color.rgb(90, 40, 60), Rect(0, 0, 12, 12));
+        scene.reset(base, i, size);
+        if (i != 3)
+            scene.addLayer(RenderLayer(1, i, overlay, Rect(4, 4, 20 * i, 16)));
+        assert(temp.renderScene(scene) && normal.renderScene(scene));
+        assert(temp.softwareSurface.pixels == normal.softwareSurface.pixels);
+        if (i == 3) assert(!temp._layerCaches.length);
+    }
+    temp.shutdown();
+    temp.shutdown();
+    assert(!temp.softwareSurface.pixels.length && !temp._baseCache.surface.pixels.length);
+    assert(!temp._layerCaches[1].surface.pixels.length);
+    normal.shutdown();
+    assert(normal.softwareSurface.pixels.length);
 }
 
 unittest

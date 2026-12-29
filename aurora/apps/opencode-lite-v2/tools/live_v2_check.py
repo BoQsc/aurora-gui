@@ -87,7 +87,10 @@ def main() -> int:
                 "session-title", "session-meta", "connection-title",
                 "conversation-widget", "lite-input", "lite-send",
                 "app-status", "status-kind", "queue-clear", "approval-text",
-                "approve-write", "deny-write"]
+                "approve-write", "deny-write", "projects-panel", "rail-divider",
+                "workspace-menu", "new-session", "project-archive", "goal-bar",
+                "profile-menu", "checkpoint-menu", "update-menu", "rebuild-menu",
+                "find-row", "find-input", "find-count", "find-next", "find-previous", "find-close"]
     missing = [node for node in required if node not in nodes]
     if missing:
         raise RuntimeError(f"missing v2 nodes: {missing}")

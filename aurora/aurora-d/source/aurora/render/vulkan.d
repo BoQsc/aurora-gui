@@ -278,32 +278,57 @@ final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPrese
 
     this(WindowOptions options, NativeSurfaceInfo nativeInfo, Size initialSize)
     {
+        this(options, NativeSurfaceInfo(nativeInfo.kind));
+        scope (failure) shutdown();
+        prepareSurface(nativeInfo);
+        prepareDevice();
+        preparePresentation(initialSize);
+    }
+
+    // Instance discovery and device setup can run off the UI thread.
+    // All operations on a native window and its swapchain stay on the owner.
+    package this(WindowOptions options, NativeSurfaceInfo kind)
+    {
         _trace = environment.get("AURORA_VULKAN_TRACE") == "1";
         _options = options;
-        _native = nativeInfo;
+        _native = kind;
+        scope (failure) shutdown();
+        _vk = new VulkanApi();
+        createInstance();
+        _vk.loadInstance(_instance);
+    }
+
+    package void prepareSurface(NativeSurfaceInfo info)
+    {
+        assert(info.kind == _native.kind && _surface == VK_NULL_HANDLE);
+        _native = info;
+        createSurface();
+        choosePhysicalDevice();
+    }
+
+    package void prepareDevice(bool compilePipelines = false)
+    {
+        createDevice();
+        _vk.loadDevice(_device);
+        _vk.vkGetDeviceQueue(_device, _graphicsFamily, 0, &_graphicsQueue);
+        _vk.vkGetDeviceQueue(_device, _presentFamily, 0, &_presentQueue);
+        _vk.vkGetPhysicalDeviceMemoryProperties(_physicalDevice, &_memoryProperties);
+        createDescriptorResources();
+        createCommandResources();
+        createSyncResources();
+        // Dynamic viewport and scissor allow compilation ahead of the
+        // swapchain. Its final format is checked again by createSwapchain.
+        if (compilePipelines)
+        {
+            createRenderPass();
+            createPipelines();
+        }
+    }
+
+    package void preparePresentation(Size initialSize)
+    {
         _requestedSize = initialSize;
-        try
-        {
-            _vk = new VulkanApi();
-            createInstance();
-            _vk.loadInstance(_instance);
-            createSurface();
-            choosePhysicalDevice();
-            createDevice();
-            _vk.loadDevice(_device);
-            _vk.vkGetDeviceQueue(_device, _graphicsFamily, 0, &_graphicsQueue);
-            _vk.vkGetDeviceQueue(_device, _presentFamily, 0, &_presentQueue);
-            _vk.vkGetPhysicalDeviceMemoryProperties(_physicalDevice, &_memoryProperties);
-            createDescriptorResources();
-            createCommandResources();
-            createSyncResources();
-            createSwapchain();
-        }
-        catch (Exception error)
-        {
-            shutdown();
-            throw error;
-        }
+        createSwapchain();
     }
 
     override string name() const { return "Vulkan"; }
@@ -1049,6 +1074,7 @@ final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPrese
             _physicalDevice = device;
             _graphicsFamily = graphics;
             _presentFamily = present;
+            _swapchainFormat = chooseSurfaceFormat(formats).format;
         }
         if (_physicalDevice is null)
             throw new Exception("No Vulkan device supports graphics, presentation, and VK_KHR_swapchain");
@@ -1270,6 +1296,25 @@ final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPrese
         _presentFencePending.length = 0;
     }
 
+    private static VkSurfaceFormatKHR chooseSurfaceFormat(const(VkSurfaceFormatKHR)[] formats)
+    {
+        VkSurfaceFormatKHR chosen = formats[0];
+        foreach (format; formats)
+        {
+            if (format.format == VK_FORMAT_B8G8R8A8_UNORM || format.format == VK_FORMAT_R8G8B8A8_UNORM)
+            {
+                chosen = format;
+                if (format.format == VK_FORMAT_B8G8R8A8_UNORM) break;
+            }
+        }
+        if (formats.length == 1 && formats[0].format == VK_FORMAT_UNDEFINED)
+        {
+            chosen.format = VK_FORMAT_B8G8R8A8_UNORM;
+            chosen.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+        }
+        return chosen;
+    }
+
     private void createSwapchain(VkSwapchainKHR oldSwapchain = VK_NULL_HANDLE)
     {
         VkSurfaceCapabilitiesKHR capabilities;
@@ -1288,20 +1333,7 @@ final class VulkanRenderer : RenderBackend, PreparedResizeBackend, PreparedPrese
         auto modes = presentModes();
         if (formats.length == 0 || modes.length == 0)
             throw new Exception("The Vulkan surface has no formats or presentation modes");
-        auto chosen = formats[0];
-        foreach (format; formats)
-        {
-            if (format.format == VK_FORMAT_B8G8R8A8_UNORM || format.format == VK_FORMAT_R8G8B8A8_UNORM)
-            {
-                chosen = format;
-                if (format.format == VK_FORMAT_B8G8R8A8_UNORM) break;
-            }
-        }
-        if (formats.length == 1 && formats[0].format == VK_FORMAT_UNDEFINED)
-        {
-            chosen.format = VK_FORMAT_B8G8R8A8_UNORM;
-            chosen.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-        }
+        const chosen = chooseSurfaceFormat(formats);
         const nextFormat = chosen.format;
         const needsFormatResources = _renderPass == VK_NULL_HANDLE ||
             _pipeline == VK_NULL_HANDLE || _imagePipeline == VK_NULL_HANDLE ||

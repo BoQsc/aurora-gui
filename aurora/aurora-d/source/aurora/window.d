@@ -14,7 +14,7 @@ import aurora.platform.base : NativeWindowPlacement;
 import aurora.render.base : FrameProgressBackend, PreparedPresentationBackend, PreparedResizeBackend, RenderBackend, RendererPreference, RendererStats;
 import aurora.render.drawlist : DrawList;
 import aurora.render.scene : RenderLayer, RenderScene;
-import aurora.render.select : createRenderBackend;
+import aurora.render.select : RenderStartup, createRenderBackend;
 import aurora.render.software : SoftwareRenderer;
 import aurora.surface : Surface;
 import aurora.text.atlas : FontSystem;
@@ -193,6 +193,8 @@ final class GuiWindow : WidgetHost, NativeWindowSink
     private CompositorStats _compositorStats;
     private ulong _nativeTickCount;
     private RenderBackend _renderer;
+    private RenderStartup _rendererStartup;
+    private bool _closing;
     private string _rendererFallbackReason;
     private FrameTraceEntry[] _frameTrace;
     private ResizeTraceEntry[] _resizeTrace;
@@ -262,19 +264,26 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         _resizeProxyDrawList = new DrawList(_fonts);
         _scene = new RenderScene();
         _resizeProxyScene = new RenderScene();
-        _snapshot = new Surface(_framebufferSize.width, _framebufferSize.height);
-        _resizeSnapshot = new Surface(_framebufferSize.width, _framebufferSize.height);
         _native = new PlatformWindow(_options, this);
         synchronizeNativeMetrics();
-        _snapshot.resize(_framebufferSize.width, _framebufferSize.height);
-        _renderer = createRenderBackend(_options, _native, _framebufferSize,
-            _rendererFallbackReason);
+        // Loading Vulkan before Win32/DWM initialization makes the two
+        // drivers contend for the process loader lock. Overlap the Vulkan
+        // work with scene construction and the first paint instead.
+        _rendererStartup = RenderStartup.start(_options);
+        scope (failure) if (_rendererStartup !is null) _rendererStartup.discard();
+        if (_rendererStartup !is null)
+            _renderer = new SoftwareRenderer(_framebufferSize, true);
+        else
+            _renderer = createRenderBackend(_options, _native, _framebufferSize,
+                _rendererFallbackReason);
     }
 
     Surface surface()
     {
         ensureScene();
-        _snapshot.resize(_framebufferSize.width, _framebufferSize.height);
+        if (_snapshot is null)
+            _snapshot = new Surface(_framebufferSize.width, _framebufferSize.height);
+        else _snapshot.resize(_framebufferSize.width, _framebufferSize.height);
         SoftwareRenderer.renderSceneInto(_scene, _snapshot);
         return _snapshot;
     }
@@ -495,6 +504,7 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         return _native !is null && _native.setIconPath(path);
     }
     string rendererName() const { return _renderer is null ? "None" : _renderer.name(); }
+    bool rendererPending() const { return _rendererStartup !is null; }
     bool hardwareAccelerated() const { return _renderer !is null && _renderer.hardwareAccelerated(); }
     bool rendererSupportsLiveResizeScaling() const
     {
@@ -1258,9 +1268,32 @@ final class GuiWindow : WidgetHost, NativeWindowSink
         _renderer = new SoftwareRenderer(_framebufferSize);
     }
 
+    private void advanceRendererStartup()
+    {
+        // A prepared resize, presentation swap or retained reflow must finish
+        // on its original backend. Re-read the current framebuffer on handoff.
+        if (_nativeResizeActive || _resizeProxyOneShotActive || _preparedViewFrame ||
+            _layoutMotion.active || _closing) return;
+        try
+        {
+            auto backend = _rendererStartup.poll(_native, _framebufferSize);
+            if (backend is null) return;
+            _renderer.shutdown();
+            _renderer = backend;
+            requestFrame();
+        }
+        catch (Exception error)
+        {
+            _rendererFallbackReason = error.msg;
+            _rendererStartup.discard();
+        }
+        _rendererStartup = null;
+    }
+
     override void onNativeTick(double deltaSeconds)
     {
         ++_nativeTickCount;
+        if (_rendererStartup !is null) advanceRendererStartup();
         if (_retiredViewResources && !_preparedViewFrame && !_layoutMotion.active)
         {
             auto presentation = cast(PreparedPresentationBackend) _renderer;
@@ -1312,12 +1345,19 @@ final class GuiWindow : WidgetHost, NativeWindowSink
 
     override bool onNativeCloseRequested()
     {
-        return onCloseRequested is null ? true : onCloseRequested();
+        if (onCloseRequested !is null && !onCloseRequested()) return false;
+        _closing = true;
+        return true;
     }
 
     override void onNativeShutdown()
     {
         endSynchronizedPointer();
+        if (_rendererStartup !is null)
+        {
+            _rendererStartup.discard();
+            _rendererStartup = null;
+        }
         if (_renderer !is null)
             _renderer.shutdown();
     }
@@ -1641,6 +1681,8 @@ final class GuiWindow : WidgetHost, NativeWindowSink
     private void refreshResizeProxyFromScene()
     {
         if (_scene is null || _scene.base is null) return;
+        if (_resizeSnapshot is null)
+            _resizeSnapshot = new Surface(_framebufferSize.width, _framebufferSize.height);
         // The software backend already owns the exact pixels that were just
         // presented. Reuse them directly instead of rasterizing the complete
         // widget tree again when the user grabs a border. The pixels must be

@@ -1,0 +1,280 @@
+{
+  "schemaVersion": 2,
+  "window": {
+    "title": "DeepSeek Autocomplete",
+    "width": 1180,
+    "height": 820,
+    "minWidth": 960,
+    "minHeight": 640,
+    "theme": "dark",
+    "decorated": false
+  },
+  "themeOverrides": {
+    "border": "#8c9aad"
+  },
+  "root": {
+    "id": "root",
+    "type": "column",
+    "background": "$windowBackground",
+    "spacing": 0,
+    "padding": 0,
+    "children": [
+      {
+        "id": "app-titlebar",
+        "type": "titleBar",
+        "text": "DeepSeek Autocomplete",
+        "height": 34
+      },
+      {
+        "type": "row",
+        "flex": 1,
+        "padding": 24,
+        "spacing": 0,
+        "children": [
+          {
+            "type": "spacer",
+            "flex": 1
+          },
+          {
+            "id": "workbench",
+            "type": "column",
+            "width": 880,
+            "spacing": 12,
+            "padding": 24,
+            "radius": 12,
+            "background": "$panelBackground",
+            "children": [
+              {
+                "id": "header-row",
+                "type": "row",
+                "height": 40,
+                "spacing": 12,
+                "children": [
+                  {
+                    "id": "heading",
+                    "type": "label",
+                    "text": "Write with DeepSeek",
+                    "flex": 1,
+                    "height": 40,
+                    "fontSize": 26,
+                    "textColor": "$text"
+                  },
+                  {
+                    "id": "provider",
+                    "type": "label",
+                    "text": "DeepSeek",
+                    "width": 110,
+                    "height": 40,
+                    "fontSize": 13,
+                    "align": "right",
+                    "textColor": "$textMuted",
+                    "tooltip": "Suggestions use the active DeepSeek model from Aurora OpenCode Pro"
+                  }
+                ]
+              },
+              {
+                "id": "intro",
+                "type": "label",
+                "text": "Keep typing. Press Tab to drop the ghost suggestion into your draft.",
+                "height": 24,
+                "textColor": "$textMuted"
+              },
+              {
+                "id": "mode-row",
+                "type": "row",
+                "height": 36,
+                "spacing": 8,
+                "children": [
+                  {
+                    "id": "mode-label",
+                    "type": "label",
+                    "text": "Tab inserts",
+                    "width": 104,
+                    "height": 36,
+                    "textColor": "$textMuted",
+                    "tooltip": "Choose how much of the suggestion Tab accepts"
+                  },
+                  {
+                    "id": "mode-word",
+                    "type": "button",
+                    "text": "Next word",
+                    "action": "mode-word",
+                    "active": true,
+                    "width": 116,
+                    "height": 36,
+                    "tooltip": "Tab accepts the next word of the suggestion"
+                  },
+                  {
+                    "id": "mode-sentence",
+                    "type": "button",
+                    "text": "Next sentence",
+                    "action": "mode-sentence",
+                    "width": 132,
+                    "height": 36,
+                    "tooltip": "Tab accepts through the end of the next sentence"
+                  },
+                  {
+                    "id": "mode-paragraph",
+                    "type": "button",
+                    "text": "Next paragraph",
+                    "action": "mode-paragraph",
+                    "width": 144,
+                    "height": 36,
+                    "tooltip": "Tab accepts the whole suggested paragraph"
+                  },
+                  {
+                    "type": "spacer",
+                    "flex": 1
+                  },
+                  {
+                    "id": "refresh",
+                    "type": "button",
+                    "text": "New suggestion",
+                    "action": "refresh",
+                    "width": 148,
+                    "height": 36,
+                    "tooltip": "Ask DeepSeek for a fresh suggestion"
+                  }
+                ]
+              },
+              {
+                "id": "editor",
+                "type": "textArea",
+                "flex": 1,
+                "events": ["change", "cursor"],
+                "placeholder": "Start typing your draft...",
+                "highlightCurrentLine": true,
+                "fontSize": 16,
+                "tooltip": "Your draft. Press Tab to accept the ghost suggestion.",
+                "menu": [
+                  {"label": "Accept next word", "shortcut": "Tab", "action": "accept-word"},
+                  {"label": "Accept next sentence", "action": "accept-sentence"},
+                  {"label": "Accept next paragraph", "action": "accept-paragraph"},
+                  {"separator": true},
+                  {"label": "New suggestion", "action": "refresh"},
+                  {"label": "Dismiss suggestion", "action": "dismiss"},
+                  {"separator": true},
+                  {"label": "Clear draft", "action": "clear"}
+                ]
+              },
+              {
+                "id": "suggestion-card",
+                "type": "column",
+                "height": 160,
+                "padding": 12,
+                "spacing": 6,
+                "radius": 8,
+                "background": "$panelElevated",
+                "border": "$border",
+                "children": [
+                  {
+                    "id": "suggestion-header",
+                    "type": "row",
+                    "height": 20,
+                    "spacing": 8,
+                    "children": [
+                      {
+                        "id": "suggestion-title",
+                        "type": "label",
+                        "text": "GHOST SUGGESTION",
+                        "width": 180,
+                        "height": 20,
+                        "fontSize": 12,
+                        "textColor": "$textMuted"
+                      },
+                      {
+                        "type": "spacer",
+                        "flex": 1
+                      },
+                      {
+                        "id": "suggestion-meta",
+                        "type": "label",
+                        "text": "Waiting for your draft",
+                        "flex": 1,
+                        "height": 20,
+                        "fontSize": 12,
+                        "align": "right",
+                        "textColor": "$textMuted",
+                        "allowTextClip": true,
+                        "tooltip": "Model, latency and status of the latest suggestion"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "ghost",
+                    "type": "textArea",
+                    "flex": 1,
+                    "readOnly": true,
+                    "fontSize": 15,
+                    "textColor": "$text",
+                    "placeholder": "No suggestion yet — start typing and DeepSeek will pick up the thread.",
+                    "tooltip": "DeepSeek's suggested continuation. Press Tab to insert it."
+                  }
+                ]
+              },
+              {
+                "id": "footer-row",
+                "type": "row",
+                "height": 36,
+                "spacing": 12,
+                "children": [
+                  {
+                    "id": "status",
+                    "type": "label",
+                    "text": "Start typing — DeepSeek suggests what comes next.",
+                    "flex": 1,
+                    "height": 36,
+                    "fontSize": 13,
+                    "textColor": "$textMuted",
+                    "allowTextClip": true,
+                    "tooltip": "Current activity"
+                  },
+                  {
+                    "id": "accepted-count",
+                    "type": "label",
+                    "text": "0 accepted",
+                    "width": 110,
+                    "height": 36,
+                    "fontSize": 13,
+                    "align": "right",
+                    "textColor": "$textMuted"
+                  },
+                  {
+                    "id": "accept-button",
+                    "type": "button",
+                    "text": "Accept",
+                    "action": "accept",
+                    "width": 96,
+                    "height": 36,
+                    "tooltip": "Insert the current suggestion into the draft (same as Tab)"
+                  },
+                  {
+                    "id": "clear",
+                    "type": "button",
+                    "text": "Clear",
+                    "action": "clear",
+                    "width": 84,
+                    "height": 36,
+                    "tooltip": "Empty the draft and start over"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "spacer",
+            "flex": 1
+          }
+        ]
+      },
+      {
+        "id": "pulse",
+        "type": "canvas",
+        "width": 1,
+        "height": 1,
+        "events": ["tick"],
+        "tickHz": 20
+      }
+    ]
+  }
+}
