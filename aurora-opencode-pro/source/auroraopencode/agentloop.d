@@ -25,16 +25,36 @@ int providerContextLimit(string failure)
     catch (Exception) return 0;
 }
 
-/// HTTP 400 also covers unsupported models, rejected credentials and exhausted
-/// quotas. None of those is context pressure: treating one as an overflow
-/// tightened the learned compaction budget on every automatic retry until it
-/// reached a single token and compacted every message.
+/// Explicit overflow wording is stronger evidence than a generic HTTP 400
+/// type such as `invalid_request_error`, which providers also attach to
+/// malformed requests, unsupported parameters and upstream rejections that
+/// have nothing to do with context pressure.
+bool explicitContextOverflowFailure(string failure)
+{
+    const lower = failure.toLower();
+    return providerContextLimit(failure) > 0 ||
+        lower.indexOf("context_length_exceeded") >= 0 ||
+        lower.indexOf("maximum context length") >= 0 ||
+        lower.indexOf("prompt is too long") >= 0 ||
+        lower.indexOf("too many tokens") >= 0 ||
+        lower.indexOf("context window exceeded") >= 0 ||
+        lower.indexOf("available context size") >= 0 ||
+        lower.indexOf("exceeds the available context") >= 0;
+}
+
+/// HTTP 400 also covers unsupported models, rejected credentials, exhausted
+/// quotas and opaque upstream rejections such as CommandCode's generic
+/// `invalid_request_error`. None of those is context pressure: treating one as
+/// an overflow tightened the learned compaction budget on every automatic
+/// retry until it reached a single token and compacted every message.
 bool nonContextClientFailure(string failure)
 {
+    if (explicitContextOverflowFailure(failure)) return false;
     const lower = failure.toLower();
     foreach (phrase; [
         "not supported", "unsupported", "unknown model", "invalid model",
         "model_not_found", "model not found", "no such model", "does not exist",
+        "invalid_request_error", "provider rejected this request",
         "invalid api key", "incorrect api key", "invalid_api_key",
         "unauthorized", "authentication", "forbidden", "permission denied",
         "rate limit", "rate_limit", "quota", "insufficient", "billing",

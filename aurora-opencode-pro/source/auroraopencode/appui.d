@@ -15620,6 +15620,10 @@ public final class OpenCodeRoot : VBox
     private string _contextLimitsBaseUrl;
     private int[string] _learnedCompactionBudgets;
     private string _compactionBudgetsBaseUrl;
+    // Models whose learned budget came from an opaque HTTP 400 estimate rather
+    // than a provider-reported window. A fresh chat or refreshed provider
+    // metadata clears these; only explicit windows stay model-wide.
+    private bool[string] _opaqueLearnedBudgets;
     private bool _llamaCppEndpoint;
     private bool _llamaCppEndpointForcedForTesting;
     private string _reasoningCapsBaseUrl;
@@ -16240,6 +16244,12 @@ private string _suggestExcludeId;
     /// sent was at least this large; a small one is some other client error
     /// (a bad key, an unknown model) and is left to the auto-resend path.
     private enum int opaqueOverflowTokenFloor = 40_000;
+    /// The fixed system prompt and native tool schemas are tens of kilobytes
+    /// (~10K tokens). An opaque overflow estimate must not shrink the request
+    /// target below what that fixed overhead needs, or every request (including
+    /// a one-word greeting) compacts against an impossible budget and the meter
+    /// pins at 100%.
+    private enum int minimumOpaqueContextBudget = 32_768;
 
     // Per-user-turn clock for the action-group header ("Worked for 0m 3s"). The
     // clock spans the whole turn — every tool-continuation round re-enters the
@@ -21768,6 +21778,11 @@ private string _suggestExcludeId;
         session.providerBaseUrl = _settings.baseUrl;
         session.projectId = activeProjectId();
         session.updatedAt = Clock.currTime.toUnixTime();
+        // An opaque overflow estimate belongs to the conversation that hit it;
+        // a fresh chat starts from the configured target/window again.
+        foreach (model; _opaqueLearnedBudgets.keys)
+            _learnedCompactionBudgets.remove(model);
+        _opaqueLearnedBudgets = null;
         _sessions ~= session;
         _current = cast(int) _sessions.length - 1;
         loadRuntime(_current);
@@ -37301,8 +37316,11 @@ private void pollButtonSuggestionRequest()
         // is an overflow, a small one is some other client error. Without this
         // the chat can never be sent again - the identical bytes are refused
         // every time, so neither an automatic replay nor the Retry button helps.
-        // An explicit unsupported-model, credential or quota error is never a
-        // size overflow; treating one as overflow compacted every message.
+        // An explicit unsupported-model, credential, quota or generic
+        // invalid_request_error rejection is never a size overflow; treating
+        // one as overflow compacted every message and eventually shrank the
+        // shared model budget to the 1024-token floor.
+        const exactProviderLimit = reportedLimit > 0;
         if (available <= 0)
         {
             if (!failureText.canFind("HTTP 400") ||
@@ -37312,9 +37330,11 @@ private void pollButtonSuggestionRequest()
             available = sentTokens > cast(size_t) int.max
                 ? int.max : cast(int) sentTokens;
         }
-        // The server may report a larger window than the selected target. An
-        // overflow still means our local byte estimate was too optimistic.
-        if (available < effectiveContextLimit(session.model))
+        // Only a provider-reported window replaces the model's provider limit.
+        // An opaque rejection only proves this request was large; storing our
+        // own sent-byte estimate as the window pinned every conversation on
+        // that model at 100% and compacted new greetings against it.
+        if (exactProviderLimit && available < effectiveContextLimit(session.model))
         {
             _providerContextLimits[session.model] = available;
             _contextLimitsBaseUrl = _settings.baseUrl;
@@ -37328,6 +37348,7 @@ private void pollButtonSuggestionRequest()
         if (_compactionBudgetsBaseUrl != _settings.baseUrl)
         {
             _learnedCompactionBudgets = null;
+            _opaqueLearnedBudgets = null;
             _compactionBudgetsBaseUrl = _settings.baseUrl;
         }
         // An actual tokenizer overflow is stronger evidence than the byte
@@ -37335,19 +37356,31 @@ private void pollButtonSuggestionRequest()
         // A window the provider explicitly reported tightens to 3/4 once;
         // repeated identical reports must not compound the learned target to
         // a single token and compact every message. An opaque rejection only
-        // exposes the attempted size, so it tightens incrementally until the
-        // retry fits.
+        // exposes the attempted size, so it tightens once toward that size and
+        // never below the floor the fixed prompt and tool schemas require.
         long tighterBudget;
-        if (reportedLimit > 0)
+        if (exactProviderLimit)
             tighterBudget = cast(long) reportedLimit * 3 / 4;
         else
+        {
             tighterBudget = cast(long)(currentBudget < available ? currentBudget : available)
                 * 3 / 4;
+            if (tighterBudget < minimumOpaqueContextBudget)
+                tighterBudget = minimumOpaqueContextBudget;
+        }
         if (currentBudget < tighterBudget) tighterBudget = currentBudget;
-        if (tighterBudget < 1024 && available >= 1024) tighterBudget = 1024;
+        if (exactProviderLimit && tighterBudget < 1024 && available >= 1024)
+            tighterBudget = 1024;
         if (tighterBudget <= 0) return false;
         if (tighterBudget > int.max) tighterBudget = int.max;
+        // Retrying the same rejected size cannot help; do not compound the
+        // learned budget or start another automatic retry loop.
+        if (tighterBudget >= currentBudget) return false;
         _learnedCompactionBudgets[session.model] = cast(int) tighterBudget;
+        if (exactProviderLimit)
+            _opaqueLearnedBudgets.remove(session.model);
+        else
+            _opaqueLearnedBudgets[session.model] = true;
         _forceCompactNextRequest = true;
         _contextOverflowRetryUsed = true;
         refreshUsageBadge();
@@ -37357,7 +37390,7 @@ private void pollButtonSuggestionRequest()
         _autoResendMessage = cast(int) session.messages.length - 1;
         _autoResendResetMs = 0;
         _lastAutoResendSeconds = -1;
-        updateStatus(availableContextFromError(failureText) > 0
+        updateStatus(reportedLimit > 0
             ? "Server context limit learned; compacting and retrying..."
             : "Provider refused the request as too large; compacting the " ~
                 "history and retrying...");
@@ -37379,6 +37412,8 @@ private void pollButtonSuggestionRequest()
             {
                 setContextBudgetForModel(_settings, _settings.baseUrl, model,
                     limit);
+                _learnedCompactionBudgets.remove(model);
+                _opaqueLearnedBudgets.remove(model);
                 saveSettingsNow();
                 refreshUsageBadge();
             }, enabled);
@@ -39199,6 +39234,14 @@ private void pollButtonSuggestionRequest()
                         _providerContextLimits = null;
                     foreach (model, limit; event.modelContextLimits)
                     {
+                        // A refreshed provider catalog supersedes a budget
+                        // inferred from one opaque rejection.
+                        if (limit > 0)
+                            if (model in _opaqueLearnedBudgets)
+                            {
+                                _opaqueLearnedBudgets.remove(model);
+                                _learnedCompactionBudgets.remove(model);
+                            }
                         // Dropping a budget learned from a smaller window: left
                         // in place it pins the meter at 100% and compacts every
                         // request against a window the server no longer has.
@@ -42753,6 +42796,8 @@ private void pollButtonSuggestionRequest()
     {
         setContextBudgetForModel(_settings, _settings.baseUrl,
             _settings.model, limit);
+        _learnedCompactionBudgets.remove(_settings.model);
+        _opaqueLearnedBudgets.remove(_settings.model);
         refreshUsageBadge();
     }
 

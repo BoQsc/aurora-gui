@@ -21,6 +21,10 @@ int main()
         "supported on this endpoint. [https://api.commandcode.ai/provider/v1]"),
         "An unsupported-model 400 was not recognized as a client error");
     assert(nonContextClientFailure("HTTP 401: invalid API key"));
+    assert(nonContextClientFailure(
+        "Upstream returned HTTP 400: The provider rejected this request " ~
+        "(type: invalid_request_error). [https://api.commandcode.ai/provider/v1]"),
+        "A generic provider invalid_request_error 400 was treated as overflow");
     assert(!nonContextClientFailure(
         "Upstream returned HTTP 400: request (100000 tokens) exceeds the " ~
         "available context size (80000 tokens), try increasing it"),
@@ -63,6 +67,40 @@ int main()
         assert(root.requestContextBudgetForTesting(settings.model) == 500_000,
             "A non-overflow HTTP 400 shrank the learned compaction budget");
     }
+    // CommandCode's generic invalid_request_error is likewise not evidence of
+    // context pressure, even when the transcript is large enough for the
+    // opaque-overflow size fallback.
+    foreach (_; 0 .. 12)
+    {
+        root.failRequestThroughServiceForTesting(
+            "Upstream returned HTTP 400: The provider rejected this request " ~
+            "(type: invalid_request_error). [https://api.commandcode.ai/provider/v1]");
+        assert(root.requestContextBudgetForTesting(settings.model) == 500_000,
+            "A generic invalid_request_error shrank the learned compaction budget");
+    }
+
+    // An opaque oversized request may tighten the budget toward the attempted
+    // size once, but repeated evidence must never compound it to the 1024-token
+    // floor or leak that estimate into a fresh conversation.
+    root.newChatForTesting();
+    root.addConversationForTesting(["user", "assistant"],
+        ["x".replicate(200_000), "Reply."]);
+    root.failRequestThroughServiceForTesting(
+        "Upstream returned HTTP 400: The request could not be processed " ~
+        "[https://api.opencode.ai/zen/go/v1]");
+    assert(root.requestContextBudgetForTesting(settings.model) >= 32_768,
+        "An opaque 400 shrank the budget below the fixed prompt/tools floor");
+    foreach (_; 0 .. 12)
+    {
+        root.failRequestThroughServiceForTesting(
+            "Upstream returned HTTP 400: The request could not be processed " ~
+            "[https://api.opencode.ai/zen/go/v1]");
+        assert(root.requestContextBudgetForTesting(settings.model) >= 32_768,
+            "Repeated opaque overflow evidence collapsed the budget");
+    }
+    root.newChatForTesting();
+    assert(root.requestContextBudgetForTesting(settings.model) == 500_000,
+        "An opaque estimate from an old chat leaked into a fresh conversation");
 
     // A genuine refusal that reports the provider window still learns a
     // tighter target, and repeated identical evidence does not compound it.
