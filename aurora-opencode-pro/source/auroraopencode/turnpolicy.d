@@ -6,7 +6,7 @@ import auroraopencode.planmode : planModeProposalPending;
 import auroraopencode.executioncontrol : executionState, executionShouldContinue;
 import auroraopencode.taskcontinuation : taskAwaitingInput;
 
-import std.string : startsWith, strip;
+import std.string : startsWith, strip, toLower;
 
 enum TurnAction { settle, failed, interrupted, applySteering, request, waitInput, waitChildren, reportChild }
 
@@ -50,6 +50,17 @@ bool hasIncompleteTaskSteps(const ref ChatSession session)
     foreach (plan; session.nestedPlans)
         foreach (step; plan.steps) if (step.status != "completed") return true;
     return false;
+}
+
+/// A provider stopped the reply at its output-token limit. A truncated prose
+/// answer is still deliverable; an empty one (for example reasoning that
+/// consumed the whole budget) has to be recovered instead of reported as a
+/// terminal "no usable answer" failure.
+private bool truncatedFinishReason(string reason)
+{
+    const lower = reason.toLower();
+    return lower == "length" || lower == "max_tokens" ||
+        lower == "max_output_tokens" || lower == "max_output_length";
 }
 
 /// Remove the trailing assistant answer the outcome ledger rejected as
@@ -128,6 +139,7 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
     bool hasCalls;
     bool usable;
     bool emptyReply;
+    string replyFinishReason;
     foreach_reverse (index; activeMessagePath(session))
     {
         const ref message = session.messages[index];
@@ -139,14 +151,13 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
         if (message.role != "assistant") continue;
         sawReply = true;
         hasCalls = message.toolCalls.length > 0;
-        usable = !message.failed && message.finishReason != "length" &&
-            message.finishReason != "max_tokens" && !hasCalls &&
+        replyFinishReason = policy.finishReason.length
+            ? policy.finishReason : message.finishReason;
+        usable = !message.failed && !hasCalls &&
             message.content.strip.length > 0;
         emptyReply = !message.failed && !hasCalls &&
             message.content.strip.length == 0 &&
-            message.finishReason != "length" &&
-            message.finishReason != "max_tokens" &&
-            !message.finishReason.startsWith("cancelled");
+            !replyFinishReason.startsWith("cancelled");
         break;
     }
 
@@ -204,6 +215,8 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
             result.turnStatus = "running";
             result.taskStatus = "active";
             result.guidance = recovery.guidance;
+            if (truncatedFinishReason(replyFinishReason))
+                result.guidance ~= "The previous response hit the output limit before producing visible text or a tool call. Keep reasoning brief and produce the next concrete answer or tool call now.\n";
             result.status = "Recovering an empty response…";
             result.recoveryDelayMs = recovery.delayMs;
             return result;

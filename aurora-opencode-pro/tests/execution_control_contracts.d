@@ -206,6 +206,54 @@ int main()
         "An empty tool-less reply settled as a completed turn with no result");
     writeln("PASS an empty tool-less reply is retried instead of settling with no result");
 
+    // A reasoning-only reply that exhausts the provider's output budget ends
+    // with finishReason length/max_tokens and no visible text or tool call. It
+    // must recover instead of failing with "The model returned no usable answer."
+    foreach (reason; ["length", "max_tokens", "max_output_tokens", "MAX_OUTPUT_LENGTH"])
+    {
+        s = pending(); s.verificationStatus="passed";
+        append(s,"tool","Changed the requested implementation",false,"edit");
+        s.messages[$-1].workspaceChanged=true;
+        append(s,"assistant","",false);
+        s.messages[$-1].reasoning="Hidden reasoning consumed the entire output budget.";
+        s.messages[$-1].finishReason=reason;
+        s.taskSteps[0].status="completed";
+        TurnPolicy limitPolicy; limitPolicy.toolsEnabled=true; limitPolicy.finishReason=reason;
+        auto recoveredLimit = decideTurn(s,limitPolicy);
+        assert(recoveredLimit.action == TurnAction.request &&
+            recoveredLimit.guidance.indexOf("empty_answer")>=0 &&
+            recoveredLimit.guidance.indexOf("output limit")>=0 &&
+            recoveredLimit.turnStatus == "running" && recoveredLimit.taskStatus == "active",
+            "A reasoning-only reply that hit the output limit failed instead of recovering: " ~
+            recoveredLimit.status);
+    }
+    // The desktop done path consults the policy with the live event reason
+    // before the reply is stamped, so that reason must select the same path.
+    s = pending(); s.verificationStatus="passed";
+    append(s,"tool","Changed the requested implementation",false,"edit");
+    s.messages[$-1].workspaceChanged=true;
+    append(s,"assistant","",false);
+    s.taskSteps[0].status="completed";
+    TurnPolicy liveLimit; liveLimit.toolsEnabled=true; liveLimit.finishReason="length";
+    auto liveRecovered = decideTurn(s,liveLimit);
+    assert(liveRecovered.action == TurnAction.request &&
+        liveRecovered.guidance.indexOf("output limit")>=0,
+        "The live finish reason was ignored before the reply was stamped");
+    // Truncated prose with visible content is still a deliverable answer; it
+    // must not be reported as a terminal "no usable answer" failure.
+    s = pending(); s.verificationStatus="passed";
+    append(s,"tool","Changed the requested implementation",false,"edit");
+    s.messages[$-1].workspaceChanged=true;
+    append(s,"assistant","Partial answer that reached the output limit",false);
+    s.messages[$-1].finishReason="length";
+    s.taskSteps[0].status="completed";
+    TurnPolicy truncatedPolicy; truncatedPolicy.toolsEnabled=true;
+    auto truncatedReply = decideTurn(s,truncatedPolicy);
+    assert(truncatedReply.action == TurnAction.settle && truncatedReply.turnStatus == "completed",
+        "A truncated prose reply was reported as no usable answer instead of delivered: " ~
+        truncatedReply.status);
+    writeln("PASS output-limit reasoning-only replies recover and truncated prose is delivered");
+
     s = pending(); s.verificationStatus="passed"; s.verificationScope="current";
     append(s,"tool","Checks passed",false,"run");
     s.messages[$-1].verificationCheck="verify:tests,interaction";
