@@ -1,11 +1,12 @@
 module auroraopencode.requestbuilder;
 
 import auroraopencode.core : ChatMessage, ChatSession, ChatRequestMessage,
-    activeMessagePath;
+    OpenCodeToolCall, activeMessagePath;
 import auroraopencode.imagehistory : requestHistoryImageIndices, isScreenshot;
 import auroraopencode.imagecontext : retiredImageIds, imageReferenceId;
 import std.algorithm : canFind;
 import std.conv : to;
+import std.json : JSONType, parseJSON;
 import auroraopencode.outputguard : outputFailurePrefix, outputRecoveryMarker;
 import std.string : startsWith;
 import auroraopencode.grepformat : compactGrepHistory;
@@ -27,6 +28,28 @@ private bool liveControlInstruction(const ref ChatMessage message)
         message.content.startsWith("Plan progress checkpoint: ") ||
         message.content.startsWith("Plan review reminder: ")) return false;
     return turnControlState(message);
+}
+
+/// Tool-call arguments travel on the wire as a JSON object string. Strict
+/// providers reject the entire conversation when a historical failed call
+/// still carries malformed arguments, so repair only the projected copy. The
+/// saved transcript keeps the original failure evidence.
+private OpenCodeToolCall[] repairedOutgoingToolCalls(
+    const(OpenCodeToolCall)[] calls)
+{
+    auto projected = calls.dup;
+    foreach (ref call; projected)
+    {
+        bool validObject;
+        try
+        {
+            const value = parseJSON(call.arguments);
+            validObject = value.type == JSONType.object;
+        }
+        catch (Exception) {}
+        if (!validObject) call.arguments = "{}";
+    }
+    return projected;
 }
 
 public ChatRequestMessage[] projectRequestMessages(
@@ -130,7 +153,7 @@ public ChatRequestMessage[] projectRequestMessages(
                     request.role = message.role;
                     request.content = message.content;
                     request.reasoningContent = message.reasoning;
-                    request.toolCalls = message.toolCalls.dup;
+                    request.toolCalls = repairedOutgoingToolCalls(message.toolCalls);
                     messages ~= request;
                     if (sourcePositions !is null) *sourcePositions ~= slot;
                     foreach (k; slot + 1 .. replyEnd)

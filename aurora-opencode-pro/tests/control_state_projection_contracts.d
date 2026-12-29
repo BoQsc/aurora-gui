@@ -5,6 +5,7 @@ import auroraopencode.controlhistory;
 import auroraopencode.requestbuilder : projectRequestMessages;
 import auroraopencode.taskcontinuation : taskContinuationMarker;
 import std.conv : to;
+import std.json : JSONType, parseJSON;
 import std.stdio : writeln;
 import std.string : indexOf, startsWith;
 
@@ -145,6 +146,58 @@ int main()
     assert(bounded.length == 2 && bounded[1].content == "Working." &&
         !hasContent(bounded, "newest"),
         "a trailing task checkpoint was mistaken for a live instruction");
+
+    // Invalid historical tool-call arguments must be repaired only on the
+    // wire: strict providers reject malformed function.arguments with HTTP 400.
+    ChatSession invalidArgs;
+    add(invalidArgs, "user", "Run the probe.");
+    ChatMessage brokenCall;
+    brokenCall.id = "m" ~ to!string(invalidArgs.messages.length);
+    brokenCall.parentId = invalidArgs.activeLeafId;
+    brokenCall.role = "assistant";
+    brokenCall.toolCalls = [
+        OpenCodeToolCall("call-broken", "run",
+            `{"program":"python","args":["-c","print(1)"]`),
+        OpenCodeToolCall("call-empty", "read", ""),
+        OpenCodeToolCall("call-good", "read", `{"filePath":"a.txt"}`)
+    ];
+    invalidArgs.messages ~= brokenCall;
+    invalidArgs.activeLeafId = brokenCall.id;
+    string[] callIds = ["call-broken", "call-empty", "call-good"];
+    string[] callNames = ["run", "read", "read"];
+    foreach (i; 0 .. callIds.length)
+    {
+        add(invalidArgs, "tool", "result for " ~ callIds[i]);
+        invalidArgs.messages[$ - 1].toolCallId = callIds[i];
+        invalidArgs.messages[$ - 1].toolName = callNames[i];
+    }
+    const originalBroken = invalidArgs.messages[1].toolCalls[0].arguments;
+    const projectedInvalid = projectRequestMessages(invalidArgs);
+    assert(projectedInvalid.length == 5,
+        "unexpected repaired wire length " ~ to!string(projectedInvalid.length));
+    assert(projectedInvalid[1].role == "assistant" &&
+        projectedInvalid[1].toolCalls.length == 3,
+        "the repaired exchange lost its tool calls");
+    assert(projectedInvalid[1].toolCalls[0].id == "call-broken" &&
+        projectedInvalid[1].toolCalls[0].arguments == "{}" &&
+        projectedInvalid[1].toolCalls[1].arguments == "{}",
+        "malformed or empty arguments were not repaired on the wire");
+    assert(projectedInvalid[1].toolCalls[2].arguments == `{"filePath":"a.txt"}`,
+        "valid tool arguments changed during projection");
+    foreach (projectedCall; projectedInvalid[1].toolCalls)
+    {
+        bool validObject;
+        try validObject = parseJSON(projectedCall.arguments).type == JSONType.object;
+        catch (Exception) {}
+        assert(validObject,
+            "invalid tool-call arguments reached the provider: " ~ projectedCall.arguments);
+    }
+    assert(projectedInvalid[2].toolCallId == "call-broken" &&
+        projectedInvalid[3].toolCallId == "call-empty" &&
+        projectedInvalid[4].toolCallId == "call-good",
+        "repair broke tool call/result pairing");
+    assert(invalidArgs.messages[1].toolCalls[0].arguments == originalBroken,
+        "outgoing repair mutated the saved transcript");
 
     writeln("PASS superseded control state stays saved but off the wire; the live automatic turn keeps a user instruction");
     return 0;
