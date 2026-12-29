@@ -34277,21 +34277,26 @@ private void pollButtonSuggestionRequest()
             "Reminders tracked for this conversation. Active ones are attached to the next request."));
         hint.setScale(1);
         hint.setColor(opencodeMuted);
+        auto list = new VBox(8);
+        auto scroll = content.add(new ScrollView(list));
+        scroll.setId("oc-reminders-scroll");
+        scroll.layoutHints().flex = 1.0;
+        scroll.layoutHints().minHeight = 40;
         if (entries.length == 0)
         {
-            auto empty = content.add(new Label(
+            auto empty = list.add(new Label(
                 "Add a reminder JSON file under a user or project reminders folder to get started."));
             empty.setScale(1);
             empty.setColor(opencodeMuted);
         }
         foreach (entry; entries)
         {
-            content.add(reminderEntryCard(entry));
-            content.add(new Separator(Orientation.horizontal));
+            list.add(reminderEntryCard(entry));
+            list.add(new Separator(Orientation.horizontal));
         }
         if (requestReminderErrors.length)
         {
-            auto loadError = content.add(new Label(
+            auto loadError = list.add(new Label(
                 "Reminder load error: " ~ requestReminderErrors[0]));
             loadError.setScale(1);
             loadError.setColor(opencodeMuted);
@@ -44595,6 +44600,14 @@ private void pollButtonSuggestionRequest()
         showRemindersDialog();
         return findWidgetById(this, "oc-reminders-summary") is null ? ""
             : _reminderDialogSummary;
+    }
+
+    /// Test-only: how far the Reminders dialog list can scroll.
+    /// Needs the dialog open and laid out; -1 when the viewport is missing.
+    public int remindersScrollMaxForTesting()
+    {
+        auto view = cast(ScrollView) findWidgetById(this, "oc-reminders-scroll");
+        return view is null ? -1 : view.maxScroll();
     }
 
     public bool reminderEditorPresentForTesting()

@@ -5,8 +5,11 @@ import auroraopencode.appui : OpenCodeRoot;
 import auroraopencode.core : loadSettings, opencodeTheme, saveSettings,
     setOpencodeStateDirectoryForTesting;
 import auroraopencode.hostreminder : registerAuroraHostReminderProfile;
+import auroraopencode.requestreminder : registerRequestReminderDefinition,
+    RequestReminderDefinition;
 import core.thread : Thread;
 import core.time : MonoTime, msecs, seconds;
+import std.conv : to;
 import std.file : exists, mkdirRecurse, tempDir;
 import std.path : buildPath;
 import std.stdio : writeln;
@@ -80,6 +83,25 @@ int main()
     const summaryShot = buildPath("build", "reminder-ui-summary.ppm");
     window.saveScreenshot(summaryShot);
     writeln("summary screenshot: ", summaryShot);
+    assert(app.remindersScrollMaxForTesting() >= 0,
+        "reminders dialog is missing its scroll viewport");
+    foreach (i; 0 .. 12)
+    {
+        RequestReminderDefinition extra;
+        extra.id = "probe-scroll-" ~ to!string(i);
+        extra.label = "Probe reminder " ~ to!string(i);
+        extra.order = 100 + i;
+        extra.enabled = true;
+        extra.text = "Probe reminder body " ~ to!string(i);
+        registerRequestReminderDefinition(extra);
+    }
+    app.remindersDialogSummaryForTesting();
+    assert(driver.paint(), "painting the overflowed reminders dialog failed");
+    assert(app.remindersScrollMaxForTesting() > 0,
+        "reminders dialog did not scroll when the reminder list overflowed");
+    const overflowShot = buildPath("build", "reminder-ui-overflow.ppm");
+    window.saveScreenshot(overflowShot);
+    writeln("overflow screenshot: ", overflowShot);
     assert(app.reminderEditorPresentForTesting(),
         "reminder editor fields are missing from the UI");
     assert(driver.paint(), "painting the reminder editor failed");
