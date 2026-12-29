@@ -402,7 +402,18 @@ private FilesystemHostOutcome runFilesystemHost(const ref OpenCodeToolCall call,
             searchProgress.root = jsonString(searchArgs, "path").length ?
                 resolveToolPath(jsonString(searchArgs, "path"), workspace) : workspace;
             searchProgress.path = searchProgress.root;
-            searchProgress.folder = isFile(searchProgress.root) ? dirName(searchProgress.root) : searchProgress.root;
+            // A missing target is an ordinary tool error, not a host failure.
+            // std.file.isFile throws on a missing path; letting it escape this
+            // preparation step set hostFault and retried the same bad path for
+            // the whole timeout (a 15 s storm of 120 ms attempts that starved
+            // tool workers and delayed every other tool).
+            searchProgress.folder = searchProgress.root;
+            try
+            {
+                if (exists(searchProgress.root) && isFile(searchProgress.root))
+                    searchProgress.folder = dirName(searchProgress.root);
+            }
+            catch (Exception) {}
             searchProgress.query = jsonString(searchArgs, "pattern");
             searchProgress.filter = jsonString(searchArgs, "include");
         }

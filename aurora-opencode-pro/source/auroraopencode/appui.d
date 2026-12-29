@@ -132,7 +132,8 @@ import auroraopencode.taskpolicy : taskWorkspace, sameCheckout, requiredEvidence
 import auroraopencode.websearch : experimentalWebSearchEnabled;
 import auroraopencode.execution : ThreadEngine, RequestPhase;
 import auroraopencode.taskmutation : applyTaskPlan, applyTaskSubplan;
-import auroraopencode.toolsettlement : ToolResultPolicy, settleToolResult, advanceToolTaskState;
+import auroraopencode.toolsettlement : ToolResultPolicy, ToolSettlement,
+    settleToolResult, advanceToolTaskState;
 import auroraopencode.toolprotocol : normalizeToolCalls;
 import auroraopencode.checkpointbarrier : CheckpointBarrier;
 import auroraopencode.agentresult : subagentResult;
@@ -214,6 +215,7 @@ import auroraopencode.emergency : emergencyHeartbeat,
     freezeInvestigationReuseSeconds, freezeInvestigationTitle,
     FreezeConversation, overseerStallSeconds, setEmergencyReportEnabled,
     setOverseerEnabled, startEmergencyWatchdog;
+import auroraopencode.uimonitor : uiMonitorPop, uiMonitorPush;
 // Incremental reasoning layout decisions (see thinkinglayout.d).
 import auroraopencode.thinkinglayout : thinkingPrefixChunks,
     thinkingResumeOffset;
@@ -2524,6 +2526,8 @@ private final class MessageBubble : Widget
     {
         if (_thinkingPartsWidth == width && _thinkingPartsGen == _thinkingGen &&
             !_thinkingDirty) return;
+        uiMonitorPush("ensureThinkingParts");
+        scope (exit) uiMonitorPop();
         const text = thinkingText();
         const resized = _thinkingPartsWidth != width;
         _thinkingPartsWidth = width;
@@ -2820,6 +2824,8 @@ private final class MessageBubble : Widget
             if (_mdGens[index] == _contentGen && _mdWidths[index] == width)
                 return _mdCompositions[index];
         }
+        uiMonitorPush("markdownFor");
+        scope (exit) uiMonitorPop();
 
         // Static replies are byte-identical across the rebuilds that streaming
         // and conversation switching trigger, so reuse the composition an
@@ -2920,6 +2926,8 @@ private final class MessageBubble : Widget
 
     protected override Size onMeasure(Size available)
     {
+        uiMonitorPush("MessageBubble.onMeasure", _role);
+        scope (exit) uiMonitorPop();
         if (_hidden)
         {
             layoutHints().preferredWidth = 0;
@@ -3052,6 +3060,8 @@ private final class MessageBubble : Widget
     protected override void onPaint(ref Canvas canvas)
     {
         if (_hidden) return;
+        uiMonitorPush("MessageBubble.onPaint", _role);
+        scope (exit) uiMonitorPop();
         // Paint runs no markers of its own, so a fault during composeRuns or
         // drawLayout had only the preceding rebuild's marker to point at. Naming
         // the bubble here (role, index, content size) makes the crashing widget
@@ -3178,6 +3188,8 @@ private final class MessageBubble : Widget
                     noteActivity("paintMarkdown index=" ~ to!string(_messageIndex) ~
                         " items=" ~ to!string(composition.items.length) ~
                         " width=" ~ to!string(innerWidth));
+                    uiMonitorPush("paintMarkdown");
+                    scope (exit) uiMonitorPop();
                     // Register selectable runs first, then paint backgrounds,
                     // then the highlight (over the opaque code-block panel,
                     // under the code) and finally the glyphs. Building the runs
@@ -6527,23 +6539,61 @@ private final class LiveToolRow : Widget
         _detailTruncated = false;
         if (_detail.length == 0) return;
         import std.string : splitLines;
-        const lines = splitLines(_detail);
         const lineLimit = _hasSearchProgress || _hasReadProgress ? 24 : _outputPreview ? 8 : maxDetailLines;
         // A body that is still being produced keeps its newest lines visible.
         // Anchoring the block at its first line froze the preview the moment it
         // filled the cap, so a large streamed edit looked stalled and then
         // appeared in one piece when the tool settled; following the tail makes
         // every new line show up as it arrives.
-        const first = lines.length > lineLimit ? lines.length - lineLimit : 0;
-        _detailTruncated = first > 0;
-        foreach (index, raw; lines)
+        //
+        // Walk backwards from the end to find the start of the final lineLimit
+        // lines instead of splitting the whole (potentially multi-megabyte)
+        // streamed body on the UI thread for every progress snapshot.
+        size_t scanEnd = _detail.length;
+        if (_detail[scanEnd - 1] == '\n')
+            scanEnd = scanEnd >= 2 && _detail[scanEnd - 2] == '\r'
+                ? scanEnd - 2 : scanEnd - 1;
+        else if (_detail[scanEnd - 1] == '\r')
+            scanEnd -= 1;
+        size_t start = 0;
+        size_t breaks;
+        size_t cursor = scanEnd;
+        while (cursor > 0)
         {
-            if (index < first) continue;
-            if (index - first >= lineLimit)
+            const ch = _detail[cursor - 1];
+            if (ch == '\n')
+            {
+                const breakStart = cursor >= 2 && _detail[cursor - 2] == '\r'
+                    ? cursor - 2 : cursor - 1;
+                if (++breaks == lineLimit)
+                {
+                    start = cursor;
+                    break;
+                }
+                cursor = breakStart;
+            }
+            else if (ch == '\r')
+            {
+                if (++breaks == lineLimit)
+                {
+                    start = cursor;
+                    break;
+                }
+                cursor -= 1;
+            }
+            else cursor -= 1;
+        }
+        _detailTruncated = start > 0;
+        const lines = splitLines(_detail[start .. $]);
+        size_t shown;
+        foreach (raw; lines)
+        {
+            if (shown >= lineLimit)
             {
                 _detailTruncated = true;
                 break;
             }
+            ++shown;
             if (raw.length > maxDetailLineChars)
             {
                 size_t cut = maxDetailLineChars;
@@ -21982,17 +22032,21 @@ private string _suggestExcludeId;
         event.payloadJson = payloadJson;
         auto journal = cast(RepositoryRuntime) _runtime;
         if (!(journal !is null ? journal.enqueue(event) : _runtime.publish(event)))
+            runtimeJournalUnavailable();
+    }
+
+    private void runtimeJournalUnavailable()
+    {
+        _durabilityBlocked = true;
+        ++_storageFailureGeneration;
+        if (!_runtimeErrorReported)
         {
-            _durabilityBlocked = true;
-            ++_storageFailureGeneration;
-            if (!_runtimeErrorReported)
-            {
-                _runtimeErrorReported = true;
-                logError("agent runtime journal unavailable: " ~ _runtime.lastError());
-                updateStatus("Conversation storage is unavailable. New effects are paused while saving retries.");
-            }
-            markDirty();
+            _runtimeErrorReported = true;
+            logError("agent runtime journal unavailable: " ~
+                (_runtime !is null ? _runtime.lastError() : "runtime unavailable"));
+            updateStatus("Conversation storage is unavailable. New effects are paused while saving retries.");
         }
+        markDirty();
     }
 
     private void publishCopiedThread(ref ChatSession copy)
@@ -22132,6 +22186,45 @@ private string _suggestExcludeId;
         return conversationEncoding.runtimeMessagePayload(message);
     }
 
+    /// Detach the mutable payload strings before a repository worker encodes
+    /// the event JSON. Copying strings is a plain memcpy; JSON escaping and
+    /// UTF-8 validation of a multi-megabyte tool result or streamed reply used
+    /// to run on the UI thread inside an event handler and stall painting.
+    private static ChatMessage detachMessageForPayload(const ref ChatMessage message)
+    {
+        ChatMessage copy = cast(ChatMessage) message;
+        auto detached = snapshotChatMessage(copy);
+        detached.content = message.content.idup;
+        detached.reasoning = message.reasoning.idup;
+        detached.toolArgs = message.toolArgs.idup;
+        detached.toolDiff = message.toolDiff.idup;
+        detached.error = message.error.idup;
+        detached.providerContent = message.providerContent.idup;
+        detached.taskStateJson = message.taskStateJson.idup;
+        detached.attachmentsJson = message.attachmentsJson.idup;
+        foreach (ref call; detached.toolCalls)
+            call.arguments = call.arguments.idup;
+        return detached;
+    }
+
+    private bool enqueueGeneratedMessageEvent(AgentEventKind kind,
+        string threadId, string turnId, string itemId, string itemKind,
+        ChatMessage detached)
+    {
+        auto journal = cast(RepositoryRuntime) _runtime;
+        if (journal is null) return false;
+        return journal.enqueueGenerated(delegate() {
+            AgentRuntimeEvent event;
+            event.kind = kind;
+            event.threadId = threadId;
+            event.turnId = turnId;
+            event.itemId = itemId;
+            event.itemKind = itemKind;
+            event.payloadJson = runtimeMessagePayload(detached);
+            return event;
+        });
+    }
+
     private void checkpointPartialStream(const ref ChatSession session,
         const ref ChatMessage message, bool force = false)
     {
@@ -22140,20 +22233,20 @@ private string _suggestExcludeId;
         if (bytes == _execution.partialCheckpointBytes) return;
         if (!force && bytes - _execution.partialCheckpointBytes < 64 * 1024 &&
             (MonoTime.currTime - _execution.partialCheckpointAt).total!"msecs" < 2000) return;
-        AgentRuntimeEvent event;
-        event.kind = AgentEventKind.itemUpdated;
-        event.threadId = session.id;
-        event.turnId = runtimeTurnId(session);
-        event.itemId = message.id;
-        event.itemKind = runtimeItemKind(message);
-        event.payloadJson = runtimeMessagePayload(message);
-        if (auto journal = cast(RepositoryRuntime) _runtime)
-            if (journal.checkpoint(event))
-            {
-                _execution.partialCheckpointBytes = bytes;
-                _execution.partialCheckpointAt = MonoTime.currTime;
-                _dirtyThreads[session.id] = true;
-            }
+        auto journal = cast(RepositoryRuntime) _runtime;
+        if (journal is null) return;
+        const threadId = session.id;
+        const turnId = runtimeTurnId(session);
+        const itemId = message.id;
+        const itemKind = runtimeItemKind(message);
+        ChatMessage detached = detachMessageForPayload(message);
+        if (enqueueGeneratedMessageEvent(AgentEventKind.itemUpdated, threadId,
+            turnId, itemId, itemKind, detached))
+        {
+            _execution.partialCheckpointBytes = bytes;
+            _execution.partialCheckpointAt = MonoTime.currTime;
+            _dirtyThreads[session.id] = true;
+        }
     }
 
     private void publishMessageEvent(AgentEventKind kind,
@@ -22161,8 +22254,26 @@ private string _suggestExcludeId;
     {
         if (auto runtime = session.id in _conversationRuntimes) (*runtime).invalidateProjection();
         _dirtyThreads[session.id] = true;
-        publishRuntimeEvent(kind, session, runtimeTurnId(session), message.id,
-            runtimeItemKind(message), runtimeMessagePayload(message));
+        auto journal = cast(RepositoryRuntime) _runtime;
+        if (journal is null)
+        {
+            publishRuntimeEvent(kind, session, runtimeTurnId(session), message.id,
+                runtimeItemKind(message), runtimeMessagePayload(message));
+            return;
+        }
+        const threadId = session.id;
+        const turnId = runtimeTurnId(session);
+        const itemId = message.id;
+        const itemKind = runtimeItemKind(message);
+        ChatMessage detached;
+        {
+            uiMonitorPush("snapshotMessagePayload", itemKind);
+            scope (exit) uiMonitorPop();
+            detached = detachMessageForPayload(message);
+        }
+        if (!enqueueGeneratedMessageEvent(kind, threadId, turnId, itemId,
+            itemKind, detached))
+            runtimeJournalUnavailable();
     }
 
     private static string errorPayload(string error)
@@ -22179,6 +22290,8 @@ private string _suggestExcludeId;
     private void appendMessage(ref ChatSession session,
         ChatMessage message)
     {
+        uiMonitorPush("appendMessage", message.role);
+        scope (exit) uiMonitorPop();
         if (session.id.length == 0) session.id = newSessionId();
         // Any new message is fresh interaction, so the conversation moves to
         // the top of a recency-ordered sidebar.
@@ -22385,6 +22498,8 @@ private string _suggestExcludeId;
     /// owns a queued rebuild always runs it exactly once.
     private void rebuildMessageColumnNow()
     {
+        uiMonitorPush("rebuildMessageColumnNow");
+        scope (exit) uiMonitorPop();
         ++_messageColumnRebuildCount;
         const rebuildStarted = MonoTime.currTime;
         _messageDayHeadings = null;
@@ -26951,6 +27066,8 @@ private void pollButtonSuggestionRequest()
         if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length ||
             _turnCancelled || _pendingToolCalls.length == 0) return;
         auto session = &_sessions[sessionIndex];
+        uiMonitorPush("applyToolResult", event.toolName);
+        scope (exit) uiMonitorPop();
 
         // The command arguments come from the original tool call, matched by
         // its id, so the result bubble can show the full command.
@@ -26990,7 +27107,12 @@ private void pollButtonSuggestionRequest()
         const policy = ToolResultPolicy(_settings.experimentalNestedPlans, receiptWorkspace,
             verificationWorkspace, currentTimestamp(), toolWorkspaceRevision(verificationWorkspace),
             experimentalOrchestratorEnabled(), _execution.pendingRouting.halt);
-        auto settlement = settleToolResult(*session, event, toolArgs, policy);
+        ToolSettlement settlement;
+        {
+            uiMonitorPush("settleToolResult", event.toolName);
+            scope (exit) uiMonitorPop();
+            settlement = settleToolResult(*session, event, toolArgs, policy);
+        }
         noteActivity("applyToolResult settled tool=" ~ event.toolName);
         auto toolMessage = settlement.message;
         const toolFailed = toolMessage.failed;
@@ -27036,8 +27158,13 @@ private void pollButtonSuggestionRequest()
             applyNestedPlan(*session, toolArgs);
         if (!toolFailed && event.toolName == "goal_complete")
             applyGoalCompletion(*session, toolArgs);
-        if (advanceToolTaskState(*session, settlement, event, toolArgs,
-            priorVerificationStatus, priorVerificationScope)) publishThreadUpdated(*session);
+        {
+            uiMonitorPush("advanceToolTaskState", event.toolName);
+            scope (exit) uiMonitorPop();
+            if (advanceToolTaskState(*session, settlement, event, toolArgs,
+                priorVerificationStatus, priorVerificationScope))
+                publishThreadUpdated(*session);
+        }
         noteActivity("applyToolResult task state done tool=" ~ event.toolName);
         if (acceptedVerification && session.verificationStatus == "passed")
         {
@@ -30204,6 +30331,8 @@ private void pollButtonSuggestionRequest()
     private void startChatRequest(int sessionIndex, bool userTurn = true,
         long submittedTicks = 0)
     {
+        uiMonitorPush("startChatRequest");
+        scope (exit) uiMonitorPop();
         if (_exitCheckpoint !is null || _exitCheckpointCommitted) return;
         if (sessionIndex < 0 || sessionIndex >= cast(int) _sessions.length) return;
         if (!historyReady(sessionIndex, HistoryAction("", HistoryActionKind.startRequest,
@@ -37044,6 +37173,8 @@ private void pollButtonSuggestionRequest()
 
     private void persistState()
     {
+        uiMonitorPush("persistState");
+        scope (exit) uiMonitorPop();
         // Recovery has not established an authoritative in-memory snapshot.
         // Closing during a failed read must preserve the original store.
         if (_startupLoadPending) return;
@@ -37106,6 +37237,8 @@ private void pollButtonSuggestionRequest()
      */
     private void persistStateAsync()
     {
+        uiMonitorPush("persistStateAsync");
+        scope (exit) uiMonitorPop();
         if (_startupLoadPending || _exitCheckpoint !is null || _exitCheckpointCommitted) return;
         if (_pendingSnapshotCopyActive)
         {
@@ -37175,6 +37308,8 @@ private void pollButtonSuggestionRequest()
 
     private void advancePendingSnapshotCopy()
     {
+        uiMonitorPush("advancePendingSnapshotCopy");
+        scope (exit) uiMonitorPop();
         if (!_pendingSnapshotCopyActive) return;
         const started = MonoTime.currTime;
         size_t copied;
@@ -37837,6 +37972,8 @@ private void pollButtonSuggestionRequest()
 
     private void drainHistoryResults()
     {
+        uiMonitorPush("drainHistoryResults");
+        scope (exit) uiMonitorPop();
         HistoryResult[] results;
         synchronized (this) { results = _historyResults; _historyResults = null; }
         // Loading and graphing a saved conversation is a whole-session pass on
@@ -38801,6 +38938,7 @@ private void pollButtonSuggestionRequest()
     }
     private static immutable long serviceBudgetUsecs = 6_000;
     private static immutable long streamRepaintIntervalMs = 16;
+    private long _serviceBudgetUsecsOverride;
     private MonoTime _serviceBudgetStarted;
     private bool _serviceBudgetActive;
     private bool _streamRepaintDirty;
@@ -38825,9 +38963,10 @@ private void pollButtonSuggestionRequest()
 
     private bool serviceBudgetExceeded() const
     {
-        return _serviceBudgetActive &&
-            (MonoTime.currTime - _serviceBudgetStarted).total!"usecs" >=
-                serviceBudgetUsecs;
+        if (!_serviceBudgetActive) return false;
+        const budget = _serviceBudgetUsecsOverride > 0
+            ? _serviceBudgetUsecsOverride : serviceBudgetUsecs;
+        return (MonoTime.currTime - _serviceBudgetStarted).total!"usecs" >= budget;
     }
 
     private void scheduleStreamingRepaint()
@@ -38975,6 +39114,8 @@ private void pollButtonSuggestionRequest()
     /// Native timers keep it running during Win32's modal border resize loop.
     private void serviceExecution(double deltaSeconds)
     {
+        uiMonitorPush("serviceExecution");
+        scope (exit) uiMonitorPop();
         if (pollExitCheckpoint()) return;
         if (_servicingExecution) return;
         const serviceStarted = MonoTime.currTime;
@@ -39094,9 +39235,17 @@ private void pollButtonSuggestionRequest()
         if (!_eventScratch.length) _client.drain(_eventScratch, 64, 256 * 1024);
         _batchingToolResults = true;
         size_t eventIndex;
+        size_t processedEvents;
         while (eventIndex < _eventScratch.length)
         {
-            if (!foreground && serviceBudgetExceeded()) break;
+            // Bound the foreground conversation too: one service pass must
+            // return to paint and input promptly even when a tool emits a burst
+            // of progress or result events. Always process at least one event
+            // per pass so a backlog keeps draining; the remaining events stay in
+            // _eventScratch for the next frame tick.
+            if (serviceBudgetExceeded() && (!foreground || processedEvents > 0))
+                break;
+            ++processedEvents;
             auto event = &_eventScratch[eventIndex];
             // Cancellation, navigation, and a subsequent request can all race
             // with a worker's final queue push. Never attach those stale bytes
@@ -39689,6 +39838,8 @@ private void pollButtonSuggestionRequest()
 
     protected override void onTick(double deltaSeconds)
     {
+        uiMonitorPush("onTick");
+        scope (exit) uiMonitorPop();
         if (pollExitCheckpoint()) return;
         // Emergency freeze detection: stamp the frame, publish what the UI is
         // doing, service any stall the watchdog reported while the UI was stuck,
@@ -43190,6 +43341,8 @@ private void pollButtonSuggestionRequest()
     /// can prove branch ids / active leaf / version history survive a save.
     public void reloadSessionsForTesting()
     {
+        uiMonitorPush("reloadSessionsForTesting");
+        scope (exit) uiMonitorPop();
         _repository.flush();
         if (_historyReader !is null) _historyReader.flush();
         _snapshotRepository.flush();
@@ -43659,6 +43812,33 @@ private void pollButtonSuggestionRequest()
         event.kind = OpenCodeEventKind.delta;
         event.text = text;
         rt.client.pushLocalEvent(event);
+    }
+
+    /// Test-only: queue one ordinary service event for the selected
+    /// conversation so the per-pass time budget can be observed.
+    public void queueStatusEventForTesting(string text)
+    {
+        if (_current < 0) return;
+        auto rt = runtimeForSession(_current);
+        if (rt is null) return;
+        OpenCodeEvent event;
+        event.kind = OpenCodeEventKind.modelsError;
+        event.text = text;
+        rt.client.pushLocalEvent(event);
+    }
+
+    /// Test-only: events drained from the client queue but deferred to a later
+    /// service pass because the foreground time budget was reached.
+    public size_t pendingServiceEventsForTesting() const
+    {
+        return _eventScratch.length;
+    }
+
+    /// Test-only: override the per-pass service budget in microseconds
+    /// (0 restores the production 6 ms budget).
+    public void setServiceExecutionBudgetForTesting(long usecs)
+    {
+        _serviceBudgetUsecsOverride = usecs > 0 ? usecs : 0;
     }
 
     private void streamDeltaInSessionForTesting(int sessionIndex, string text,

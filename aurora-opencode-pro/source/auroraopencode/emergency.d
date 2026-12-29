@@ -37,10 +37,13 @@ import auroraopencode.logging : logError, logInfo;
 import auroraopencode.core : opencodeStateDirectory;
 import auroraopencode.supportlog : lifecycleLogPath, noteFreezeDetected,
     noteFreezeRecovered, runStatePath, writeRunSnapshot;
+import auroraopencode.uimonitor : uiGcPauseTotal, uiMonitorAppendLine,
+    uiMonitorRecordProcessStall, uiMonitorReportText, uiMonitorSnapshot;
 import core.sync.mutex : Mutex;
 import core.sync.semaphore : Semaphore;
 import core.thread : Thread;
 import core.time : msecs;
+import std.array : appender;
 import std.conv : to;
 import std.datetime : Clock, SysTime;
 import std.file : append, mkdirRecurse, readText, write;
@@ -267,6 +270,8 @@ private void writeReport(string reason, SysTime now)
         text ~= "reason: " ~ reason ~ "\n";
         text ~= "ui context: " ~ _context ~ "\n";
         text ~= "last activity: " ~ lastActivity() ~ "\n";
+        const monitor = uiMonitorReportText();
+        if (monitor.length) text ~= monitor;
         text ~= "log: " ~ buildPath(dir, "errors.log") ~ "\n";
         text ~= "session state: " ~ runStatePath() ~ "\n";
         text ~= "lifecycle log: " ~ lifecycleLogPath() ~ "\n";
@@ -294,15 +299,23 @@ private void writeReport(string reason, SysTime now)
 /// The watchdog loop. Observation only; it never throws out of the thread.
 private void watchdogMain()
 {
+    auto previousGcPause = uiGcPauseTotal();
     while (true)
     {
         try { if (_watchdogStop.wait(watchdogPollMs.msecs)) return; }
         catch (Exception) { return; }
         try
         {
+            const gcPauseNow = uiGcPauseTotal();
+            const gcPauseDelta = gcPauseNow > previousGcPause
+                ? (gcPauseNow - previousGcPause).total!"seconds" : 0.0;
+            previousGcPause = gcPauseNow;
             writeRunSnapshot(_lastBeatTime, _haveBeat, _context,
                 lastActivity());
-            if (!_reportEnabled || !_haveBeat)
+            // Detection and the durable freeze record are always on. The
+            // emergencyReport setting only controls the optional autonomous
+            // diagnostic chat opened by drainEmergency after recovery.
+            if (!_haveBeat)
             {
                 _freezeLogged = false;
                 continue;
@@ -324,9 +337,19 @@ private void watchdogMain()
                 _freezeLogged = false;
                 _uiStallSamples = 0;
                 _uiStallMaxWakeGap = 0;
+                // Both this watchdog and the UI thread were paused: that is a
+                // whole-process stall, not a UI-thread hang. Record it with
+                // the GC pause delta so a stop-the-world collection is named
+                // as the cause instead of being silently discarded as sleep.
+                uiMonitorRecordProcessStall(sinceWake, gcPauseDelta,
+                    _context, lastActivity());
                 if (recovered)
+                {
+                    uiMonitorAppendLine("ui-recovered after whole-process stall; context=" ~
+                        _context ~ "; last activity=" ~ lastActivity());
                     noteFreezeRecovered("watchdog resumed after process suspension",
                         lastActivity());
+                }
                 continue;
             }
             _lastWake = now;
@@ -345,17 +368,38 @@ private void watchdogMain()
                         _uiStallSamples))
                 {
                     _freezeLogged = true;
-                    emergencyTrigger("UI stopped ticking for " ~
+                    auto reason = appender!string();
+                    reason.put("UI stopped ticking for " ~
                         to!string(stalled) ~ " s while the app kept being " ~
                         "scheduled (last tick " ~
                         _lastBeatTime.toISOString() ~
                         "); last activity: " ~ lastActivity());
+                    const snapshot = uiMonitorSnapshot();
+                    if (snapshot.hasPhase)
+                    {
+                        reason.put("; active UI phase: ");
+                        reason.put(snapshot.path);
+                        if (snapshot.detail.length)
+                        {
+                            reason.put(" [");
+                            reason.put(snapshot.detail);
+                            reason.put("]");
+                        }
+                        reason.put(" for " ~
+                            to!string(cast(long)(snapshot.currentMs / 100.0) / 10.0) ~
+                            " s");
+                    }
+                    emergencyTrigger(reason.data);
                 }
             }
             else
             {
                 if (_freezeLogged)
+                {
+                    uiMonitorAppendLine("ui-recovered; context=" ~ _context ~
+                        "; last activity=" ~ lastActivity());
                     noteFreezeRecovered(_context, lastActivity());
+                }
                 _freezeLogged = false;
                 _uiStallSamples = 0;
                 _uiStallMaxWakeGap = 0;

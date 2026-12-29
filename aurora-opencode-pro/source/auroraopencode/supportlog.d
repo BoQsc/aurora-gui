@@ -228,7 +228,11 @@ private void writeStateLocked(SysTime now, SysTime lastBeat, bool haveBeat,
         text.put("  \"bootTimeUnix\": " ~ to!string(bootTimeUnix(now)) ~ "\n");
         text.put("}\n");
         const target = runStatePath();
-        const temporary = target ~ ".tmp";
+        // A fixed `.tmp` name collides when two app instances run at once:
+        // one renames or deletes the other's half-written file and every
+        // watchdog tick logged a full FileException stack. Scope the temp name
+        // to this process so concurrent instances never share it.
+        const temporary = target ~ ".tmp-" ~ to!string(thisProcessID());
         write(temporary, text.data);
         try rename(temporary, target);
         catch (Exception)

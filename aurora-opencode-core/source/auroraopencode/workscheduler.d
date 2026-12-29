@@ -75,7 +75,18 @@ public final class WorkScheduler
 
     WorkAdmission admit(WorkItem item)
     {
-        const identity = checkoutIdentity(item.workspace);
+        // Resolve the checkout identity without the scheduler mutex: it touches
+        // the filesystem, and the UI thread reads revisions under this mutex.
+        // Reuse the cached identity so repeated batches do no filesystem work.
+        string identity;
+        bool known;
+        synchronized (_mutex)
+            if (auto cached = item.workspace in _identities)
+            {
+                identity = *cached;
+                known = true;
+            }
+        if (!known) identity = checkoutIdentity(item.workspace);
         synchronized (_mutex)
         {
             if (_closed) return WorkAdmission.closed;
@@ -91,14 +102,26 @@ public final class WorkScheduler
     {
         synchronized (_mutex)
         {
-            auto lease = key(workspace) in _leases;
+            // Read-only query used by the UI thread: never perform filesystem
+            // work (checkoutIdentity) here. An unknown workspace has no lease.
+            auto identity = workspace in _identities;
+            if (identity is null) return 0;
+            auto lease = *identity in _leases;
             return lease is null ? 0 : lease.revision;
         }
     }
 
     void invalidate(string workspace)
     {
-        const identity = checkoutIdentity(workspace);
+        string identity;
+        bool known;
+        synchronized (_mutex)
+            if (auto cached = workspace in _identities)
+            {
+                identity = *cached;
+                known = true;
+            }
+        if (!known) identity = checkoutIdentity(workspace);
         synchronized (_mutex)
         {
             _identities[workspace] = identity;
@@ -154,8 +177,10 @@ public final class WorkScheduler
 
     private string key(string workspace)
     {
-        if (workspace !in _identities) _identities[workspace] = checkoutIdentity(workspace);
-        return _identities[workspace];
+        // Called only while holding _mutex. `admit` records every queued item's
+        // identity before publishing it, so this lookup never touches disk.
+        if (auto known = workspace in _identities) return *known;
+        return workspace;
     }
 
     // Independent of the worker pool: even all-busy workers must not prevent
