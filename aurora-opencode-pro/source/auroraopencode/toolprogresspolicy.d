@@ -34,7 +34,7 @@ public bool isSubstantiveMutation(string name, bool failed,
     if (failed || !isMutatingTool(name)) return false;
     if (diff.length == 0)
         return name == "copy" || name == "move" || name == "rename" ||
-            name == "create_folder" || name == "remove" ||
+            name == "create_folder" || name == "remove" || name == "youtube_download" ||
             additions > 0 || deletions > 0;
     foreach (line; diff.splitLines())
     {
@@ -53,7 +53,8 @@ public bool isMutatingTool(string name)
 {
     return name == "write" || name == "edit" || name == "apply_patch" ||
         name == "copy" || name == "move" || name == "rename" ||
-        name == "create_folder" || name == "remove" || name == "download" || name == "archive" || name == "data";
+        name == "create_folder" || name == "remove" || name == "download" || name == "archive" || name == "data" ||
+        name == "youtube_download";
 }
 
 public bool isVerificationTool(string name, string arguments)

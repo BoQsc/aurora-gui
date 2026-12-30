@@ -232,7 +232,7 @@ DesktopRoute desktopRoute(const ref ChatSession session)
     {
         const ref message = session.messages[index];
         if (message.role != "tool") continue;
-        if (["write", "edit", "apply_patch", "copy", "move", "rename", "remove", "download", "create_folder"].canFind(message.toolName) ||
+        if (["write", "edit", "apply_patch", "copy", "move", "rename", "remove", "download", "youtube_download", "create_folder"].canFind(message.toolName) ||
             (["data", "archive"].canFind(message.toolName) && !nativeOperationReadOnly(message.toolName, message.toolArgs)))
         { gap = false; receipt = ""; }
         if (!["run", "verify", "computer"].canFind(message.toolName)) continue;

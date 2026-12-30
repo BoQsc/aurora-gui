@@ -132,6 +132,8 @@ import auroraopencode.taskpolicy : taskWorkspace, sameCheckout, requiredEvidence
 import auroraopencode.websearch : experimentalWebSearchEnabled;
 import auroraopencode.youtubetranscript : youtubeTranscriptEnabled,
     setYoutubeTranscriptSetting;
+import auroraopencode.youtubedownload : youtubeDownloadEnabled,
+    setYoutubeDownloadSetting;
 import auroraopencode.execution : ThreadEngine, RequestPhase;
 import auroraopencode.taskmutation : applyTaskPlan, applyTaskSubplan;
 import auroraopencode.toolsettlement : ToolResultPolicy, ToolSettlement,
@@ -5292,6 +5294,8 @@ private string humanToolTitle(string toolName)
             return "Web fetch";
         case "youtube_transcript":
             return "YouTube transcript";
+        case "youtube_download":
+            return "YouTube download";
         // experimental: websearch - delete with source/auroraopencode/websearch.d
         case "websearch":
             return "Web search";
@@ -5359,6 +5363,8 @@ private string humanToolProgressTitle(string toolName)
             return "Fetching";
         case "youtube_transcript":
             return "Fetching transcript";
+        case "youtube_download":
+            return "Downloading video";
         // experimental: websearch - delete with source/auroraopencode/websearch.d
         case "websearch":
             return "Searching";
@@ -5531,6 +5537,13 @@ private string humanToolSubtitle(string toolName, string toolArgs, string toolDi
             return url;
         }
         case "youtube_transcript":
+        {
+            auto url = partialStringArg(toolArgs, "url").strip;
+            if (url.startsWith("https://")) return url[8 .. $];
+            if (url.startsWith("http://")) return url[7 .. $];
+            return url;
+        }
+        case "youtube_download":
         {
             auto url = partialStringArg(toolArgs, "url").strip;
             if (url.startsWith("https://")) return url[8 .. $];
@@ -16951,6 +16964,7 @@ private string _suggestExcludeId;
         // optional YouTube transcript tool - apply the persisted switch before
         // any toolset/prompt build.
         setYoutubeTranscriptSetting(_settings.youtubeTranscript);
+        setYoutubeDownloadSetting(_settings.youtubeDownload);
         // experimental: planmode - apply the persisted switch before any
         // prompt build.
         setPlanModeSetting(_settings.experimentalPlanMode);
@@ -30423,6 +30437,7 @@ private void pollButtonSuggestionRequest()
         key.put(to!string(systemPromptGeneration()));
         key.put(experimentalWebSearchEnabled() ? "|web" : "|no-web");
         key.put(youtubeTranscriptEnabled() ? "|youtube" : "|no-youtube");
+        key.put(youtubeDownloadEnabled() ? "|ytdownload" : "|no-ytdownload");
         key.put(experimentalComputerUseEnabled() ? "|computer" : "|no-computer");
         key.put(experimentalScreenCaptureEnabled() ? "|screen" : "|no-screen");
 
@@ -33239,6 +33254,22 @@ private void pollButtonSuggestionRequest()
         };
         youtubeRow.add(youtubeCheck);
         optionsBody.add(youtubeRow);
+
+        // Optional YouTube download tool: on by default; turning it off
+        // removes `youtube_download` from the toolset and the system prompt.
+        auto youtubeDownloadRow = new HBox(8);
+        youtubeDownloadRow.layoutHints().preferredHeight = 32;
+        auto youtubeDownloadCheck = new CheckBox("YouTube download tool");
+        youtubeDownloadCheck.setId("oc-youtubedownload");
+        youtubeDownloadCheck.setChecked(_settings.youtubeDownload, false);
+        youtubeDownloadCheck.onChanged = delegate(bool value)
+        {
+            _settings.youtubeDownload = value;
+            setYoutubeDownloadSetting(value);
+            saveSettingsNow();
+        };
+        youtubeDownloadRow.add(youtubeDownloadCheck);
+        optionsBody.add(youtubeDownloadRow);
 
         // "Worked for …" separator: an opt-in display extra. Off by default
         // because its appearance is unreliable, so it lives here rather than in

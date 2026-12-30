@@ -166,7 +166,7 @@ string recentWorkBrief(const ref ChatSession session, const(size_t)[] path, size
     {
         const ref message = session.messages[index];
         const nativeChange = message.workspaceChanged && ["write", "edit", "apply_patch", "copy", "move", "rename",
-            "remove", "create_folder", "download"].canFind(message.toolName);
+            "remove", "create_folder", "download", "youtube_download"].canFind(message.toolName);
         if (message.role != "tool" || message.failed ||
             !(nativeChange || message.diffAdditions || message.diffDeletions || message.toolDiff.length)) continue;
         if (changes < 2 && add("Observed change (verification separate): ", index, false)) ++changes;

@@ -677,7 +677,7 @@ string evidenceKind(const ref ChatMessage message)
     if (["request_input", "task_blocker", "ask_user"].canFind(message.toolName)) return "input";
     if (["calculate", "read", "grep", "glob", "checksum", "view_image", "screen", "webfetch", "websearch", "youtube_transcript"].canFind(message.toolName)) return "research";
     if (message.toolName == "dshell") return message.toolArgs.canFind("\"list\"") || message.toolArgs.canFind("\"info\"") ? "research" : "";
-    if (["write", "edit", "apply_patch", "copy", "move", "rename", "remove", "download", "create_folder"].canFind(message.toolName)) return "edit";
+    if (["write", "edit", "apply_patch", "copy", "move", "rename", "remove", "download", "youtube_download", "create_folder"].canFind(message.toolName)) return "edit";
     if (message.toolName == "verify" || message.verificationCheck.startsWith("verify:")) return "verify";
     if (message.toolName == "run")
     {

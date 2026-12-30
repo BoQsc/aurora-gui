@@ -28,6 +28,9 @@ import auroraopencode.websearch : experimentalWebSearchExecute,
 // optional YouTube transcript tool (Settings toggle in appui.d/core.d)
 import auroraopencode.youtubetranscript : youtubeTranscriptExecute,
     youtubeTranscriptTools;
+// optional YouTube video download tool (Settings toggle in appui.d/core.d)
+import auroraopencode.youtubedownload : youtubeDownloadExecute,
+    youtubeDownloadTools;
 // experimental: computer use - delete with source/auroraopencode/computeruse.d
 import auroraopencode.computeruse : experimentalComputerUseExecute,
     experimentalComputerUseTools, screenCaptureTools, screenCaptureExecute, ComputerUseContext;
@@ -1014,6 +1017,7 @@ private OpenCodeToolDef[] replayToolDefinitions(OpenCodeToolDef[] definitions)
     import std.process : environment;
     import auroraopencode.isolation : isolatedToolError;
     definitions ~= youtubeTranscriptTools(); // optional: YouTube transcript (Settings toggle)
+    definitions ~= youtubeDownloadTools(); // optional: YouTube download (Settings toggle)
     const root = environment.get("AURORA_TOOL_ROOT", "");
     if (!root.length) return definitions;
     return definitions.filter!(tool => !isolatedToolError(tool.name, "{}", root).length).array;
@@ -7826,6 +7830,16 @@ private ToolExecution dispatchTool(const OpenCodeToolCall call,
                 });
             return ToolExecution("youtube_transcript", truncateOutput(transcript[0]),
                 transcript[1]);
+        }
+        case "youtube_download":
+        {
+            auto download = youtubeDownloadExecute(call.arguments, workspace,
+                (string[] argv, string workdir, int timeout) {
+                    return runProcess(argv, workdir, timeout, "youtube_download",
+                        cancellation, observer);
+                });
+            return ToolExecution("youtube_download", truncateOutput(download[0]),
+                download[1]);
         }
         // experimental: computer use - delete with
         // source/auroraopencode/computeruse.d
