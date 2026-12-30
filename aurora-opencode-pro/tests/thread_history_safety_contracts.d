@@ -4,6 +4,7 @@ import aurora;
 import auroraopencode.appui : OpenCodeRoot;
 import auroraopencode.core : opencodeTheme, setOpencodeStateDirectoryForTesting;
 import auroraopencode.restorestore : readThreadHistory, readThreadHistoryPreview;
+import auroraopencode.utf8text : sanitizeUtf8, utf8SafeCut;
 import core.thread : Thread;
 import core.time : MonoTime, seconds, msecs;
 import std.array : replicate;
@@ -14,6 +15,7 @@ import std.json : JSONValue, parseJSON;
 import std.path : buildPath;
 import std.process : environment;
 import std.stdio : writeln;
+import std.utf : validate;
 
 private JSONValue threadJson(string prefix, int count)
 {
@@ -108,12 +110,39 @@ private void verifyBackupRecovery(string state)
     writeln("Preview-truncated threads recover and repair from their complete backup");
 }
 
+private void verifyInvalidUtf8Recovery(string state)
+{
+    const dir = buildPath(state, "utf8-unit");
+    mkdirRecurse(buildPath(dir, "threads"));
+    // A byte-capped search truncation once cut a multi-byte character in half,
+    // leaving invalid UTF-8 bytes inside an otherwise complete JSON string.
+    const malformed = "{\"messages\":[" ~
+        "{\"id\":\"m0\",\"role\":\"user\",\"content\":\"40\xe2\x80\\n\xe2\x80\xa6(search results truncated)\"}," ~
+        "{\"id\":\"m1\",\"parentId\":\"m0\",\"role\":\"assistant\",\"content\":\"answer\"}]}";
+    write(buildPath(dir, "threads", "utf8.json"), malformed);
+    auto loaded = readThreadHistory(dir, "utf8");
+    assert(!loaded.error.length && loaded.messages.length == 2,
+        "invalid UTF-8 in a saved message blocked conversation loading");
+    validate(loaded.messages[0].content);
+    assert(loaded.messages[1].content == "answer",
+        "message after the malformed text was not loaded");
+    auto preview = readThreadHistoryPreview(dir, "utf8", "m1", 2);
+    assert(!preview.error.length && preview.messages.length == 2,
+        "preview reader rejected a thread containing invalid UTF-8");
+    validate(preview.messages[0].content);
+    const cut = utf8SafeCut("a\xf0\x9f\x98\x80b", 2);
+    assert(cut == 1, "truncation split a multi-byte UTF-8 code point");
+    validate(sanitizeUtf8("\xe2\x80tail"));
+    writeln("Invalid UTF-8 in saved histories loads leniently and truncation stays on code point boundaries");
+}
+
 int main()
 {
     const state = buildPath(environment.get("TEMP", "."),
         "aurora-thread-safety-" ~ to!string(Clock.currTime.stdTime));
     mkdirRecurse(buildPath(state, "threads"));
     verifyBackupRecovery(state);
+    verifyInvalidUtf8Recovery(state);
 
     write(buildPath(state, "settings.json"),
         `{"baseUrl":"http://127.0.0.1:9/v1","apiKey":"fixture","model":"fixture",` ~

@@ -38040,11 +38040,22 @@ private void pollButtonSuggestionRequest()
             if (result.error.length)
             {
                 if (_sendAfterLoad.id == result.id) _sendAfterLoad = PendingComposerSend.init;
+                if (result.pageOnly) _threadLazyPagePending.remove(result.id);
                 // Keep any already visible preview. Clearing it and rebuilding
                 // would immediately enqueue the same failed read again.
                 _threadLoadErrors[result.id] = result.error;
                 logError("Conversation history could not be loaded: " ~ result.error);
                 updateStatus("Conversation history could not be loaded; select it again to retry. Waiting actions are preserved.");
+                foreach (i, ref session; _sessions)
+                    if (session.id == result.id)
+                    {
+                        // The pending flag was cleared above, so rebuilding
+                        // removes the loading placeholder instead of leaving
+                        // it on screen forever after a failed read.
+                        if (cast(int) i == _current && !result.pageOnly)
+                            rebuildMessageColumn();
+                        break;
+                    }
                 continue;
             }
             foreach (i, ref session; _sessions)

@@ -27,6 +27,7 @@ module auroraopencode.websearch;
 // ===========================================================================
 
 import auroraopencode.core : OpenCodeToolDef;
+import auroraopencode.utf8text : utf8SafeCut;
 import std.algorithm : canFind, startsWith;
 import std.array : appender;
 import std.conv : to;
@@ -322,7 +323,8 @@ private string truncateSearch(string text)
 {
     enum cap = 12_000;
     if (text.length <= cap) return text;
-    return text[0 .. cap] ~ "\n…(search results truncated)";
+    return text[0 .. utf8SafeCut(text, cap)] ~
+        "\n…(search results truncated)";
 }
 
 private int objectInt(in JSONValue obj, string key, int fallback)

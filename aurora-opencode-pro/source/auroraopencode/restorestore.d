@@ -8,8 +8,9 @@ import auroraopencode.attachmentstore : AttachmentStore, AttachmentHydrationCach
 import auroraopencode.conversationcodec : decodeSessionMetadata, decodeMessages,
     applyMessageFields;
 import auroraopencode.snapshotjson : parseSnapshotJson, readIndexMetadata;
+import auroraopencode.utf8text : sanitizeUtf8;
 import std.json : JSONValue, JSONType, parseJSON;
-import std.file : exists, getSize, readText, dirEntries, SpanMode;
+import std.file : exists, getSize, read, readText, dirEntries, SpanMode;
 import std.path : buildPath, baseName;
 import std.string : startsWith, indexOf;
 import std.conv : to;
@@ -86,9 +87,18 @@ public size_t threadFileSize(string directory, string id)
     catch (Exception) return 0;
 }
 
+/// Read text that may contain legacy invalid UTF-8 from a byte-capped
+/// truncation, replacing only the broken sequences so the conversation stays
+/// open instead of failing as an unreadable thread.
+private string readTextLenient(string path)
+{
+    auto bytes = read(path);
+    return sanitizeUtf8(cast(const(char)[]) bytes);
+}
+
 private ChatMessage[] parseThreadMessages(string directory, string path)
 {
-    const data = readText(path);
+    const data = readTextLenient(path);
     size_t messagesPos;
     if (!findMessagesArray(data, messagesPos))
         throw new Exception("Conversation messages are missing or invalid");
@@ -115,7 +125,7 @@ private void repairThreadFileFromBackup(string path, string backupPath)
 {
     try
     {
-        const complete = readText(backupPath);
+        const complete = readTextLenient(backupPath);
         // Keep the verified complete backup copy while replacing the truncated
         // live file with it.
         preserveBackupOnNextWrite(path);
@@ -459,6 +469,7 @@ private RestoredHistory readHistoryPreviewFile(string directory, string path,
                 auto tail = readTailBytes(path, fileSize, wanted);
                 if (tailMessageArrayJson(tail, limit, arrayJson))
                 {
+                    arrayJson = sanitizeUtf8(arrayJson);
                     wholeFile = wanted >= fileSize;
                     return true;
                 }
@@ -554,7 +565,7 @@ public RestoreBundle readRestoreBundle(string directory, AgentRuntime runtime)
         {
             if (exists(path))
             {
-                auto data = readText(path);
+                auto data = readTextLenient(path);
                 return index ? readIndexMetadata(data, histories) : parseSnapshotJson(data);
             }
         }
