@@ -9,6 +9,7 @@ import auroraopencode.toolscheduler : parallelTool;
 import auroraopencode.youtubedownload : setYoutubeDownloadSetting,
     youtubeDownloadExecute, youtubeDownloadVideoId;
 import std.array : join;
+import std.conv : to;
 import std.exception : collectException;
 import std.file : exists, mkdirRecurse, readText, rmdirRecurse, tempDir, write;
 import std.path : buildPath;
@@ -55,6 +56,19 @@ private string playerJson()
         `{"itag":251,"mimeType":"audio/webm; codecs=\"opus\"",` ~
         `"bitrate":160000,"contentLength":"1600000",` ~
         `"url":"https://streams.example/a251"}]}}}`;
+}
+
+private string visionosPlayerJson()
+{
+    return `{"playabilityStatus":{"status":"OK"},"videoDetails":` ~
+        `{"title":"Test Video: A/B","author":"Test Channel"},"streamingData":` ~
+        `{"adaptiveFormats":[` ~
+        `{"itag":136,"mimeType":"video/mp4; codecs=\"avc1.4d401f\"",` ~
+        `"qualityLabel":"720p","height":720,"bitrate":2500000,` ~
+        `"contentLength":"2500000","url":"https://vision.example/v136"},` ~
+        `{"itag":140,"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"",` ~
+        `"bitrate":128000,"contentLength":"1200000",` ~
+        `"url":"https://vision.example/a140"}]}}}`;
 }
 
 int main()
@@ -255,96 +269,140 @@ int main()
     assert(!exists(buildPath(dir, "no-ffmpeg.mp4")),
         "missing ffmpeg must not create the destination");
 
-    // Protected streams: direct curl download refused with 403 -> yt-dlp
-    // chunked fallback is used when the yt-dlp module is installed.
-    string[] ytDlpDownloadArgs;
-    bool triedYtDlpVersion;
-    auto fallbackRunner = delegate(string[] argv, string workdir, int timeout)
+    // Protected streams: direct curl download refused with 403 -> native
+    // VISIONOS player request (with the watch page's visitor data) and 1 MiB
+    // ranged chunks are used; no third-party downloader is involved.
+    bool sawVisionosPlayerRequest;
+    bool sawVisionosHeaders;
+    string[] chunkRangeArgs;
+    string[] fallbackFfmpegArgs;
+    auto nativeRunner = delegate(string[] argv, string workdir, int timeout)
     {
         if (argv[0] == "ffmpeg")
-            return tuple("ffmpeg version 9.0.2-test", false);
-        if (argv[0] == "yt-dlp")
-            return tuple("yt-dlp: program not found", true);
-        if (argv[0] == "python" && argv.length > 2 && argv[1] == "-m" &&
-            argv[2] == "yt_dlp")
         {
-            if (argv.length > 3 && argv[$ - 1] == "--version")
-            {
-                triedYtDlpVersion = true;
-                return tuple("2026.08.19", false);
-            }
-            ytDlpDownloadArgs = argv.dup;
-            const outPath = findFlagValue(argv, "-o");
-            assert(outPath.length > 0, "yt-dlp call must carry -o");
-            write(outPath, "ytdlp-fallback-bytes");
-            return tuple("[download] Download completed", false);
+            if (indexOf(argv[$ - 1], "-version") >= 0 ||
+                (argv.length > 1 && argv[1] == "-version"))
+                return tuple("ffmpeg version 9.0.2-test", false);
+            fallbackFfmpegArgs = argv.dup;
+            write(argv[$ - 1], "native-fallback-merged");
+            return tuple("", false);
         }
         const url = argv[$ - 1];
         const outPath = findFlagValue(argv, "--output");
         if (indexOf(url, "youtube.com/watch?v=") >= 0)
-            write(outPath, `{"INNERTUBE_API_KEY":"TEST_KEY"}`);
-        else if (indexOf(url, "youtubei/v1/player?key=TEST_KEY") >= 0)
+        {
+            assert(outPath.length > 0, "watch page curl needs --output");
+            write(outPath,
+                `{"INNERTUBE_API_KEY":"TEST_KEY","VISITOR_DATA":"TEST_VISITOR"}`);
+            return tuple("\r\nAURORA_YTD_HTTP\r\n200\r\n", false);
+        }
+        if (indexOf(url, "youtubei/v1/player?key=TEST_KEY") >= 0)
+        {
+            string requestBody;
+            foreach (i, arg; argv)
+                if (arg.length > 1 && arg[0] == '@')
+                    requestBody = readText(arg[1 .. $]);
+            if (requestBody.indexOf("VISIONOS") >= 0)
+            {
+                sawVisionosPlayerRequest = true;
+                const joined = argv.join("\n");
+                if (joined.indexOf("X-YouTube-Client-Name: 101") >= 0 &&
+                    joined.indexOf("X-YouTube-Client-Version: 1.02") >= 0 &&
+                    joined.indexOf("X-Goog-Visitor-Id: TEST_VISITOR") >= 0 &&
+                    requestBody.indexOf("playbackContext") >= 0)
+                    sawVisionosHeaders = true;
+                write(outPath, visionosPlayerJson());
+                return tuple("\r\nAURORA_YTD_HTTP\r\n200\r\n", false);
+            }
             write(outPath, playerJson());
-        else if (indexOf(url, "streams.example/") >= 0)
+            return tuple("\r\nAURORA_YTD_HTTP\r\n200\r\n", false);
+        }
+        if (indexOf(url, "streams.example/") >= 0)
             return tuple("curl: (22) The requested URL returned error: 403", true);
-        else return tuple("curl: (22) HTTP 404", true);
-        return tuple("\r\nAURORA_YTD_HTTP\r\n200\r\n", false);
+        if (indexOf(url, "vision.example/") >= 0)
+        {
+            const range = findFlagValue(argv, "-r");
+            chunkRangeArgs ~= url ~ " " ~ range;
+            const dash = range.indexOf("-");
+            assert(dash > 0, "chunk request must carry -r start-end");
+            const start = to!long(range[0 .. dash]);
+            const end = to!long(range[dash + 1 .. $]);
+            assert(outPath.length > 0, "chunk curl needs --output");
+            const size = cast(size_t)(end - start + 1);
+            auto bytes = new char[size];
+            bytes[] = 'x';
+            write(outPath, bytes);
+            return tuple("\r\nAURORA_YTD_HTTP\r\n206\r\n", false);
+        }
+        return tuple("curl: (22) HTTP 404", true);
     };
     auto fallbackResult = youtubeDownloadExecute(
         `{"url":"H4T-l9Lu8s8","quality":"1080p","filePath":"protected/out.mp4"}`,
-        dir, fallbackRunner);
+        dir, nativeRunner);
     assert(!fallbackResult[1],
-        "protected stream fallback failed: " ~ fallbackResult[0]);
-    assert(triedYtDlpVersion, "yt-dlp availability must be probed on fallback");
+        "protected stream native fallback failed: " ~ fallbackResult[0]);
+    assert(sawVisionosPlayerRequest,
+        "a VISIONOS player request must be made after the direct 403");
+    assert(sawVisionosHeaders,
+        "VISIONOS player request must carry client/visitor headers and playbackContext");
+    assert(fallbackResult[0].indexOf("VISIONOS") >= 0,
+        "report must mention the native VISIONOS fallback: " ~ fallbackResult[0]);
     const fallbackPath = buildPath(dir, "protected", "out.mp4");
-    assert(exists(fallbackPath), "yt-dlp fallback destination not created");
-    assert(readText(fallbackPath) == "ytdlp-fallback-bytes",
-        "yt-dlp fallback output mismatch");
-    assert(fallbackResult[0].indexOf("yt-dlp") >= 0,
-        "report must mention the yt-dlp fallback: " ~ fallbackResult[0]);
-    assert(ytDlpDownloadArgs.length > 0 &&
-        ytDlpDownloadArgs.join(" ").indexOf("--http-chunk-size 1M") >= 0,
-        "yt-dlp fallback must use --http-chunk-size 1M: " ~
-        ytDlpDownloadArgs.join(" "));
-    bool sawHeightSelector;
-    foreach (i, arg; ytDlpDownloadArgs)
-        if (arg == "-f" && i + 1 < ytDlpDownloadArgs.length &&
-            ytDlpDownloadArgs[i + 1].indexOf("height<=1080") >= 0)
-            sawHeightSelector = true;
-    assert(sawHeightSelector,
-        "yt-dlp format selector must respect the requested height");
+    assert(exists(fallbackPath), "native fallback destination not created");
+    assert(readText(fallbackPath) == "native-fallback-merged",
+        "native fallback output mismatch");
+    bool sawFirstChunk, sawSecondChunk;
+    foreach (entry; chunkRangeArgs)
+    {
+        if (entry == "https://vision.example/v136 0-1048575") sawFirstChunk = true;
+        if (entry == "https://vision.example/v136 1048576-2097151") sawSecondChunk = true;
+    }
+    assert(sawFirstChunk && sawSecondChunk,
+        "native fallback must download the video in 1 MiB ranged chunks");
+    assert(fallbackFfmpegArgs.length > 0,
+        "native fallback must still merge with ffmpeg");
 
-    // Without yt-dlp the protected stream still fails with a clear message.
-    auto noYtDlp = delegate(string[] argv, string workdir, int timeout)
+    // If the VISIONOS retry is refused too, the error names both failures and
+    // leaves no destination behind.
+    auto failingNative = delegate(string[] argv, string workdir, int timeout)
     {
         if (argv[0] == "ffmpeg") return tuple("ffmpeg version 9.0.2-test", false);
-        bool isYtDlpArg;
-        if (argv[0] == "yt-dlp") isYtDlpArg = true;
-        foreach (arg; argv) if (arg == "yt_dlp") isYtDlpArg = true;
-        if (isYtDlpArg) return tuple(argv[0] ~ ": not found", true);
         const url = argv[$ - 1];
         const outPath = findFlagValue(argv, "--output");
         if (indexOf(url, "youtube.com/watch?v=") >= 0)
-            write(outPath, `{"INNERTUBE_API_KEY":"TEST_KEY"}`);
+        {
+            write(outPath,
+                `{"INNERTUBE_API_KEY":"TEST_KEY","VISITOR_DATA":"TEST_VISITOR"}`);
+            return tuple("\r\nAURORA_YTD_HTTP\r\n200\r\n", false);
+        }
         else if (indexOf(url, "youtubei/v1/player?key=TEST_KEY") >= 0)
+        {
+            string requestBody;
+            foreach (i, arg; argv)
+                if (arg.length > 1 && arg[0] == '@')
+                    requestBody = readText(arg[1 .. $]);
+            if (requestBody.indexOf("VISIONOS") >= 0)
+                return tuple("curl: (22) The requested URL returned error: 429", true);
             write(outPath, playerJson());
+            return tuple("\r\nAURORA_YTD_HTTP\r\n200\r\n", false);
+        }
         else if (indexOf(url, "streams.example/") >= 0)
             return tuple("curl: (22) The requested URL returned error: 403", true);
-        else return tuple("curl: (22) HTTP 404", true);
-        return tuple("\r\nAURORA_YTD_HTTP\r\n200\r\n", false);
+        return tuple("curl: (22) HTTP 404", true);
     };
     auto noFallback = youtubeDownloadExecute(
-        `{"url":"0d8YnuSfUos","filePath":"protected/nope.mp4"}`, dir, noYtDlp);
+        `{"url":"0d8YnuSfUos","filePath":"protected/nope.mp4"}`, dir, failingNative);
     assert(noFallback[1] && noFallback[0].indexOf("403") >= 0 &&
-        noFallback[0].indexOf("yt-dlp") >= 0,
-        "missing yt-dlp must surface both the 403 and the unavailable fallback: " ~
+        noFallback[0].indexOf("native fallback failed") >= 0 &&
+        noFallback[0].indexOf("429") >= 0,
+        "failed native fallback must surface both the 403 and the retry failure: " ~
         noFallback[0]);
     assert(!exists(buildPath(dir, "protected", "nope.mp4")),
-        "missing yt-dlp fallback must not create the destination");
+        "failed native fallback must not create the destination");
 
     setYoutubeDownloadSetting(true);
     writeln("PASS youtube_download: settings toggle, prompt, Plan/parallel " ~
         "classification, validation, 1080p/2160p selection, ffmpeg merge, " ~
-        "destination safety, missing-ffmpeg error and yt-dlp fallback");
+        "destination safety, missing-ffmpeg error and native VISIONOS fallback");
     return 0;
 }

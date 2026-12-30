@@ -4,7 +4,9 @@ module auroraopencode.youtubedownload;
 // or higher. It uses the same public Innertube player flow as
 // `youtube_transcript` to locate adaptive streams, downloads the selected
 // video-only and audio-only streams through system curl, and merges them
-// with ffmpeg (`-c copy`, no re-encode).
+// with ffmpeg (`-c copy`, no re-encode). When a protected video refuses the
+// direct stream request, it retries natively with a VISIONOS player request
+// and 1 MiB ranged chunks (no third-party downloader).
 //
 // The whole feature lives in this module plus the wiring lines marked
 // `youtube_download`: in tools.d, appui.d, systemprompt.d and core.d.
@@ -19,6 +21,7 @@ import std.format : format;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.path : buildNormalizedPath, buildPath, dirName, extension, isAbsolute;
 import std.regex : matchFirst, regex;
+import std.stdio : File;
 import std.string : indexOf, lastIndexOf, replace, splitLines, startsWith, strip, toLower;
 import std.typecons : Tuple, tuple;
 import std.uuid : randomUUID;
@@ -56,10 +59,10 @@ public OpenCodeToolDef[] youtubeDownloadTools()
             "`ffmpeg` must be on PATH. Give a full YouTube URL or an 11-character " ~
             "video ID. Returns the saved file path and selected stream metadata. " ~
             "When a protected video refuses the direct stream request, it " ~
-            "falls back to yt-dlp (`python -m yt_dlp`) with chunked HTTP when " ~
-            "installed. Respect YouTube's terms of service and copyright; " ~
-            "download only content you are allowed to save. Can be turned off " ~
-            "in Settings.",
+            "retries natively with a VISIONOS player request and 1 MiB ranged " ~
+            "chunks (no third-party downloader). Respect YouTube's terms of " ~
+            "service and copyright; download only content you are allowed to " ~
+            "save. Can be turned off in Settings.",
             `{"type":"object","properties":{"url":{"type":"string","description":"YouTube video URL or 11-character video ID"},"quality":{"type":"string","description":"Target maximum height: 1080p (default), 1440p, 2160p or best. The best stream at or below this height is chosen."},"filePath":{"type":"string","description":"Destination file path (relative to workspace or absolute). Default: sanitized video title in the workspace with .mp4 or .mkv."},"timeout":{"type":"integer","description":"Timeout per HTTP request in milliseconds (default 600000, max 3600000)"}},"required":["url"]}`
         ),
     ];
@@ -286,7 +289,8 @@ public Tuple!(string, bool) youtubeDownloadExecute(string args, string workspace
 
     // 4. Download the adaptive video and audio streams separately. Some
     // protected videos refuse the direct googlevideo request (HTTP 403); in
-    // that case fall back to yt-dlp's chunked HTTP download when available.
+    // that case retry natively with a VISIONOS player response and 1 MiB
+    // ranged chunks.
     string transferError;
     string directFailure;
     if (!downloadStreamToFile(video.url, videoTemp, workspace, runner,
@@ -301,31 +305,32 @@ public Tuple!(string, bool) youtubeDownloadExecute(string args, string workspace
     bool usedFallback;
     if (directFailure.length)
     {
+        removeQuietly(videoTemp);
+        removeQuietly(audioTemp);
         string fallbackDetail;
-        usedFallback = ytDlpFallback(videoId, targetHeight, container,
-            destPath, workspace, runner, timeoutMs, fallbackDetail);
+        usedFallback = nativeFallback(videoId, watch.body, apiKey,
+            targetHeight, videoTemp, audioTemp, workspace, runner, timeoutMs,
+            fallbackDetail);
         if (!usedFallback)
             return tuple("Error: direct stream download failed (" ~
-                directFailure ~ "); yt-dlp fallback unavailable or failed: " ~
+                directFailure ~ "); native fallback failed: " ~
                 fallbackDetail, true);
     }
-    else
+
+    // 5. Merge into the destination with ffmpeg without re-encoding.
+    string[] ffmpegArgs = ["ffmpeg", "-y", "-hide_banner", "-loglevel",
+        "error", "-i", videoTemp, "-i", audioTemp, "-c", "copy"];
+    if (isMp4Path(destPath)) ffmpegArgs ~= ["-movflags", "+faststart"];
+    ffmpegArgs ~= destPath;
+    const mergeTimeout = timeoutMs < 300_000 ? 300_000 : timeoutMs;
+    auto merged = runner(ffmpegArgs, workspace, mergeTimeout);
+    if (merged[1] || !exists(destPath) || getSize(destPath) == 0)
     {
-        // 5. Merge into the destination with ffmpeg without re-encoding.
-        string[] ffmpegArgs = ["ffmpeg", "-y", "-hide_banner", "-loglevel",
-            "error", "-i", videoTemp, "-i", audioTemp, "-c", "copy"];
-        if (isMp4Path(destPath)) ffmpegArgs ~= ["-movflags", "+faststart"];
-        ffmpegArgs ~= destPath;
-        const mergeTimeout = timeoutMs < 300_000 ? 300_000 : timeoutMs;
-        auto merged = runner(ffmpegArgs, workspace, mergeTimeout);
-        if (merged[1] || !exists(destPath) || getSize(destPath) == 0)
-        {
-            const failure = strip(merged[0]);
-            removeQuietly(destPath);
-            return tuple("Error: ffmpeg could not merge the downloaded streams " ~
-                "into " ~ destPath ~
-                (failure.length ? ": " ~ tailText(failure, 1500) : "."), true);
-        }
+        const failure = strip(merged[0]);
+        removeQuietly(destPath);
+        return tuple("Error: ffmpeg could not merge the downloaded streams " ~
+            "into " ~ destPath ~
+            (failure.length ? ": " ~ tailText(failure, 1500) : "."), true);
     }
 
     // 6. Report the saved file and selected stream metadata.
@@ -333,7 +338,7 @@ public Tuple!(string, bool) youtubeDownloadExecute(string args, string workspace
         video.qualityLabel : format("%dp", video.height);
     auto report = appender!string();
     report.put(usedFallback ?
-        "Downloaded YouTube video (yt-dlp chunked fallback): " :
+        "Downloaded YouTube video (native VISIONOS fallback): " :
         "Downloaded YouTube video: ");
     report.put(destPath ~ "\n");
     report.put("Title: " ~ (title.length ? title : "(unknown)") ~ "\n");
@@ -342,8 +347,9 @@ public Tuple!(string, bool) youtubeDownloadExecute(string args, string workspace
     report.put("Requested quality: " ~ qualityText ~
         (targetHeight >= 100_000 ? " (best available)" : "") ~ "\n");
     if (usedFallback)
-        report.put("Note: the direct stream request was refused; yt-dlp " ~
-            "downloaded with --http-chunk-size 1M and merged with ffmpeg.\n");
+        report.put("Note: the direct stream request was refused; retried " ~
+            "natively with a VISIONOS player request and 1 MiB ranged " ~
+            "chunks, then merged with ffmpeg.\n");
     else
         report.put(format("Selected: %s | video itag %d %s | audio itag %d %s | container %s\n",
             selectedLabel, video.itag, video.mimeType, audio.itag, audio.mimeType,
@@ -356,66 +362,210 @@ public Tuple!(string, bool) youtubeDownloadExecute(string args, string workspace
     return tuple(report.data, false);
 }
 
-private string ytDlpFormatSelector(int targetHeight, string container)
-{
-    const limit = targetHeight >= 100_000 ? "" : format("[height<=%d]", targetHeight);
-    if (container == "mp4")
-        return format("bestvideo%s[ext=mp4]+bestaudio[ext=m4a]/bestvideo%s+bestaudio/best%s/best",
-            limit, limit, limit);
-    return format("bestvideo%s+bestaudio/best%s/best", limit, limit);
-}
-
-private bool findYtDlp(string workspace, YoutubeDownloadRunner runner,
-    out string[] baseArgv)
-{
-    string[][] candidates;
-    candidates ~= ["yt-dlp"];
-    candidates ~= ["python", "-m", "yt_dlp"];
-    candidates ~= ["py", "-m", "yt_dlp"];
-    candidates ~= ["python3", "-m", "yt_dlp"];
-    foreach (candidate; candidates)
-    {
-        auto probe = runner(candidate ~ ["--version"], workspace, 30_000);
-        if (!probe[1])
-        {
-            baseArgv = candidate;
-            return true;
-        }
-    }
-    return false;
-}
-
-private bool ytDlpFallback(string videoId, int targetHeight, string container,
-    string destPath, string workspace, YoutubeDownloadRunner runner,
-    int timeoutMs, out string detail)
+/// Retry a protected video download natively: request the player response as
+/// the VISIONOS client (with the watch page's visitor data) and download the
+/// selected streams in 1 MiB ranged chunks.
+private bool nativeFallback(string videoId, string watchBody, string apiKey,
+    int targetHeight, string videoTemp, string audioTemp, string workspace,
+    YoutubeDownloadRunner runner, int timeoutMs, out string detail)
 {
     detail = "";
-    string[] baseArgv;
-    if (!findYtDlp(workspace, runner, baseArgv))
+    auto visitorMatch = matchFirst(watchBody,
+        regex(`"VISITOR_DATA"\s*:\s*"([^"]+)"`));
+    if (visitorMatch.length == 0)
+        visitorMatch = matchFirst(watchBody,
+            regex(`"visitorData"\s*:\s*"([^"]+)"`));
+    string visitorData;
+    if (visitorMatch.length) visitorData = visitorMatch[1].idup;
+
+    JSONValue client;
+    client["clientName"] = "VISIONOS";
+    client["clientVersion"] = "1.02";
+    client["deviceMake"] = "Apple";
+    client["deviceModel"] = "RealityDevice17,1";
+    client["userAgent"] = visionosUserAgent;
+    client["osName"] = "visionOS";
+    client["osVersion"] = "26.5.23O471";
+    client["hl"] = "en";
+    client["timeZone"] = "UTC";
+    client["utcOffsetMinutes"] = 0;
+    JSONValue context;
+    context["client"] = client;
+    JSONValue contentPlayback;
+    contentPlayback["html5Preference"] = "HTML5_PREF_WANTS";
+    JSONValue playbackContext;
+    playbackContext["contentPlaybackContext"] = contentPlayback;
+    JSONValue request;
+    request["context"] = context;
+    request["videoId"] = videoId;
+    request["playbackContext"] = playbackContext;
+    request["contentCheckOk"] = true;
+    request["racyCheckOk"] = true;
+
+    string[] headers;
+    headers ~= "X-YouTube-Client-Name: 101";
+    headers ~= "X-YouTube-Client-Version: 1.02";
+    headers ~= "Origin: https://www.youtube.com";
+    if (visitorData.length) headers ~= "X-Goog-Visitor-Id: " ~ visitorData;
+
+    const metaTimeout = timeoutMs < 60_000 ? timeoutMs : 60_000;
+    auto response = curlRequest(
+        "https://www.youtube.com/youtubei/v1/player?key=" ~ apiKey ~
+        "&prettyPrint=false", workspace, runner, metaTimeout,
+        request.toString(), visionosUserAgent, headers);
+    if (response.failed)
     {
-        detail = "yt-dlp is not available (tried `yt-dlp`, `python -m yt_dlp`, " ~
-            "`py -m yt_dlp`).";
+        detail = "VISIONOS player request failed: " ~ response.error;
         return false;
     }
-    string[] argv = baseArgv ~ [
-        "--no-playlist", "--no-update", "--no-warnings", "--no-progress",
-        "--socket-timeout", "30",
-        "--http-chunk-size", "1M",
-        "-f", ytDlpFormatSelector(targetHeight, container),
-        "--merge-output-format", container,
-        "-o", destPath,
-        "https://www.youtube.com/watch?v=" ~ videoId
-    ];
-    const runTimeout = timeoutMs < 600_000 ? 600_000 : timeoutMs;
-    auto result = runner(argv, workspace, runTimeout);
-    if (result[1])
+    JSONValue player;
+    try player = parseJSON(response.body);
+    catch (Exception)
     {
-        detail = "yt-dlp failed: " ~ tailText(strip(result[0]), 1500);
+        detail = "could not parse the VISIONOS player response JSON";
         return false;
     }
-    if (!exists(destPath) || getSize(destPath) == 0)
+    if (player.type != JSONType.object)
     {
-        detail = "yt-dlp finished but did not create " ~ destPath;
+        detail = "unexpected VISIONOS player response shape";
+        return false;
+    }
+    string playability;
+    string playabilityReason;
+    if (auto status = "playabilityStatus" in player.object)
+        if (status.type == JSONType.object)
+        {
+            if (auto state = "status" in status.object)
+                if (state.type == JSONType.string) playability = state.str;
+            if (auto reason = "reason" in status.object)
+                if (reason.type == JSONType.string) playabilityReason = reason.str;
+        }
+    if (playability.length && playability != "OK")
+    {
+        detail = "VISIONOS player status " ~ playability ~
+            (playabilityReason.length ? ": " ~ playabilityReason : "");
+        return false;
+    }
+    JSONValue[] adaptive;
+    if (auto streaming = "streamingData" in player.object)
+        if (streaming.type == JSONType.object)
+            if (auto list = "adaptiveFormats" in streaming.object)
+                if (list.type == JSONType.array) adaptive = list.array;
+    if (adaptive.length == 0)
+    {
+        detail = "the VISIONOS player response has no adaptive streams";
+        return false;
+    }
+    auto streams = parseStreams(adaptive);
+    StreamChoice video;
+    StreamChoice audio;
+    if (!chooseVideo(streams, targetHeight, video) ||
+        !chooseAudio(streams, audio))
+    {
+        detail = "the VISIONOS player response has no usable video/audio streams";
+        return false;
+    }
+    if (!downloadStreamChunked(video.url, videoTemp, workspace, runner,
+        timeoutMs, video.contentLength, visionosUserAgent, detail) ||
+        !downloadStreamChunked(audio.url, audioTemp, workspace, runner,
+        timeoutMs, audio.contentLength, visionosUserAgent, detail))
+        return false;
+    return true;
+}
+
+/// Download one stream in 1 MiB ranged chunks and append them to targetPath.
+private bool downloadStreamChunked(string url, string targetPath,
+    string workspace, YoutubeDownloadRunner runner, int timeoutMs,
+    long contentLength, string userAgent, out string error)
+{
+    error = "";
+    if (runner is null)
+    {
+        error = "no HTTP runner is available";
+        return false;
+    }
+    enum chunkSize = 1_048_576;
+    enum marker = "\nAURORA_YTD_HTTP\n";
+    const chunkPath = tempStreamPath(".chunk");
+    scope (exit) removeQuietly(chunkPath);
+    removeQuietly(targetPath);
+    const chunkTimeout = timeoutMs < 120_000 ? timeoutMs : 120_000;
+    const long limit = contentLength > 0 ? contentLength : 0;
+    long offset;
+    while (limit == 0 || offset < limit)
+    {
+        const long candidateEnd = offset + chunkSize - 1;
+        const long end = limit > 0 ?
+            (candidateEnd < limit - 1 ? candidateEnd : limit - 1) :
+            candidateEnd;
+        version (Windows)
+            auto argv = ["curl.exe"];
+        else
+            auto argv = ["curl"];
+        argv ~= ["-sS", "-L", "--fail", "--max-time",
+            to!string((chunkTimeout + 999) / 1000), "-A",
+            userAgent.length ? userAgent : defaultCurlUserAgent,
+            "-H", "Accept-Language: en-US,en;q=0.9",
+            "-r", to!string(offset) ~ "-" ~ to!string(end),
+            "--output", chunkPath, "--write-out", marker ~ "%{http_code}\n",
+            "--", url];
+        auto outcome = runner(argv, workspace, chunkTimeout + 10_000);
+        string output = outcome[0].replace("\r\n", "\n");
+        bool runnerFailed = outcome[1];
+        int httpStatus;
+        const markerPos = lastIndexOf(output, marker);
+        if (markerPos >= 0)
+        {
+            const fields = output[markerPos + marker.length .. $].splitLines();
+            if (fields.length > 0)
+                try httpStatus = to!int(strip(fields[0]));
+                catch (Exception) {}
+            output = output[0 .. markerPos];
+        }
+        if (runnerFailed || httpStatus < 200 || httpStatus >= 300)
+        {
+            if (limit == 0 && offset > 0 && (httpStatus == 416 || runnerFailed))
+                break;
+            error = "range " ~ to!string(offset) ~ "-" ~ to!string(end) ~ ": " ~
+                (httpStatus ? "HTTP " ~ to!string(httpStatus) : "download failed") ~
+                (strip(output).length ? " (" ~ tailText(strip(output), 300) ~ ")" : "");
+            removeQuietly(targetPath);
+            return false;
+        }
+        if (!exists(chunkPath))
+        {
+            error = "range " ~ to!string(offset) ~ "-" ~ to!string(end) ~
+                " produced no data";
+            removeQuietly(targetPath);
+            return false;
+        }
+        auto data = cast(ubyte[]) read(chunkPath);
+        removeQuietly(chunkPath);
+        if (data.length == 0)
+        {
+            error = "range " ~ to!string(offset) ~ "-" ~ to!string(end) ~
+                " returned an empty chunk";
+            removeQuietly(targetPath);
+            return false;
+        }
+        {
+            auto file = File(targetPath, "ab");
+            file.rawWrite(data);
+        }
+        offset += cast(long) data.length;
+        if (limit == 0 && cast(long) data.length < chunkSize) break;
+    }
+    if (limit > 0 && offset != limit)
+    {
+        error = "chunked download ended at " ~ to!string(offset) ~ " of " ~
+            to!string(limit) ~ " bytes";
+        removeQuietly(targetPath);
+        return false;
+    }
+    if (!exists(targetPath) || getSize(targetPath) == 0)
+    {
+        error = "chunked download produced an empty file";
+        removeQuietly(targetPath);
         return false;
     }
     return true;
@@ -621,8 +771,14 @@ private void removeQuietly(string path)
     catch (Exception) {}
 }
 
+private enum defaultCurlUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " ~
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+private enum visionosUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) " ~
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+
 private HttpResponse curlRequest(string url, string workspace,
-    YoutubeDownloadRunner runner, int timeoutMs, string jsonBody = "")
+    YoutubeDownloadRunner runner, int timeoutMs, string jsonBody = "",
+    string userAgent = "", const(string)[] extraHeaders = null)
 {
     if (runner is null)
         return HttpResponse("", true, "no HTTP runner is available");
@@ -650,9 +806,9 @@ private HttpResponse curlRequest(string url, string workspace,
         auto argv = ["curl"];
     argv ~= ["-sS", "-L", "--max-time",
         to!string((timeoutMs + 999) / 1000), "-A",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " ~
-        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+        userAgent.length ? userAgent : defaultCurlUserAgent,
         "-H", "Accept-Language: en-US,en;q=0.9"];
+    foreach (header; extraHeaders) argv ~= ["-H", header];
     if (jsonBody.length)
         argv ~= ["-H", "Content-Type: application/json",
             "--data-binary", "@" ~ requestPath];
@@ -723,8 +879,7 @@ private bool downloadStreamToFile(string url, string targetPath,
         auto argv = ["curl"];
     argv ~= ["-sS", "-L", "--fail", "--max-time",
         to!string((timeoutMs + 999) / 1000), "-A",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " ~
-        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+        defaultCurlUserAgent,
         "-H", "Accept-Language: en-US,en;q=0.9",
         "--output", targetPath, "--write-out",
         marker ~ "%{http_code}\n", "--", url];
