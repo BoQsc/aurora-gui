@@ -364,10 +364,53 @@ public Tuple!(string, bool) youtubeDownloadExecute(string args, string workspace
 
 /// Retry a protected video download natively: request the player response as
 /// the VISIONOS client (with the watch page's visitor data) and download the
-/// selected streams in 1 MiB ranged chunks.
+/// selected streams in 1 MiB ranged chunks. A gated or transient VISIONOS
+/// response (ranges refused with 403) is retried with a freshly fetched watch
+/// page so the visitor data and player URLs are refreshed.
 private bool nativeFallback(string videoId, string watchBody, string apiKey,
     int targetHeight, string videoTemp, string audioTemp, string workspace,
     YoutubeDownloadRunner runner, int timeoutMs, out string detail)
+{
+    detail = "";
+    const metaTimeout = timeoutMs < 60_000 ? timeoutMs : 60_000;
+    string currentWatch = watchBody;
+    string currentKey = apiKey;
+    enum maxAttempts = 3;
+    foreach (attempt; 0 .. maxAttempts)
+    {
+        if (attempt > 0)
+        {
+            auto refreshed = curlRequest(
+                "https://www.youtube.com/watch?v=" ~ videoId,
+                workspace, runner, metaTimeout);
+            if (!refreshed.failed)
+            {
+                auto keyMatch = matchFirst(refreshed.body,
+                    regex(`"INNERTUBE_API_KEY"\s*:\s*"([A-Za-z0-9_-]+)"`));
+                if (keyMatch.length)
+                {
+                    currentKey = keyMatch[1].idup;
+                    currentWatch = refreshed.body;
+                }
+            }
+        }
+        string attemptDetail;
+        if (nativeFallbackAttempt(videoId, currentWatch, currentKey,
+            targetHeight, videoTemp, audioTemp, workspace, runner, timeoutMs,
+            attemptDetail))
+            return true;
+        removeQuietly(videoTemp);
+        removeQuietly(audioTemp);
+        detail = format("attempt %d/%d: %s", attempt + 1, maxAttempts,
+            attemptDetail);
+    }
+    return false;
+}
+
+private bool nativeFallbackAttempt(string videoId, string watchBody,
+    string apiKey, int targetHeight, string videoTemp, string audioTemp,
+    string workspace, YoutubeDownloadRunner runner, int timeoutMs,
+    out string detail)
 {
     detail = "";
     auto visitorMatch = matchFirst(watchBody,

@@ -14,7 +14,7 @@ import std.exception : collectException;
 import std.file : exists, mkdirRecurse, readText, rmdirRecurse, tempDir, write;
 import std.path : buildPath;
 import std.stdio : writeln;
-import std.string : indexOf;
+import std.string : indexOf, replace;
 import std.typecons : Tuple, tuple;
 import std.uuid : randomUUID;
 
@@ -362,6 +362,86 @@ int main()
     assert(fallbackFfmpegArgs.length > 0,
         "native fallback must still merge with ffmpeg");
 
+    // A transient gated VISIONOS response (chunked ranges return 403) is
+    // retried with a refreshed watch page and player response.
+    size_t visionosAttempts;
+    size_t watchRequests;
+    string[] retryFfmpegArgs;
+    auto flakyRunner = delegate(string[] argv, string workdir, int timeout)
+    {
+        if (argv[0] == "ffmpeg")
+        {
+            if (indexOf(argv[$ - 1], "-version") >= 0 ||
+                (argv.length > 1 && argv[1] == "-version"))
+                return tuple("ffmpeg version 9.0.2-test", false);
+            retryFfmpegArgs = argv.dup;
+            write(argv[$ - 1], "retried-native-merged");
+            return tuple("", false);
+        }
+        const url = argv[$ - 1];
+        const outPath = findFlagValue(argv, "--output");
+        if (indexOf(url, "youtube.com/watch?v=") >= 0)
+        {
+            ++watchRequests;
+            write(outPath,
+                `{"INNERTUBE_API_KEY":"TEST_KEY","VISITOR_DATA":"VISITOR_` ~
+                to!string(watchRequests) ~ `"}`);
+            return tuple("\r\nAURORA_YTD_HTTP\r\n200\r\n", false);
+        }
+        if (indexOf(url, "youtubei/v1/player?key=TEST_KEY") >= 0)
+        {
+            string requestBody;
+            foreach (i, arg; argv)
+                if (arg.length > 1 && arg[0] == '@')
+                    requestBody = readText(arg[1 .. $]);
+            if (requestBody.indexOf("VISIONOS") >= 0)
+            {
+                ++visionosAttempts;
+                if (visionosAttempts == 1)
+                    write(outPath, visionosPlayerJson().replace(
+                        "vision.example", "gated.example"));
+                else
+                    write(outPath, visionosPlayerJson());
+                return tuple("\r\nAURORA_YTD_HTTP\r\n200\r\n", false);
+            }
+            write(outPath, playerJson());
+            return tuple("\r\nAURORA_YTD_HTTP\r\n200\r\n", false);
+        }
+        if (indexOf(url, "streams.example/") >= 0)
+            return tuple("curl: (22) The requested URL returned error: 403", true);
+        if (indexOf(url, "gated.example/") >= 0)
+            return tuple("curl: (22) The requested URL returned error: 403", true);
+        if (indexOf(url, "vision.example/") >= 0)
+        {
+            const range = findFlagValue(argv, "-r");
+            const dash = range.indexOf("-");
+            const start = to!long(range[0 .. dash]);
+            const end = to!long(range[dash + 1 .. $]);
+            const size = cast(size_t)(end - start + 1);
+            auto bytes = new char[size];
+            bytes[] = 'y';
+            write(outPath, bytes);
+            return tuple("\r\nAURORA_YTD_HTTP\r\n206\r\n", false);
+        }
+        return tuple("curl: (22) HTTP 404", true);
+    };
+    auto retryResult = youtubeDownloadExecute(
+        `{"url":"H4T-l9Lu8s8","quality":"1080p","filePath":"protected/retry.mp4"}`,
+        dir, flakyRunner);
+    assert(!retryResult[1],
+        "native fallback must retry a gated VISIONOS response: " ~ retryResult[0]);
+    assert(visionosAttempts == 2,
+        "a gated VISIONOS response must be retried once: " ~
+        to!string(visionosAttempts));
+    assert(watchRequests >= 2,
+        "the retry must fetch a fresh watch page/visitor data: " ~
+        to!string(watchRequests));
+    const retryPath = buildPath(dir, "protected", "retry.mp4");
+    assert(exists(retryPath) && readText(retryPath) == "retried-native-merged",
+        "retried native fallback output mismatch");
+    assert(retryFfmpegArgs.length > 0,
+        "retried fallback must merge with ffmpeg");
+
     // If the VISIONOS retry is refused too, the error names both failures and
     // leaves no destination behind.
     auto failingNative = delegate(string[] argv, string workdir, int timeout)
@@ -403,6 +483,7 @@ int main()
     setYoutubeDownloadSetting(true);
     writeln("PASS youtube_download: settings toggle, prompt, Plan/parallel " ~
         "classification, validation, 1080p/2160p selection, ffmpeg merge, " ~
-        "destination safety, missing-ffmpeg error and native VISIONOS fallback");
+        "destination safety, missing-ffmpeg error, native VISIONOS fallback " ~
+        "and gated-response retry");
     return 0;
 }
