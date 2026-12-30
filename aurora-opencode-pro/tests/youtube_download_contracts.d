@@ -255,9 +255,96 @@ int main()
     assert(!exists(buildPath(dir, "no-ffmpeg.mp4")),
         "missing ffmpeg must not create the destination");
 
+    // Protected streams: direct curl download refused with 403 -> yt-dlp
+    // chunked fallback is used when the yt-dlp module is installed.
+    string[] ytDlpDownloadArgs;
+    bool triedYtDlpVersion;
+    auto fallbackRunner = delegate(string[] argv, string workdir, int timeout)
+    {
+        if (argv[0] == "ffmpeg")
+            return tuple("ffmpeg version 9.0.2-test", false);
+        if (argv[0] == "yt-dlp")
+            return tuple("yt-dlp: program not found", true);
+        if (argv[0] == "python" && argv.length > 2 && argv[1] == "-m" &&
+            argv[2] == "yt_dlp")
+        {
+            if (argv.length > 3 && argv[$ - 1] == "--version")
+            {
+                triedYtDlpVersion = true;
+                return tuple("2026.08.19", false);
+            }
+            ytDlpDownloadArgs = argv.dup;
+            const outPath = findFlagValue(argv, "-o");
+            assert(outPath.length > 0, "yt-dlp call must carry -o");
+            write(outPath, "ytdlp-fallback-bytes");
+            return tuple("[download] Download completed", false);
+        }
+        const url = argv[$ - 1];
+        const outPath = findFlagValue(argv, "--output");
+        if (indexOf(url, "youtube.com/watch?v=") >= 0)
+            write(outPath, `{"INNERTUBE_API_KEY":"TEST_KEY"}`);
+        else if (indexOf(url, "youtubei/v1/player?key=TEST_KEY") >= 0)
+            write(outPath, playerJson());
+        else if (indexOf(url, "streams.example/") >= 0)
+            return tuple("curl: (22) The requested URL returned error: 403", true);
+        else return tuple("curl: (22) HTTP 404", true);
+        return tuple("\r\nAURORA_YTD_HTTP\r\n200\r\n", false);
+    };
+    auto fallbackResult = youtubeDownloadExecute(
+        `{"url":"H4T-l9Lu8s8","quality":"1080p","filePath":"protected/out.mp4"}`,
+        dir, fallbackRunner);
+    assert(!fallbackResult[1],
+        "protected stream fallback failed: " ~ fallbackResult[0]);
+    assert(triedYtDlpVersion, "yt-dlp availability must be probed on fallback");
+    const fallbackPath = buildPath(dir, "protected", "out.mp4");
+    assert(exists(fallbackPath), "yt-dlp fallback destination not created");
+    assert(readText(fallbackPath) == "ytdlp-fallback-bytes",
+        "yt-dlp fallback output mismatch");
+    assert(fallbackResult[0].indexOf("yt-dlp") >= 0,
+        "report must mention the yt-dlp fallback: " ~ fallbackResult[0]);
+    assert(ytDlpDownloadArgs.length > 0 &&
+        ytDlpDownloadArgs.join(" ").indexOf("--http-chunk-size 1M") >= 0,
+        "yt-dlp fallback must use --http-chunk-size 1M: " ~
+        ytDlpDownloadArgs.join(" "));
+    bool sawHeightSelector;
+    foreach (i, arg; ytDlpDownloadArgs)
+        if (arg == "-f" && i + 1 < ytDlpDownloadArgs.length &&
+            ytDlpDownloadArgs[i + 1].indexOf("height<=1080") >= 0)
+            sawHeightSelector = true;
+    assert(sawHeightSelector,
+        "yt-dlp format selector must respect the requested height");
+
+    // Without yt-dlp the protected stream still fails with a clear message.
+    auto noYtDlp = delegate(string[] argv, string workdir, int timeout)
+    {
+        if (argv[0] == "ffmpeg") return tuple("ffmpeg version 9.0.2-test", false);
+        bool isYtDlpArg;
+        if (argv[0] == "yt-dlp") isYtDlpArg = true;
+        foreach (arg; argv) if (arg == "yt_dlp") isYtDlpArg = true;
+        if (isYtDlpArg) return tuple(argv[0] ~ ": not found", true);
+        const url = argv[$ - 1];
+        const outPath = findFlagValue(argv, "--output");
+        if (indexOf(url, "youtube.com/watch?v=") >= 0)
+            write(outPath, `{"INNERTUBE_API_KEY":"TEST_KEY"}`);
+        else if (indexOf(url, "youtubei/v1/player?key=TEST_KEY") >= 0)
+            write(outPath, playerJson());
+        else if (indexOf(url, "streams.example/") >= 0)
+            return tuple("curl: (22) The requested URL returned error: 403", true);
+        else return tuple("curl: (22) HTTP 404", true);
+        return tuple("\r\nAURORA_YTD_HTTP\r\n200\r\n", false);
+    };
+    auto noFallback = youtubeDownloadExecute(
+        `{"url":"0d8YnuSfUos","filePath":"protected/nope.mp4"}`, dir, noYtDlp);
+    assert(noFallback[1] && noFallback[0].indexOf("403") >= 0 &&
+        noFallback[0].indexOf("yt-dlp") >= 0,
+        "missing yt-dlp must surface both the 403 and the unavailable fallback: " ~
+        noFallback[0]);
+    assert(!exists(buildPath(dir, "protected", "nope.mp4")),
+        "missing yt-dlp fallback must not create the destination");
+
     setYoutubeDownloadSetting(true);
     writeln("PASS youtube_download: settings toggle, prompt, Plan/parallel " ~
         "classification, validation, 1080p/2160p selection, ffmpeg merge, " ~
-        "destination safety and missing-ffmpeg error");
+        "destination safety, missing-ffmpeg error and yt-dlp fallback");
     return 0;
 }

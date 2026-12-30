@@ -55,8 +55,11 @@ public OpenCodeToolDef[] youtubeDownloadTools()
             "streams and merges them with ffmpeg (-c copy, no re-encode), so " ~
             "`ffmpeg` must be on PATH. Give a full YouTube URL or an 11-character " ~
             "video ID. Returns the saved file path and selected stream metadata. " ~
-            "Respect YouTube's terms of service and copyright; download only " ~
-            "content you are allowed to save. Can be turned off in Settings.",
+            "When a protected video refuses the direct stream request, it " ~
+            "falls back to yt-dlp (`python -m yt_dlp`) with chunked HTTP when " ~
+            "installed. Respect YouTube's terms of service and copyright; " ~
+            "download only content you are allowed to save. Can be turned off " ~
+            "in Settings.",
             `{"type":"object","properties":{"url":{"type":"string","description":"YouTube video URL or 11-character video ID"},"quality":{"type":"string","description":"Target maximum height: 1080p (default), 1440p, 2160p or best. The best stream at or below this height is chosen."},"filePath":{"type":"string","description":"Destination file path (relative to workspace or absolute). Default: sanitized video title in the workspace with .mp4 or .mkv."},"timeout":{"type":"integer","description":"Timeout per HTTP request in milliseconds (default 600000, max 3600000)"}},"required":["url"]}`
         ),
     ];
@@ -268,6 +271,10 @@ public Tuple!(string, bool) youtubeDownloadExecute(string args, string workspace
     if (exists(destPath))
         return tuple("Error: destination already exists; nothing was " ~
             "overwritten: " ~ destPath, true);
+    try mkdirRecurse(dirName(destPath));
+    catch (Exception error)
+        return tuple("Error: could not create the destination folder: " ~
+            error.msg, true);
 
     const videoTemp = tempStreamPath(".video");
     const audioTemp = tempStreamPath(".audio");
@@ -277,57 +284,141 @@ public Tuple!(string, bool) youtubeDownloadExecute(string args, string workspace
         removeQuietly(audioTemp);
     }
 
-    // 4. Download the adaptive video and audio streams separately.
+    // 4. Download the adaptive video and audio streams separately. Some
+    // protected videos refuse the direct googlevideo request (HTTP 403); in
+    // that case fall back to yt-dlp's chunked HTTP download when available.
     string transferError;
+    string directFailure;
     if (!downloadStreamToFile(video.url, videoTemp, workspace, runner,
         timeoutMs, transferError))
-        return tuple("Error: could not download the video stream (itag " ~
-            to!string(video.itag) ~ "): " ~ transferError, true);
-    if (!downloadStreamToFile(audio.url, audioTemp, workspace, runner,
+        directFailure = "video stream (itag " ~ to!string(video.itag) ~
+            "): " ~ transferError;
+    else if (!downloadStreamToFile(audio.url, audioTemp, workspace, runner,
         timeoutMs, transferError))
-        return tuple("Error: could not download the audio stream (itag " ~
-            to!string(audio.itag) ~ "): " ~ transferError, true);
+        directFailure = "audio stream (itag " ~ to!string(audio.itag) ~
+            "): " ~ transferError;
 
-    // 5. Merge into the destination with ffmpeg without re-encoding.
-    try mkdirRecurse(dirName(destPath));
-    catch (Exception error)
-        return tuple("Error: could not create the destination folder: " ~
-            error.msg, true);
-
-    string[] ffmpegArgs = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-        "-i", videoTemp, "-i", audioTemp, "-c", "copy"];
-    if (isMp4Path(destPath)) ffmpegArgs ~= ["-movflags", "+faststart"];
-    ffmpegArgs ~= destPath;
-    const mergeTimeout = timeoutMs < 300_000 ? 300_000 : timeoutMs;
-    auto merged = runner(ffmpegArgs, workspace, mergeTimeout);
-    if (merged[1] || !exists(destPath) || getSize(destPath) == 0)
+    bool usedFallback;
+    if (directFailure.length)
     {
-        const failure = strip(merged[0]);
-        removeQuietly(destPath);
-        return tuple("Error: ffmpeg could not merge the downloaded streams " ~
-            "into " ~ destPath ~
-            (failure.length ? ": " ~ tailText(failure, 1500) : "."), true);
+        string fallbackDetail;
+        usedFallback = ytDlpFallback(videoId, targetHeight, container,
+            destPath, workspace, runner, timeoutMs, fallbackDetail);
+        if (!usedFallback)
+            return tuple("Error: direct stream download failed (" ~
+                directFailure ~ "); yt-dlp fallback unavailable or failed: " ~
+                fallbackDetail, true);
+    }
+    else
+    {
+        // 5. Merge into the destination with ffmpeg without re-encoding.
+        string[] ffmpegArgs = ["ffmpeg", "-y", "-hide_banner", "-loglevel",
+            "error", "-i", videoTemp, "-i", audioTemp, "-c", "copy"];
+        if (isMp4Path(destPath)) ffmpegArgs ~= ["-movflags", "+faststart"];
+        ffmpegArgs ~= destPath;
+        const mergeTimeout = timeoutMs < 300_000 ? 300_000 : timeoutMs;
+        auto merged = runner(ffmpegArgs, workspace, mergeTimeout);
+        if (merged[1] || !exists(destPath) || getSize(destPath) == 0)
+        {
+            const failure = strip(merged[0]);
+            removeQuietly(destPath);
+            return tuple("Error: ffmpeg could not merge the downloaded streams " ~
+                "into " ~ destPath ~
+                (failure.length ? ": " ~ tailText(failure, 1500) : "."), true);
+        }
     }
 
     // 6. Report the saved file and selected stream metadata.
     const selectedLabel = video.qualityLabel.length ?
         video.qualityLabel : format("%dp", video.height);
     auto report = appender!string();
-    report.put("Downloaded YouTube video: " ~ destPath ~ "\n");
+    report.put(usedFallback ?
+        "Downloaded YouTube video (yt-dlp chunked fallback): " :
+        "Downloaded YouTube video: ");
+    report.put(destPath ~ "\n");
     report.put("Title: " ~ (title.length ? title : "(unknown)") ~ "\n");
     report.put("Channel: " ~ (channel.length ? channel : "(unknown)") ~ "\n");
     report.put("Video ID: " ~ videoId ~ "\n");
     report.put("Requested quality: " ~ qualityText ~
         (targetHeight >= 100_000 ? " (best available)" : "") ~ "\n");
-    report.put(format("Selected: %s | video itag %d %s | audio itag %d %s | container %s\n",
-        selectedLabel, video.itag, video.mimeType, audio.itag, audio.mimeType,
-        container));
+    if (usedFallback)
+        report.put("Note: the direct stream request was refused; yt-dlp " ~
+            "downloaded with --http-chunk-size 1M and merged with ffmpeg.\n");
+    else
+        report.put(format("Selected: %s | video itag %d %s | audio itag %d %s | container %s\n",
+            selectedLabel, video.itag, video.mimeType, audio.itag, audio.mimeType,
+            container));
     if (video.contentLength > 0 || audio.contentLength > 0)
         report.put(format("Stream sizes: video ~%d bytes, audio ~%d bytes\n",
             video.contentLength, audio.contentLength));
     report.put(format("Saved file: %d bytes (merged with ffmpeg -c copy).\n",
         getSize(destPath)));
     return tuple(report.data, false);
+}
+
+private string ytDlpFormatSelector(int targetHeight, string container)
+{
+    const limit = targetHeight >= 100_000 ? "" : format("[height<=%d]", targetHeight);
+    if (container == "mp4")
+        return format("bestvideo%s[ext=mp4]+bestaudio[ext=m4a]/bestvideo%s+bestaudio/best%s/best",
+            limit, limit, limit);
+    return format("bestvideo%s+bestaudio/best%s/best", limit, limit);
+}
+
+private bool findYtDlp(string workspace, YoutubeDownloadRunner runner,
+    out string[] baseArgv)
+{
+    string[][] candidates;
+    candidates ~= ["yt-dlp"];
+    candidates ~= ["python", "-m", "yt_dlp"];
+    candidates ~= ["py", "-m", "yt_dlp"];
+    candidates ~= ["python3", "-m", "yt_dlp"];
+    foreach (candidate; candidates)
+    {
+        auto probe = runner(candidate ~ ["--version"], workspace, 30_000);
+        if (!probe[1])
+        {
+            baseArgv = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+private bool ytDlpFallback(string videoId, int targetHeight, string container,
+    string destPath, string workspace, YoutubeDownloadRunner runner,
+    int timeoutMs, out string detail)
+{
+    detail = "";
+    string[] baseArgv;
+    if (!findYtDlp(workspace, runner, baseArgv))
+    {
+        detail = "yt-dlp is not available (tried `yt-dlp`, `python -m yt_dlp`, " ~
+            "`py -m yt_dlp`).";
+        return false;
+    }
+    string[] argv = baseArgv ~ [
+        "--no-playlist", "--no-update", "--no-warnings", "--no-progress",
+        "--socket-timeout", "30",
+        "--http-chunk-size", "1M",
+        "-f", ytDlpFormatSelector(targetHeight, container),
+        "--merge-output-format", container,
+        "-o", destPath,
+        "https://www.youtube.com/watch?v=" ~ videoId
+    ];
+    const runTimeout = timeoutMs < 600_000 ? 600_000 : timeoutMs;
+    auto result = runner(argv, workspace, runTimeout);
+    if (result[1])
+    {
+        detail = "yt-dlp failed: " ~ tailText(strip(result[0]), 1500);
+        return false;
+    }
+    if (!exists(destPath) || getSize(destPath) == 0)
+    {
+        detail = "yt-dlp finished but did not create " ~ destPath;
+        return false;
+    }
+    return true;
 }
 
 private bool parseQuality(string raw, out int targetHeight)

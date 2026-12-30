@@ -282,7 +282,7 @@ private string toolPolicySection(in SystemPromptContext ctx)
         "The runtime enforces workspace leases and keeps results in request order, so keep dependent reads out of the same batch as the write that produces their input.\n";
     if (experimentalWebSearchEnabled()) text ~= "Use websearch to discover sources and webfetch to read them.\n";
     if (youtubeTranscriptEnabled()) text ~= "Use youtube_transcript to fetch a public YouTube video's captions/transcript when the user asks for them; do not try to scrape YouTube with webfetch or curl scripts.\n";
-    if (youtubeDownloadEnabled()) text ~= "Use youtube_download to download a YouTube video at 1080p or higher into a workspace file when the user asks for the video; it merges adaptive video and audio streams with ffmpeg (which must be on PATH) and reports the saved path. Do not try to download YouTube videos with curl scripts.\n";
+    if (youtubeDownloadEnabled()) text ~= "Use youtube_download to download a YouTube video at 1080p or higher into a workspace file when the user asks for the video; it merges adaptive video and audio streams with ffmpeg (which must be on PATH), falls back to yt-dlp chunked HTTP for protected streams when installed, and reports the saved path. Do not try to download YouTube videos with curl scripts.\n";
     text ~= "A directory listing does not show the visible desktop, open windows, icon positions or wallpaper. " ~
         "Use visual evidence for claims about what is currently on screen; distinguish it from filesystem contents.\n";
     if (experimentalComputerUseEnabled()) text ~= "Turn to computer use when pixels, native interaction or a GUI-only workflow are required. " ~
