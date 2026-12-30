@@ -315,6 +315,7 @@ private string communicationSection(in SystemPromptContext ctx)
         "Write visible progress updates in the normal reply content, not only in private reasoning. " ~
         "Before or with tool-call responses, write one short sentence in the user-facing reply naming the current finding or next action, " ~
         "and update again when evidence, phase or direction changes. Never leave a long tool loop with only hidden thinking and tool calls. " ~
+        "A progress update never stands alone: pair it with the tool call or the final answer in the same response, and never end a turn by only announcing what you are about to do. " ~
         "Keep each update to one useful sentence; do not narrate every individual tool. " ~
         "Distinguish delivered progress, verified facts and unresolved work. " ~
         "Report the result once, with relevant evidence and material limitations; " ~

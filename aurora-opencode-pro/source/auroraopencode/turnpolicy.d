@@ -106,6 +106,51 @@ bool operationRecoveryNeeded(const ref ChatSession session, bool toolsEnabled)
     return false;
 }
 
+/// True when a tool-less reply ends by announcing or promising the next action
+/// instead of reporting a result: "Clicking the button now." or "I'll run the
+/// tests next." Such prose is a progress update; settling it ended the turn on
+/// the narration and the announced tool call never ran.
+bool announcesPendingAction(string content)
+{
+    import std.regex : matchFirst;
+    import std.string : splitLines, indexOf;
+    const text = content.strip;
+    if (!text.length || text.length > 600) return false;
+    // Code, tables and data dumps are deliverables, not progress narration.
+    if (text.indexOf("```") >= 0 || text.indexOf("|") >= 0) return false;
+    string last;
+    foreach_reverse (line; text.splitLines())
+        if (line.strip.length) { last = line.strip; break; }
+    if (!last.length) return false;
+    // Only the final sentence leaves the next action pending; earlier ones are
+    // context or delivered results.
+    size_t start;
+    foreach (i, ch; last)
+        if ((ch == '.' || ch == '!' || ch == '?') && i + 1 < last.length &&
+            (last[i + 1] == ' ' || last[i + 1] == '\t'))
+            start = i + 1;
+    if (start && start < last.length) last = last[start .. $].strip;
+    const lower = last.toLower;
+    // A closing courtesy or offer is a finished answer, not pending work.
+    foreach (phrase; ["let me know", "if you need", "if you'd like", "if you want",
+            "anything else", "happy to help", "glad to help", "feel free to",
+            "i'll wait", "i will wait", "i'll leave", "i will leave"])
+        if (lower.indexOf(phrase) >= 0) return false;
+    // Present-progressive narration of the action under way.
+    if (matchFirst(lower, `^(?:now\s+)?[a-z]+ing\b[^.!?]*\bnow[.!]?$`)) return true;
+    // First-person commitment to the imminent action.
+    enum lead = `(?:(?:ok(?:ay)?|alright|sure|great|got it|understood|first|next|now|then)[,:]?\s+)?`;
+    if (matchFirst(lower, `^` ~ lead ~
+        `(?:i'll|i will|i'm going to|i am going to|i'm about to|i am about to|let me)\b`))
+    {
+        if (matchFirst(lower, `^` ~ lead ~ `(?:i'll|i will) be\b`)) return false;
+        if (matchFirst(lower, `^` ~ lead ~
+            `let me (?:explain|describe|summarize|summarise|show|clarify)\b`)) return false;
+        return true;
+    }
+    return false;
+}
+
 TurnDecision decideTurn(const ref ChatSession session, const TurnPolicy policy)
 {
     return decideCurrentTurn(session, policy);
@@ -150,6 +195,7 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
     bool usable;
     bool emptyReply;
     string replyFinishReason;
+    string replyText;
     foreach_reverse (index; activeMessagePath(session))
     {
         const ref message = session.messages[index];
@@ -161,6 +207,7 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
         if (message.role != "assistant") continue;
         sawReply = true;
         hasCalls = message.toolCalls.length > 0;
+        replyText = message.content;
         replyFinishReason = policy.finishReason.length
             ? policy.finishReason : message.finishReason;
         usable = !message.failed && !hasCalls &&
@@ -239,6 +286,32 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
             result.turnStatus = "failed";
             result.taskStatus = "active";
             result.status = "The model returned no usable answer.";
+            return result;
+        }
+    }
+
+    // A tool-less reply that only announces the next action is a progress
+    // update, not an answer. Settling it stopped the turn on the narration
+    // before the tool call it introduced could run. Continue at the same
+    // boundary with a bounded directive to pair the update with the call.
+    if (usable && policy.toolsEnabled && session.goal.length == 0 &&
+        !taskAwaitingInput(session) && announcesPendingAction(replyText))
+    {
+        import auroraopencode.outputrecovery : outputRecoveryCount;
+        if (outputRecoveryCount(session) < 2)
+        {
+            import auroraopencode.agentloop : recoverAgent;
+            const recovery = recoverAgent(session, "announced_action_without_call");
+            result.action = TurnAction.request;
+            result.turnStatus = "running";
+            result.taskStatus = "active";
+            result.guidance = recovery.guidance ~
+                "The previous reply announced or promised an action but called no tool. " ~
+                "Perform that action now by calling the required tool in this reply, " ~
+                "or deliver the final answer if no further action is needed. " ~
+                "Never end a turn with only a narration of what you are about to do.\n";
+            result.status = "Continuing the announced action…";
+            result.recoveryDelayMs = recovery.delayMs;
             return result;
         }
     }
