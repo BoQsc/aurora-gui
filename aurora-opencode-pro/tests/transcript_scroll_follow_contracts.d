@@ -2,7 +2,8 @@ module transcript_scroll_follow_contracts;
 
 import aurora;
 import auroraopencode.appui : OpenCodeRoot;
-import auroraopencode.core : opencodeTheme, setOpencodeStateDirectoryForTesting;
+import auroraopencode.core : OpenCodeToolCall, opencodeTheme,
+    setOpencodeStateDirectoryForTesting;
 import std.array : appender;
 import std.conv : to;
 import std.datetime : Clock;
@@ -403,6 +404,65 @@ int main()
     assert(root.bubbleVisibleForTesting(0) && root.bubbleHeightForTesting(0) > 0,
         "the first prompt stayed hidden after switching conversations");
     writeln("Switching conversations keeps the first prompt visible");
+
+    // An expanded live tool row must stay expanded and auto-follow must stay
+    // pinned after a mid-turn rebuild restores its collapse state. Restoring
+    // state programmatically must not hold the viewport or disengage follow.
+    root.setExperimentalChatRedesignForTesting(false);
+    root.newChatForTesting();
+    string[] liveRoles, liveBodies;
+    foreach (i; 0 .. 40)
+    {
+        liveRoles ~= "user";
+        liveBodies ~= "Live question " ~ to!string(i);
+        liveRoles ~= "assistant";
+        liveBodies ~= "Live answer " ~ to!string(i) ~
+            " with enough text to wrap across the transcript column.";
+    }
+    root.addConversationForTesting(liveRoles, liveBodies);
+    root.tickTree(0.02);
+    assert(driver.paint(), "the live tool scroll fixture did not paint");
+    root.startTurnClockForTesting();
+    root.beginStreamForTesting();
+    root.tickTree(0.02);
+    OpenCodeToolCall liveCall = OpenCodeToolCall("live-scroll", "read",
+        `{"filePath":"live.txt"}`);
+    root.injectToolProgressForTesting([liveCall]);
+    root.tickTree(0.02);
+    assert(driver.paint(), "the live tool row fixture did not paint");
+    auto liveRow = root.liveToolRowForTesting("live-scroll");
+    assert(liveRow !is null && liveRow.bounds().height > 0 &&
+        liveRow.visible(), "the live tool row is missing");
+    root.scrollToForTesting(int.max);
+    root.tickTree(0.02);
+    assert(driver.paint(), "the live tool scroll fixture did not re-pin");
+    const liveHeaderPoint = liveRow.localToGlobal(Point(
+        liveRow.bounds().width / 2, 8));
+    driver.click(liveHeaderPoint);
+    root.tickTree(0.02);
+    assert(driver.paint(), "expanding the live tool row did not paint");
+    assert(!root.liveSearchCollapsedForTesting("live-scroll"),
+        "the live tool row did not expand");
+    root.scrollToForTesting(int.max);
+    root.tickTree(0.02);
+    assert(driver.paint(), "the expanded live tool row did not re-pin");
+    assert(root.followForTesting(), "the expanded live fixture is not following");
+    root.rebuildForTesting();
+    root.streamContentForTesting("Streamed reply grows after the rebuild.\n\n");
+    root.tickTree(0.02);
+    assert(driver.paint(), "the live rebuild frame did not paint");
+    assert(!root.liveSearchCollapsedForTesting("live-scroll"),
+        "the rebuild collapsed the expanded live tool row");
+    assert(root.followForTesting(),
+        "a mid-turn rebuild with an expanded live tool row lost auto-follow");
+    assert(view.scrollY() == view.maxScroll(),
+        "a mid-turn rebuild with an expanded live tool row stopped at " ~
+        to!string(view.scrollY()) ~ " instead of the bottom " ~
+        to!string(view.maxScroll()));
+    root.finishStreamForTesting();
+    root.tickTree(0.02);
+    assert(driver.paint(), "the settled live tool fixture did not paint");
+    writeln("Expanded live tool rows stay pinned through mid-turn rebuilds");
 
     root.shutdownClient();
     return 0;

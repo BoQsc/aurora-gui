@@ -39,6 +39,9 @@ public final class TurnWorkSummary : VBox
         return !_activity ? 18 : row.id() == "oc-activity-reasoning" ? 16 : 0;
     }
     void delegate(bool) onCollapseChanged;
+    // Called only for a pointer/keyboard toggle, never for a programmatic
+    // restore of the saved collapsed state during a transcript rebuild.
+    void delegate() onUserToggle;
 
     this(bool activity = false)
     {
@@ -220,6 +223,7 @@ public final class TurnWorkSummary : VBox
         if (event.button != MouseButton.left || event.position.y >= _headerHeight)
             return false;
         requestFocus();
+        if (onUserToggle !is null) onUserToggle();
         setCollapsed(!_collapsed);
         return true;
     }
@@ -228,6 +232,7 @@ public final class TurnWorkSummary : VBox
     {
         if (event.key != Key.enter && event.key != Key.space)
             return super.onKeyDown(event);
+        if (onUserToggle !is null) onUserToggle();
         setCollapsed(!_collapsed);
         return true;
     }

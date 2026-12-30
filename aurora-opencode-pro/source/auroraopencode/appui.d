@@ -6393,7 +6393,6 @@ private final class LiveToolRow : Widget
     void setCollapsed(bool value)
     {
         if (_collapsed == value) return;
-        ChatScrollView.holdPositionForNextLayout(this);
         _collapsed = value;
         if (onCollapseChanged !is null) onCollapseChanged(value);
         if (onSizeChanged !is null) onSizeChanged();
@@ -6407,6 +6406,7 @@ private final class LiveToolRow : Widget
             return true;
         }
         if (!_expandable || event.button != MouseButton.left || event.position.y > headerHeight()) return false;
+        ChatScrollView.holdPositionForNextLayout(this);
         setCollapsed(!_collapsed);
         return true;
     }
@@ -12539,7 +12539,16 @@ private final class ChatScrollView : ScrollView
         _layoutScrollChange = true;
         scope (exit) _layoutScrollChange = false;
         super.onLayout();
-        if (_anchorGrow != 0)
+        if (follow && !hold)
+        {
+            // Auto-follow owns the viewport: a stale anchor correction from a
+            // nested presenter must not pull a following reader away from the
+            // newest content.
+            _anchorGrow = 0;
+            setScrollY(maxScroll());
+            return;
+        }
+        if (_anchorGrow != 0 && !follow)
         {
             setScrollY(previousY + _anchorGrow);
             _anchorGrow = 0;
@@ -12548,13 +12557,9 @@ private final class ChatScrollView : ScrollView
         }
         if (hold)
         {
+            _anchorGrow = 0;
             setScrollY(previousY);
             follow = scrollY() >= maxScroll() - 4;
-            return;
-        }
-        if (follow)
-        {
-            setScrollY(maxScroll());
             return;
         }
     }
@@ -24189,10 +24194,13 @@ private void pollButtonSuggestionRequest()
                 {
                     batch.onCollapseChanged = delegate(bool value)
                     {
-                        ChatScrollView.holdPositionForNextLayout(batch);
                         _groupCollapsed[batchKey] = value;
                         _messageColumn.invalidate();
                         _messagesScroll.invalidate();
+                    };
+                    batch.onUserToggle = delegate()
+                    {
+                        ChatScrollView.holdPositionForNextLayout(batch);
                     };
                     if (auto saved = batchKey in _groupCollapsed) batch.setCollapsed(*saved);
                     _turnWorkSummaries[batchKey] = batch;
@@ -24570,7 +24578,10 @@ private void pollButtonSuggestionRequest()
     private void wireToolGroup(ToolGroupBubble group, string key)
     {
         group.collapseKey = "group:" ~ key;
-        group._details.onAnchorCorrection = delegate(int delta) { _messagesScroll._anchorGrow += delta; };
+        group._details.onAnchorCorrection = delegate(int delta)
+        {
+            if (!_messagesScroll.follow) _messagesScroll._anchorGrow += delta;
+        };
         group.onSizeChanged = delegate()
         {
             _messageColumn.invalidate();
