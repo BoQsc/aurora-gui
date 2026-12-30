@@ -25,6 +25,9 @@ import auroraopencode.attachments : attachmentImageForData,
 // experimental: websearch - delete with source/auroraopencode/websearch.d
 import auroraopencode.websearch : experimentalWebSearchExecute,
     experimentalWebSearchTools;
+// optional YouTube transcript tool (Settings toggle in appui.d/core.d)
+import auroraopencode.youtubetranscript : youtubeTranscriptExecute,
+    youtubeTranscriptTools;
 // experimental: computer use - delete with source/auroraopencode/computeruse.d
 import auroraopencode.computeruse : experimentalComputerUseExecute,
     experimentalComputerUseTools, screenCaptureTools, screenCaptureExecute, ComputerUseContext;
@@ -153,7 +156,7 @@ private bool filesystemTool(string name)
 private bool checkoutObserver(string name, string arguments = "")
 {
     return nativeOperationReadOnly(name, arguments) || filesystemTool(name) || name == "calculate" || name == "checksum" ||
-        name == "webfetch" || name == "websearch";
+        name == "webfetch" || name == "websearch" || name == "youtube_transcript";
 }
 
 /// This mode runs before GUI construction or settings restore. The host has
@@ -1010,6 +1013,7 @@ private OpenCodeToolDef[] replayToolDefinitions(OpenCodeToolDef[] definitions)
 {
     import std.process : environment;
     import auroraopencode.isolation : isolatedToolError;
+    definitions ~= youtubeTranscriptTools(); // optional: YouTube transcript (Settings toggle)
     const root = environment.get("AURORA_TOOL_ROOT", "");
     if (!root.length) return definitions;
     return definitions.filter!(tool => !isolatedToolError(tool.name, "{}", root).length).array;
@@ -4488,7 +4492,8 @@ private Tuple!(string, bool) runProcess(string[] argv, string workdir,
             }
             catch (Exception) {}
             observer((latestOutput.length ? latestOutput ~ "\n" :
-                (toolName == "webfetch" || toolName == "websearch" ?
+                (toolName == "webfetch" || toolName == "websearch" ||
+                    toolName == "youtube_transcript" ?
                     "HTTP request active; waiting for response bytes.\n" :
                     "Waiting for stdout/stderr; the process may be working or buffering output.\n")) ~
                 "PID " ~ to!string(pid.processID) ~ " | elapsed " ~
@@ -7811,6 +7816,16 @@ private ToolExecution dispatchTool(const OpenCodeToolCall call,
                     return runProcess(argv, workdir, timeout, "websearch", cancellation, observer);
                 });
             return ToolExecution("websearch", search[0], search[1]);
+        }
+        case "youtube_transcript":
+        {
+            auto transcript = youtubeTranscriptExecute(call.arguments, workspace,
+                (string[] argv, string workdir, int timeout) {
+                    return runProcess(argv, workdir, timeout, "youtube_transcript",
+                        cancellation, observer);
+                });
+            return ToolExecution("youtube_transcript", truncateOutput(transcript[0]),
+                transcript[1]);
         }
         // experimental: computer use - delete with
         // source/auroraopencode/computeruse.d

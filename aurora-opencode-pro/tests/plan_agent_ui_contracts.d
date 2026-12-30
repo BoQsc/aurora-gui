@@ -90,6 +90,17 @@ int main()
     assert(find(root, "oc-provider") !is null, "Settings probe control is not visible");
     assert(find(root, "oc-planmode-setting") !is null,
         "The Plan mode setting is missing from Settings");
+    auto youtubeSetting = cast(CheckBox) find(root, "oc-youtubetranscript");
+    assert(youtubeSetting !is null && youtubeSetting.checked(),
+        "The YouTube transcript tool setting must be present and on by default");
+    youtubeSetting.setChecked(false, true);
+    root.flushRepositoryForTesting();
+    assert(!loadSettings().youtubeTranscript,
+        "unchecking YouTube transcript tool must persist to settings.json");
+    youtubeSetting.setChecked(true, true);
+    root.flushRepositoryForTesting();
+    assert(loadSettings().youtubeTranscript,
+        "re-checking YouTube transcript tool must persist to settings.json");
     assert(find(root, "oc-followupdivider") is null,
         "The removed follow-up option is still in Settings");
     root.dismissPopupForTesting();

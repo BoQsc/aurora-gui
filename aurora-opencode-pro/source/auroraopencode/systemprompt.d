@@ -3,6 +3,8 @@ module auroraopencode.systemprompt;
 import std.array : appender;
 // experimental: websearch - delete with source/auroraopencode/websearch.d
 import auroraopencode.websearch : experimentalWebSearchEnabled;
+// optional YouTube transcript tool (Settings toggle in appui.d/core.d)
+import auroraopencode.youtubetranscript : youtubeTranscriptEnabled;
 // experimental: computer use - delete with source/auroraopencode/computeruse.d
 import auroraopencode.computeruse : experimentalComputerUseEnabled, experimentalScreenCaptureEnabled;
 import auroraopencode.projectinstructions : projectInstructionsSection;
@@ -264,6 +266,7 @@ private string toolPolicySection(in SystemPromptContext ctx)
         "view_image, environment, screen, calculate, process, read_plan, " ~
         "read_history, tool_status, archive/data read-only actions, webfetch";
     if (experimentalWebSearchEnabled()) readOnlyTools ~= ", websearch";
+    if (youtubeTranscriptEnabled()) readOnlyTools ~= ", youtube_transcript";
     string text = "\n# Tools\n" ~
         "Use the supplied structured tool schemas; printed invocation markup executes nothing. " ~
         "Prefer files, APIs and CLI to desktop interaction. " ~
@@ -277,6 +280,7 @@ private string toolPolicySection(in SystemPromptContext ctx)
         "Mutating or process-launching calls (edit, write, apply_patch, copy, move, remove, rename, create_folder, run/bash, download, sync, rebuild, archive/data writes, computer) are exclusive barriers: they run in issue order and later calls wait for them. " ~
         "The runtime enforces workspace leases and keeps results in request order, so keep dependent reads out of the same batch as the write that produces their input.\n";
     if (experimentalWebSearchEnabled()) text ~= "Use websearch to discover sources and webfetch to read them.\n";
+    if (youtubeTranscriptEnabled()) text ~= "Use youtube_transcript to fetch a public YouTube video's captions/transcript when the user asks for them; do not try to scrape YouTube with webfetch or curl scripts.\n";
     text ~= "A directory listing does not show the visible desktop, open windows, icon positions or wallpaper. " ~
         "Use visual evidence for claims about what is currently on screen; distinguish it from filesystem contents.\n";
     if (experimentalComputerUseEnabled()) text ~= "Turn to computer use when pixels, native interaction or a GUI-only workflow are required. " ~

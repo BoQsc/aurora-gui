@@ -28,6 +28,7 @@ private bool investigationTool(string name)
     {
         case "read", "grep", "glob", "list", "read_plan", "read_history",
             "process", "tool_status", "environment", "webfetch", "websearch",
+            "youtube_transcript",
             "run", "dshell", "view_image", "screen", "checksum", "computer":
             return true;
         default:

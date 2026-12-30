@@ -133,6 +133,7 @@ public string toolActivityLine(string toolName, string detail,
         case "glob": verb = "searched for"; break;
         case "webfetch": verb = "fetched"; break;
         case "websearch": verb = "searched the web for"; break;
+        case "youtube_transcript": verb = "fetched the transcript of"; break;
         case "computer": verb = "used the computer"; break;
         case "update_plan":
         case "update_subplan": verb = "updated the plan"; break;

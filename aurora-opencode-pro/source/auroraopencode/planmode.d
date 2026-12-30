@@ -42,7 +42,7 @@ public void setPlanModeSetting(bool value)
 /// refused while the conversation is in Plan mode, so a prompt-ignoring model
 /// cannot bypass the gate.
 private enum planModeTools = ["read", "view_image", "grep", "glob", "read_plan",
-    "read_history", "webfetch", "websearch", "calculate", "environment", "screen",
+    "read_history", "webfetch", "websearch", "youtube_transcript", "calculate", "environment", "screen",
     "tool_status", "request_input", "task_blocker", "update_plan",
     "retire_images", "dshell"];
 

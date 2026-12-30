@@ -1942,6 +1942,10 @@ public struct Settings
     bool thinking;
     bool toolsEnabled = true;  // native D tools (run/read/write/remove/glob/grep/dshell); main, on by default
     bool legacyTools;          // additionally expose the bash/cmd/powershell shell tool; off by default
+    // Optional `youtube_transcript` tool: fetch YouTube captions through the
+    // public Innertube flow and return readable text. On by default; the
+    // Settings dialog owns this switch.
+    bool youtubeTranscript = true;
     bool showWorkedFor;        // show the "Worked for …" completion separator; off by default
     // Request reminders (data-driven hidden system messages attached to a
     // request when their match rules pass). Off by default; the Settings dialog
@@ -2448,6 +2452,9 @@ public Settings loadSettings()
                 if (auto found = "legacyTools" in value.object)
                     if (found.type == JSONType.true_ || found.type == JSONType.false_)
                         settings.legacyTools = found.type == JSONType.true_;
+                if (auto found = "youtubeTranscript" in value.object)
+                    if (found.type == JSONType.true_ || found.type == JSONType.false_)
+                        settings.youtubeTranscript = found.type == JSONType.true_;
                 if (auto found = "showWorkedFor" in value.object)
                     if (found.type == JSONType.true_ || found.type == JSONType.false_)
                         settings.showWorkedFor = found.type == JSONType.true_;
@@ -2879,6 +2886,7 @@ public void saveSettings(const ref Settings settings, bool strictIO = false)
     root["thinking"] = settings.thinking;
     root["toolsEnabled"] = settings.toolsEnabled;
     root["legacyTools"] = settings.legacyTools;
+    root["youtubeTranscript"] = settings.youtubeTranscript;
     root["showWorkedFor"] = settings.showWorkedFor;
     root["requestReminders"] = settings.requestReminders;
     root["quickTitle"] = settings.quickTitle;

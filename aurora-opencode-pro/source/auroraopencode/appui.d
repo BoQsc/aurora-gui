@@ -130,6 +130,8 @@ import auroraopencode.goalmode : GoalCommand, GoalCommandKind, goalActive,
     recordGoalOutcome, recordGoalSet, syncGoalHistory;
 import auroraopencode.taskpolicy : taskWorkspace, sameCheckout, requiredEvidence, satisfiesEvidence, verificationScope, verificationCoverage, scopedResumePrompt, diagnosticToolAllowed;
 import auroraopencode.websearch : experimentalWebSearchEnabled;
+import auroraopencode.youtubetranscript : youtubeTranscriptEnabled,
+    setYoutubeTranscriptSetting;
 import auroraopencode.execution : ThreadEngine, RequestPhase;
 import auroraopencode.taskmutation : applyTaskPlan, applyTaskSubplan;
 import auroraopencode.toolsettlement : ToolResultPolicy, ToolSettlement,
@@ -5288,6 +5290,8 @@ private string humanToolTitle(string toolName)
             return "Grep";
         case "webfetch":
             return "Web fetch";
+        case "youtube_transcript":
+            return "YouTube transcript";
         // experimental: websearch - delete with source/auroraopencode/websearch.d
         case "websearch":
             return "Web search";
@@ -5353,6 +5357,8 @@ private string humanToolProgressTitle(string toolName)
             return "Searching";
         case "webfetch":
             return "Fetching";
+        case "youtube_transcript":
+            return "Fetching transcript";
         // experimental: websearch - delete with source/auroraopencode/websearch.d
         case "websearch":
             return "Searching";
@@ -5518,6 +5524,13 @@ private string humanToolSubtitle(string toolName, string toolArgs, string toolDi
         case "open":
             return partialStringArg(toolArgs, "target");
         case "webfetch":
+        {
+            auto url = partialStringArg(toolArgs, "url").strip;
+            if (url.startsWith("https://")) return url[8 .. $];
+            if (url.startsWith("http://")) return url[7 .. $];
+            return url;
+        }
+        case "youtube_transcript":
         {
             auto url = partialStringArg(toolArgs, "url").strip;
             if (url.startsWith("https://")) return url[8 .. $];
@@ -16864,6 +16877,9 @@ private string _suggestExcludeId;
         // experimental: orchestrator - apply the persisted switch before any
         // toolset/prompt build.
         setOrchestratorSetting(_settings.experimentalOrchestrator);
+        // optional YouTube transcript tool - apply the persisted switch before
+        // any toolset/prompt build.
+        setYoutubeTranscriptSetting(_settings.youtubeTranscript);
         // experimental: planmode - apply the persisted switch before any
         // prompt build.
         setPlanModeSetting(_settings.experimentalPlanMode);
@@ -30307,6 +30323,7 @@ private void pollButtonSuggestionRequest()
         key.put('|');
         key.put(to!string(systemPromptGeneration()));
         key.put(experimentalWebSearchEnabled() ? "|web" : "|no-web");
+        key.put(youtubeTranscriptEnabled() ? "|youtube" : "|no-youtube");
         key.put(experimentalComputerUseEnabled() ? "|computer" : "|no-computer");
         key.put(experimentalScreenCaptureEnabled() ? "|screen" : "|no-screen");
 
@@ -33107,6 +33124,22 @@ private void pollButtonSuggestionRequest()
         };
         legacyRow.add(legacyTip);
         optionsBody.add(legacyRow);
+
+        // Optional YouTube transcript tool: on by default; turning it off
+        // removes `youtube_transcript` from the toolset and the system prompt.
+        auto youtubeRow = new HBox(8);
+        youtubeRow.layoutHints().preferredHeight = 32;
+        auto youtubeCheck = new CheckBox("YouTube transcript tool");
+        youtubeCheck.setId("oc-youtubetranscript");
+        youtubeCheck.setChecked(_settings.youtubeTranscript, false);
+        youtubeCheck.onChanged = delegate(bool value)
+        {
+            _settings.youtubeTranscript = value;
+            setYoutubeTranscriptSetting(value);
+            saveSettingsNow();
+        };
+        youtubeRow.add(youtubeCheck);
+        optionsBody.add(youtubeRow);
 
         // "Worked for …" separator: an opt-in display extra. Off by default
         // because its appearance is unreliable, so it lives here rather than in

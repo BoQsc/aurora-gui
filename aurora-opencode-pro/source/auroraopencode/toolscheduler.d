@@ -119,7 +119,8 @@ public bool parallelTool(const ref OpenCodeToolCall call)
         // Pure network I/O never touches the workspace, so it must not hold the
         // workspace writer lease: a fetch or search used to block every other
         // tool in the same checkout, in this conversation and in any other.
-        call.name == "webfetch" || call.name == "websearch";
+        call.name == "webfetch" || call.name == "websearch" ||
+        call.name == "youtube_transcript";
 }
 
 public ToolBatch scheduleToolBatch(OpenCodeClient client, ulong requestId,
@@ -338,7 +339,8 @@ private final class ToolJob : WorkItem
     {
         if (batch.context.computer.explanationOnly && (call.name == "run" || call.name == "bash")) return false;
         return exclusive && call.name != "update_plan" && call.name != "update_subplan" &&
-            call.name != "open" && call.name != "webfetch" && call.name != "websearch" && call.name != "computer";
+            call.name != "open" && call.name != "webfetch" && call.name != "websearch" &&
+            call.name != "youtube_transcript" && call.name != "computer";
     }
 
     private void progress(string output)

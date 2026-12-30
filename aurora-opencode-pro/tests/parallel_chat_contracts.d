@@ -31,7 +31,7 @@ int main()
         "the tool policy does not state the transcript ordering guarantee");
 
     foreach (name; ["read", "grep", "glob", "dshell", "view_image", "process",
-        "checksum", "webfetch", "websearch", "calculate", "environment",
+        "checksum", "webfetch", "websearch", "youtube_transcript", "calculate", "environment",
         "screen", "task", "read_plan", "read_history", "tool_status"])
     {
         auto call = OpenCodeToolCall("probe-" ~ name, name, `{}`);
