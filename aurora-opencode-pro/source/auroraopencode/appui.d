@@ -11886,6 +11886,56 @@ private final class ComposerSuggestionButton : Button
     }
 }
 
+/// Composer reminders trigger: a compact bell stacked directly above the
+/// microphone so the footer controls row stays free for model and mode
+/// controls. Painted from primitives like the microphone, so no font glyph is
+/// needed at this size.
+private final class RemindersButton : Button
+{
+    private static immutable int buttonWidth = 26;
+    private static immutable int buttonHeight = 22;
+
+    this()
+    {
+        super("");
+        // Pointer target only: it must never steal focus from the text box.
+        setFocusable(false);
+        setFlat(true);
+        layoutHints().preferredWidth = buttonWidth;
+        layoutHints().minWidth = buttonWidth;
+        layoutHints().preferredHeight = buttonHeight;
+        layoutHints().minHeight = buttonHeight;
+        layoutHints().fillCrossAxis = false;
+    }
+
+    override Size onMeasure(Size available)
+    {
+        layoutHints().preferredWidth = buttonWidth;
+        layoutHints().preferredHeight = buttonHeight;
+        return Size(minInt(buttonWidth, available.width),
+            minInt(buttonHeight, available.height));
+    }
+
+    protected override void onPaint(ref Canvas canvas)
+    {
+        const rect = Rect(0, 0, bounds().width, bounds().height);
+        if (pressed() || hovered())
+            canvas.fillRoundedRect(rect, 4,
+                pressed() ? opencodePressed : opencodeField);
+        const mark = !enabled() ? opencodeMuted.withAlpha(90) :
+            hovered() ? opencodeAccent : opencodeMuted;
+        const cx = bounds().width / 2;
+        const cy = bounds().height / 2;
+        // A reminder bell drawn from primitives rather than set in a font: no
+        // code page can turn it into a missing-glyph box at this size.
+        canvas.fillCircle(Point(cx, cy - 6), 1, mark);
+        canvas.fillCircle(Point(cx, cy - 1), 4, mark);
+        canvas.fillRect(Rect(cx - 4, cy - 1, 8, 4), mark);
+        canvas.fillRect(Rect(cx - 5, cy + 3, 10, 2), mark);
+        canvas.fillCircle(Point(cx, cy + 6), 1, mark);
+    }
+}
+
 /// Composer microphone toggle: click once to start recording, click again to
 /// stop and transcribe the clip into the prompt. States: idle, recording
 /// (red dot), transcribing (animated dots).
@@ -12320,25 +12370,28 @@ private final class ChatComposer : Widget
     private Widget _controls;
     private Widget _suggest;
     private Widget _dictation;
+    private Widget _reminders;
     // experimental: attachments - optional chip row shown above the prompt.
     private Widget _strip;
 
     this(Widget field, Widget send, Widget controls = null, Widget strip = null,
-        Widget suggest = null, Widget dictation = null)
+        Widget suggest = null, Widget dictation = null, Widget reminders = null)
     {
         _field = field;
         _send = send;
         _controls = controls;
         _suggest = suggest;
         _dictation = dictation;
+        _reminders = reminders;
         _strip = strip;
         add(field);
         add(send);
         if (controls !is null) add(controls);
         if (suggest !is null) add(suggest);
         if (strip !is null) add(strip);
-        // Added last so it paints on top of the prompt field it overlaps.
+        // Added last so they paint on top of the prompt field they overlap.
         if (dictation !is null) add(dictation);
+        if (reminders !is null) add(reminders);
     }
 
     /// Height the attachment chip row currently occupies (0 when hidden).
@@ -12367,7 +12420,9 @@ private final class ChatComposer : Widget
             _strip.setBounds(Rect(pad, pad, maxInt(0, width - pad * 2),
                 attachmentStripHeight));
         const fieldHeight = maxInt(0, height - top - pad - buttonHeight - gap);
-        _field.setBounds(Rect(pad, top, maxInt(0, width - pad * 2),
+        // Leave the stacked microphone/reminders column on the right clear, so
+        // prompt text never runs underneath those buttons.
+        _field.setBounds(Rect(pad, top, maxInt(0, width - pad * 2 - buttonWidth),
             fieldHeight));
         const bottomY = maxInt(pad, height - pad - buttonHeight);
         _send.setBounds(Rect(maxInt(pad, width - pad - buttonWidth), bottomY,
@@ -12384,14 +12439,25 @@ private final class ChatComposer : Widget
                 ComposerSuggestionButton.preferredSize));
         // The mic toggle sits directly above the send button, right-aligned
         // with it, so it is always visible even when the footer controls row
-        // is full.
+        // is full. The reminders trigger stacks directly above the mic in the
+        // same column.
+        int micTop = bottomY;
         if (_dictation !is null)
         {
             const dw = maxInt(20, _dictation.layoutHints().preferredWidth);
             const dh = maxInt(20, _dictation.layoutHints().preferredHeight);
+            micTop = maxInt(pad, bottomY - gap - dh);
             _dictation.setBounds(Rect(
                 maxInt(pad, width - pad - buttonWidth + (buttonWidth - dw) / 2),
-                maxInt(pad, bottomY - gap - dh), dw, dh));
+                micTop, dw, dh));
+        }
+        if (_reminders !is null)
+        {
+            const rw = maxInt(20, _reminders.layoutHints().preferredWidth);
+            const rh = maxInt(20, _reminders.layoutHints().preferredHeight);
+            _reminders.setBounds(Rect(
+                maxInt(pad, width - pad - buttonWidth + (buttonWidth - rw) / 2),
+                maxInt(pad, micTop - gap - rh), rw, rh));
         }
         // Model/context/thinking/tools controls live under the text area, left
         // of the send button (upstream opencode's composer footer).
@@ -15895,7 +15961,7 @@ public final class OpenCodeRoot : VBox
     private CheckBox _toolsBox;
     // experimental: planmode - user-triggered propose-before-editing.
     private CheckBox _planModeBox;
-    private Button _remindersButton;
+    private RemindersButton _remindersButton;
     private string _reminderDialogSummary;
     private Button _approvePlanButton;
     private Button _adjustPlanButton;
@@ -20119,11 +20185,6 @@ private string _suggestExcludeId;
         _planModeBox.setId("oc-planmode");
         hugCheckBoxLabel(_planModeBox, "Plan");
         _planModeBox.onChanged = delegate(bool value) { togglePlanMode(value); };
-        _remindersButton = composerControls.add(new Button("Reminders"));
-        _remindersButton.setId("oc-reminders");
-        _remindersButton.onClick = delegate() { showRemindersDialog(); };
-        addButtonTooltip(_remindersButton,
-            "View and edit reminders attached to requests");
         _approvePlanButton = composerControls.add(new Button("Approve"));
         _approvePlanButton.setId("oc-plan-approve");
         _approvePlanButton.onClick = delegate() { approvePlanMode(); };
@@ -20149,6 +20210,15 @@ private string _suggestExcludeId;
         _dictationButton.setId("oc-dictation");
         _dictationButton.onClick = delegate() { toggleDictation(); };
         addButtonTooltip(_dictationButton, dictationButtonTooltipText, true);
+
+        // Reminders rides directly above the microphone as a compact bell
+        // icon instead of a footer text button, keeping the footer row free
+        // for model and mode controls.
+        _remindersButton = new RemindersButton();
+        _remindersButton.setId("oc-reminders");
+        _remindersButton.onClick = delegate() { showRemindersDialog(); };
+        addButtonTooltip(_remindersButton,
+            "View and edit reminders attached to requests", true);
 
         toolbar.add(new Spacer());
 
@@ -20635,7 +20705,8 @@ private string _suggestExcludeId;
             showComposerAttachmentImageContextMenu(index, image, position);
         };
         auto composer = new ChatComposer(_input, _sendButton, composerControls,
-            _attachmentStrip, _suggestionButton, _dictationButton);
+            _attachmentStrip, _suggestionButton, _dictationButton,
+            _remindersButton);
         composer.setId("oc-composer");
         _composer = composer;
         auto composerCenter = new CenteredColumn(composer,
