@@ -293,6 +293,9 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
                 {'action': 'click', 'x': d_click_x, 'y': d_click_y},
                 {'action': 'type', 'text': 'retitled'},
                 {'action': 'type', 'text': '-still-targeted'}]},
+            # The window list prints each candidate as `"Title" [app]`; the
+            # bracketed app token must name that window in `window` too.
+            {'action': 'screen', 'window': 'python'},
         ]
         (directory / 'target_cases.json').write_text(
             json.dumps(target_cases), encoding='utf-8')
@@ -325,6 +328,10 @@ with tempfile.TemporaryDirectory(prefix='aurora-capture-test-') as temporary:
             'the batch screenshot did not use the pinned window'
         assert 'step 2 (type)' in target_rows[7]['output'] and \
             'step 3 (type)' in target_rows[7]['output'], target_rows[7]
+        assert not target_rows[8]['failed'], target_rows[8]
+        assert 'Captured window' in target_rows[8]['output'], \
+            'an [app] token named as window did not resolve to that app'
+        assert target_rows[8]['images'] == 1, target_rows[8]
         state = json.loads((directory / 'state.json').read_text(encoding='utf-8'))
         deadline = time.monotonic() + 3
         while state['C']['text'] != 'zero-width target' and time.monotonic() < deadline:

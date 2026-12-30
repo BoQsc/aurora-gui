@@ -39054,17 +39054,25 @@ private void pollButtonSuggestionRequest()
             const currentRevision = toolWorkspaceRevision(workspace);
             if (currentRevision == observed) continue;
             observed = currentRevision;
+            const currentScope = verificationScope(workspace, currentRevision);
             foreach (i, ref session; _sessions)
             {
-                if ((session.verificationStatus != "passed" && session.verificationStatus != "required" &&
-                    session.verificationStatus != "failed") ||
+                // Only a passing verification can be invalidated by a
+                // workspace revision change. Revalidating every session that
+                // merely requires verification re-walked thousands of messages
+                // and re-hashed declared inputs on the window thread for every
+                // mutating tool result (repeated multi-second stalls in the
+                // freeze monitor: ui-slow serviceExecution). A non-passed
+                // session is reconciled by its own tool result, completion and
+                // request preparation, where verification becomes current.
+                if (session.verificationStatus != "passed" ||
                     buildNormalizedPath(workspaceForSession(cast(int) i)).toLower() != workspace)
                     continue;
                 if (auto runtime = session.id in _conversationRuntimes)
                     if ((*runtime).verificationRecorded &&
                         (*runtime).verifiedWorkspaceRevision >= currentRevision) continue;
                 import auroraopencode.verificationstate : reconcileTaskVerification;
-                if(reconcileTaskVerification(session,verificationScope(workspace,currentRevision)))publishThreadUpdated(session);
+                if(reconcileTaskVerification(session,currentScope))publishThreadUpdated(session);
             }
         }
     }

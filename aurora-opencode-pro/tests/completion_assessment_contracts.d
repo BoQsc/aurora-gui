@@ -102,6 +102,27 @@ int main()
     assert(proseError.indexOf(editCall) >= 0,
         "The evidence rejection named no citable observation id: " ~ proseError);
 
+    // A completion that omitted `remaining` and `review` used to hear only
+    // "Keep unfinished outcomes open", so its retry dropped coverage instead
+    // of adding remaining:[]. The refusal names the missing field and reports
+    // every malformed completion field in one response.
+    auto shape = parseJSON(assessment.toString());
+    shape.object.remove("remaining");
+    shape.object.remove("review");
+    const shapeError = taskControlError(s, shape.toString());
+    assert(shapeError.indexOf("remaining:[]") >= 0,
+        "An omitted remaining field did not name the field: " ~ shapeError);
+    assert(shapeError.indexOf("review") >= 0,
+        "A missing review was not reported together with remaining: " ~ shapeError);
+    assert(shapeError.indexOf("Keep unfinished outcomes open") < 0,
+        "An omitted remaining field was reported as unfinished work: " ~ shapeError);
+    auto shapeCoverage = parseJSON(assessment.toString());
+    shapeCoverage.object.remove("remaining");
+    shapeCoverage["coverage"] = JSONValue("not an array");
+    const combinedError = taskControlError(s, shapeCoverage.toString());
+    assert(combinedError.indexOf("remaining:[]") >= 0 && combinedError.indexOf("coverage") >= 0,
+        "Combined completion shape problems were not reported together: " ~ combinedError);
+
     // The natural loop's repair round is the tool result itself: a verify call
     // that carries a rejected delivery assessment keeps its own success but
     // appends the exact objection, which is what the next model round reads.

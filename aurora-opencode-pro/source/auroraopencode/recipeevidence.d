@@ -38,8 +38,11 @@ string missingRecipeInput(const ref ChatMessage message, string ownerScope)
     return "";
 }
 
-/// Full hashes are reused only within the same native source generation and
-/// an unchanged bounded input inventory. External file edits refresh the proof.
+/// Full hashes are reused for the same checkout and an unchanged bounded input
+/// inventory. A workspace revision bump alone must not force every declared
+/// input to be re-read and re-hashed on the window thread; the inventory
+/// signature (path, size and modification time of every input) still decides
+/// whether the cached content hash describes the current bytes.
 struct RecipeEvidenceCache
 {
     private struct ConfirmedInput { string signature; string hash; }
@@ -132,6 +135,12 @@ struct RecipeEvidenceCache
             if (auto verdict = path in recipeVerdicts) if (!*verdict) return false;
             const separator = ownerScope.indexOf('|');
             if (separator <= 0) return false;
+            // The owner scope is `checkout|epoch|revision`. The epoch and
+            // revision change on every mutating tool result, while the recipe
+            // proof only depends on the checkout and the actual input bytes.
+            // Keying the confirmed-input cache on the volatile revision made
+            // each revalidation re-hash multi-megabyte inputs on the UI thread.
+            const checkoutScope = ownerScope[0 .. separator];
             string workspace;
             if (auto field = "workspace" in value.object) workspace = field.str;
             if (!workspace.length) workspace = ownerScope[0 .. separator];
@@ -157,14 +166,14 @@ struct RecipeEvidenceCache
             else
             {
                 const signature = verificationInputsSignature(workspace, inputs, inventories);
-                const cacheKey = ownerScope ~ "\n" ~ inputKey;
+                const cacheKey = checkoutScope ~ "\n" ~ inputKey;
                 if (auto previous = cacheKey in confirmedInputs)
                     if (previous.signature == signature) inputHash = previous.hash;
                 if (!inputHash.length)
                 {
                     inputHash = verificationInputsFingerprint(workspace, inputs);
                     if (verificationInputsSignature(workspace, inputs) != signature) return false;
-                    if (confirmedInputs.length >= 128) confirmedInputs = null;
+                    if (confirmedInputs.length >= 512) confirmedInputs = null;
                     confirmedInputs[cacheKey] = ConfirmedInput(signature, inputHash);
                 }
                 inputHashes[inputKey] = inputHash;

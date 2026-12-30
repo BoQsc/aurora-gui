@@ -2553,8 +2553,8 @@ version (Windows)
         if (matches.length < visibleWindows.length)
             text.put(" (filtered from " ~ to!string(visibleWindows.length) ~
                 " visible windows)");
-        text.put(". Name one with `window`, or capture everything with " ~
-            "`full_screen:true`.");
+        text.put(". Name one by its title in `window`/`title`, or by its " ~
+            "[app] name in `app`; capture everything with `full_screen:true`.");
         return text.data;
     }
 
@@ -2609,6 +2609,20 @@ version (Windows)
         return "Pass full_screen:true for the whole desktop, or name another window.";
     }
 
+    /// Resolve a caller-named window: a title substring first, then the `[app]`
+    /// identifier the window list prints in brackets. A value copied from
+    /// `list_windows` therefore names a window whether the caller passed the
+    /// quoted title or the bracketed app token, instead of dead-ending on its
+    /// own candidate list.
+    private void* findNamedWindow(string name)
+    {
+        const needle = strip(toLower(name));
+        if (!needle.length) return null;
+        auto hwnd = findTopWindow(needle);
+        if (hwnd is null) hwnd = findTopWindowByApp(needle);
+        return hwnd;
+    }
+
     private bool resolveFrameWindow(string explicitTitle, string appFilter,
         out FrameView view, out string problem)
     {
@@ -2617,13 +2631,13 @@ version (Windows)
         void* hwnd;
         if (explicitTitle.length)
         {
-            hwnd = findTopWindow(strip(toLower(explicitTitle)));
+            hwnd = findNamedWindow(explicitTitle);
             if (hwnd is null)
             {
                 // Never dead-end on a guessed title: the candidates are the
                 // answer the caller needed, so return them with the failure.
                 problem = "Error: no visible window matches \"" ~ explicitTitle ~
-                    "\". " ~ windowListText();
+                    "\" as a title or app. " ~ windowListText();
                 return false;
             }
             if (IsIconic(hwnd) != 0)
@@ -2986,7 +3000,7 @@ version (Windows)
         if (explicitTitle.length > 0 || app.length > 0)
         {
             void* hwnd;
-            if (explicitTitle.length > 0) hwnd = findTopWindow(explicitTitle);
+            if (explicitTitle.length > 0) hwnd = findNamedWindow(explicitTitle);
             if (hwnd is null && app.length > 0) hwnd = findTopWindowByApp(app);
             if (hwnd is null)
             {
@@ -3745,7 +3759,7 @@ version (Windows)
         auto title = jsonString(value, "window");
         if (!title.length) title = jsonString(value, "title");
         const app = strip(toLower(jsonString(value, "app")));
-        if (title.length && findTopWindow(title) !is computerUseNestedTarget)
+        if (title.length && findNamedWindow(title) !is computerUseNestedTarget)
             return "Error: input cannot leave the nested loop's target window.";
         if (!title.length && app.length &&
             findTopWindowByApp(app) !is computerUseNestedTarget)
@@ -3912,7 +3926,7 @@ version (Windows)
                 const app = strip(toLower(jsonString(value, "app")));
                 if (title.length == 0 && app.length == 0)
                     return failedResult("Error: focus requires `window`, `title` or `app`.");
-                auto hwnd = title.length ? findTopWindow(title) : null;
+                auto hwnd = title.length ? findNamedWindow(title) : null;
                 if (hwnd is null && app.length) hwnd = findTopWindowByApp(app);
                 if (hwnd is null)
                     return failedResult("Error: no visible window matches " ~

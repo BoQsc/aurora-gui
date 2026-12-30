@@ -473,17 +473,118 @@ string taskControlError(const ref ChatSession s, string arguments)
         if (workRestrictionRequest(latestActualUserRequest(s))) return "The user limited this turn to a reply or hold; preserve the parent delivery state.";
         if (s.planMode) return "The user selected Plan mode; delivery cannot be completed before approval.";
 
-        if (!field(v, "summary").length) return "Completion requires a result summary.";
-        if (!("remaining" in v.object) || v["remaining"].type != JSONType.array || v["remaining"].array.length)
-            return "Keep unfinished outcomes open. Report progress or record an evidenced dependency instead of completion.";
+        // Shape problems are gathered together instead of returning at the
+        // first one: the model used to discover the completion schema one
+        // rejection per provider round, and a missing `remaining` heard only
+        // "keep unfinished outcomes open" instead of being told the field.
+        string[] problems;
+        void problem(string text)
+        {
+            if (text.length && !problems.canFind(text)) problems ~= text;
+        }
+        if (!field(v, "summary").length)
+            problem("Completion requires a result summary.");
+        if (!("remaining" in v.object) || v["remaining"].type != JSONType.array)
+            problem("Completion requires `remaining` as an array; pass remaining:[] when nothing remains unfinished.");
+        else if (v["remaining"].array.length)
+            problem("Keep unfinished outcomes open. Report progress or record an evidenced dependency instead of completion.");
         foreach (step; s.taskSteps)
             if (step.status != "completed")
-                return "The recorded plan still has open outcomes. Finish each one, or reconcile the plan with update_plan, before claiming completion.";
+                problem("The recorded plan still has open outcomes. Finish each one, or reconcile the plan with update_plan, before claiming completion.");
         foreach (plan; s.nestedPlans)
             foreach (step; plan.steps)
                 if (step.status != "completed")
-                    return "The recorded plan still has open outcomes. Finish each one, or reconcile the plan with update_plan, before claiming completion.";
-        if (s.contract.dependency.length) return "The task has an unresolved dependency.";
+                    problem("The recorded plan still has open outcomes. Finish each one, or reconcile the plan with update_plan, before claiming completion.");
+        if (s.contract.dependency.length) problem("The task has an unresolved dependency.");
+
+        auto review = "review" in v.object;
+        if (review is null || review.type != JSONType.object)
+            problem("Review integration and design against the requested outcome: review requires an assessment, findings and evidence.");
+        else
+        {
+            if (!field(*review, "assessment").length)
+                problem("Review integration and design against the requested outcome: review requires an assessment.");
+            auto findings = "findings" in review.object;
+            if (findings is null)
+                problem("review.findings is required; use [] when the review leaves nothing open.");
+            else if (findings.type == JSONType.array ? findings.array.length > 0 : findings.type != JSONType.null_)
+                problem("review.findings must be empty for a completion: resolve each finding, or move it into remaining[] and keep the outcome open.");
+        }
+        auto proofs = taskEvidenceIndex(s);
+        bool successful(string id)
+        {
+            auto m = message(s, id);
+            return m !is null && m.role == "tool" && !m.failed && !taskBookkeepingTool(m.toolName);
+        }
+        if (review !is null && review.type == JSONType.object)
+        {
+            auto evidenceField = "evidence" in review.object;
+            const listed = strings(*review, "evidence");
+            if (listed.length == 0)
+                problem("Review requires observed source, runtime or visual evidence. " ~ availableTaskEvidence(s));
+            else if (evidenceField.type != JSONType.array || evidenceField.array.length != listed.length)
+                problem("Review evidence must name actual successful observations. " ~ availableTaskEvidence(s));
+            else
+                foreach (id; listed)
+                    if (!successful(id))
+                    {
+                        problem("Review evidence must name actual successful observations. " ~ availableTaskEvidence(s));
+                        break;
+                    }
+        }
+        bool visualChange, visualEvidence;
+        foreach (i; taskMessagePath(s))
+            if (evidenceKind(s.messages[i]) == "edit")
+                foreach (path; observedTaskPaths(s.messages[i], s.contract.workspace))
+                    if (path.canFind(".scene.json") || path.endsWith(".css") || path.endsWith(".html") || path.endsWith(".jsx") || path.endsWith(".tsx"))
+                        visualChange = true;
+        if (review !is null && review.type == JSONType.object)
+            foreach (id; strings(*review, "evidence"))
+                if (observedTaskImage(s, id)) visualEvidence = true;
+        if (visualChange && !visualEvidence)
+            problem("A changed UI needs review of the actual pixels and integration, not only source assertions or node counts. " ~ availableTaskEvidence(s));
+
+        auto coverage = "coverage" in v.object;
+        if (coverage is null || coverage.type != JSONType.array)
+            problem("Assess coverage of the user's scope, not the plan's rows.");
+        else
+        {
+            string[] listed;
+            foreach (row; coverage.array)
+            {
+                const id = field(row, "request_id");
+                if (id.length && !listed.canFind(id)) listed ~= id;
+                const rowEvidence = strings(row, "evidence");
+                if (!taskScopeIds(s).canFind(id) || !field(row, "outcome").length || !rowEvidence.length)
+                {
+                    problem("Each coverage row needs an original scope request_id, delivered outcome and real evidence.");
+                    continue;
+                }
+                foreach (proof; rowEvidence)
+                {
+                    if (!successful(proof))
+                    {
+                        problem("Coverage evidence is absent, failed or only bookkeeping.");
+                        continue;
+                    }
+                    auto m = message(s, proof);
+                    if (evidenceKind(*m) == "edit" && s.contract.workspace.length)
+                        foreach (p; observedTaskPaths(*m, s.contract.workspace))
+                            if (!checkoutOwnsPath(s.contract.workspace, p))
+                                problem("Delivery evidence belongs to another checkout. Bind the actual project; do not verify a copied shadow project.");
+                    if (m.verificationCheck.length)
+                    {
+                        auto p = proof in proofs;
+                        if (p is null || !(*p).startsWith("verify-current|"))
+                            problem("The cited behavioral check is historical or stale.");
+                    }
+                }
+            }
+            foreach (id; taskScopeIds(s))
+                if (!listed.canFind(id))
+                    problem("Original user scope is missing from the delivery assessment: " ~ id);
+        }
+
         import auroraopencode.executioncontrol : executionState;
         const execution = executionState(s);
         // Name the actual obstacle first. Reporting only the verification status
@@ -500,10 +601,10 @@ string taskControlError(const ref ChatSession s, string arguments)
             // blind let a model rerun the receipt it already had forever.
             import auroraopencode.taskpolicy : verificationCoverage, requiredEvidence, satisfiesEvidence;
             const required = requiredEvidence(s);
-            const coverage = verificationCoverage(s);
+            const coverageKinds = verificationCoverage(s);
             string[] missing;
             foreach (kind; required)
-                if (!satisfiesEvidence(coverage, [kind])) missing ~= kind;
+                if (!satisfiesEvidence(coverageKinds, [kind])) missing ~= kind;
             if (missing.length)
                 return "The changed behavior still needs its relevant verification: no current passing check " ~
                     "establishes " ~ missing.join(", ") ~ ". Run verify on the current inputs; an earlier " ~
@@ -512,59 +613,7 @@ string taskControlError(const ref ChatSession s, string arguments)
                 "answer from the evidence instead of claiming completion. If work changed, run verify on it.";
         }
         if (execution.actionMissing) return "The requested action is not established by inspection or bookkeeping. Deliver it or check the actual no-change outcome.";
-        auto review = "review" in v.object;
-        if (review is null || !field(*review, "assessment").length)
-            return "Review integration and design against the requested outcome: review requires an assessment.";
-        auto findings = "findings" in review.object;
-        if (findings is null)
-            return "review.findings is required; use [] when the review leaves nothing open.";
-        if (findings.type == JSONType.array ? findings.array.length > 0 : findings.type != JSONType.null_)
-            return "review.findings must be empty for a completion: resolve each finding, or move it into remaining[] and keep the outcome open.";
-        auto proofs = taskEvidenceIndex(s);
-        bool successful(string id)
-        {
-            auto m = message(s, id);
-            return m !is null && m.role == "tool" && !m.failed && !taskBookkeepingTool(m.toolName);
-        }
-        if (!strings(*review, "evidence").length) return "Review requires observed source, runtime or visual evidence. " ~ availableTaskEvidence(s);
-        foreach (id; strings(*review, "evidence")) if (!successful(id)) return "Review evidence must name actual successful observations. " ~ availableTaskEvidence(s);
-        bool visualChange, visualEvidence;
-        foreach (i; taskMessagePath(s))
-            if (evidenceKind(s.messages[i]) == "edit")
-                foreach (path; observedTaskPaths(s.messages[i], s.contract.workspace))
-                    if (path.canFind(".scene.json") || path.endsWith(".css") || path.endsWith(".html") || path.endsWith(".jsx") || path.endsWith(".tsx"))
-                        visualChange = true;
-        foreach (id; strings(*review, "evidence"))
-        {
-            auto m = message(s, id);
-            if (observedTaskImage(s,id)) visualEvidence = true;
-        }
-        if (visualChange && !visualEvidence) return "A changed UI needs review of the actual pixels and integration, not only source assertions or node counts. " ~ availableTaskEvidence(s);
-        const coverage = "coverage" in v.object;
-        if (coverage is null || coverage.type != JSONType.array) return "Assess coverage of the user's scope, not the plan's rows.";
-        string[] covered;
-        foreach (row; coverage.array)
-        {
-            const id = field(row, "request_id");
-            if (!taskScopeIds(s).canFind(id) || !field(row, "outcome").length || !strings(row, "evidence").length)
-                return "Each coverage row needs an original scope request_id, delivered outcome and real evidence.";
-            foreach (proof; strings(row, "evidence"))
-            {
-                if (!successful(proof)) return "Coverage evidence is absent, failed or only bookkeeping.";
-                auto m = message(s, proof);
-                if (evidenceKind(*m) == "edit" && s.contract.workspace.length)
-                    foreach (p; observedTaskPaths(*m, s.contract.workspace))
-                        if (!checkoutOwnsPath(s.contract.workspace, p))
-                            return "Delivery evidence belongs to another checkout. Bind the actual project; do not verify a copied shadow project.";
-                if (m.verificationCheck.length)
-                {
-                    auto p = proof in proofs;
-                    if (p is null || !(*p).startsWith("verify-current|")) return "The cited behavioral check is historical or stale.";
-                }
-            }
-            covered ~= id;
-        }
-        foreach (id; taskScopeIds(s)) if (!covered.canFind(id)) return "Original user scope is missing from the delivery assessment: " ~ id;
+        if (problems.length) return problems.join(" ");
         return "";
     }
     catch (Exception) { return "task requires valid structured arguments; preserved scope and evidence have not changed."; }
