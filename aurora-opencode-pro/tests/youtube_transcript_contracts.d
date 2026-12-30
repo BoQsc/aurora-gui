@@ -137,7 +137,9 @@ int main()
         }
         else return tuple("curl: (22) HTTP 404", true);
         write(outPath, body);
-        return tuple("\nAURORA_YTT_HTTP\n200\n", false);
+        // Windows runProcess/curl output uses CRLF; the parser must still
+        // recognize the HTTP 200 status marker (regression for "no HTTP status").
+        return tuple("\r\nAURORA_YTT_HTTP\r\n200\r\n", false);
     };
 
     auto plain = youtubeTranscriptExecute(

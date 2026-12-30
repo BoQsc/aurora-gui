@@ -371,7 +371,9 @@ private HttpResponse curlRequest(string url, string workspace,
         marker ~ "%{http_code}\n", "--", url];
 
     auto outcome = runner(argv, workspace, timeoutMs + 10_000);
-    string output = outcome[0];
+    // curl/runProcess returns CRLF on Windows; normalize before matching the
+    // LF-only write-out marker (mirrors webfetch's diagnostic parsing).
+    string output = outcome[0].replace("\r\n", "\n");
     bool runnerFailed = outcome[1];
     int httpStatus;
     const markerPos = lastIndexOf(output, marker);
