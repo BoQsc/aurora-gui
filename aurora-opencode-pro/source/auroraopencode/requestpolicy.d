@@ -1,6 +1,7 @@
 module auroraopencode.requestpolicy;
 
-import auroraopencode.core : ChatSession, ChatRequestMessage, OpenCodeToolDef;
+import auroraopencode.core : ChatSession, ChatRequestMessage, OpenCodeToolDef,
+    activeMessagePath;
 import auroraopencode.contextcheckpoint : requestMessageBytes;
 import auroraopencode.contextpolicy : checkpointOnActivePath, compactRequestMessages,
     compactionBudgetBytes, compactionSummaryCapacity, durableTaskPrompt,
@@ -8,6 +9,7 @@ import auroraopencode.contextpolicy : checkpointOnActivePath, compactRequestMess
 import auroraopencode.desktoproute : desktopRoute;
 import auroraopencode.planmode : planModeEnabledBySetting, planModePromptBlock;
 import auroraopencode.requestreminder : requestReminderMessages;
+import auroraopencode.timecontext : agentTimeContext;
 
 import auroraopencode.projectioncache : RequestProjectionCache, ProjectionRevision, projectContext;
 import std.algorithm : canFind;
@@ -96,7 +98,11 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     import auroraopencode.verificationstate : reconcileTaskVerification;
     reconcileTaskVerification(session);
     import auroraopencode.agentloop : observationRecovery;
-    const applyFocusedRecovery = !policy.diagnosticReview &&
+    // Repeated-read notices stay advisory when no task or goal is recorded.
+    // A real recorded outcome can narrow inspection tools to force action.
+    const recordedTask = session.contract.id.length > 0 || session.goal.length > 0 ||
+        session.taskSteps.length > 0 || session.nestedPlans.length > 0;
+    const applyFocusedRecovery = !policy.diagnosticReview && recordedTask &&
         observationRecovery(session).focused();
     const finalGoalReply = completedGoalFinalReply(session);
 
@@ -157,23 +163,52 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
         }
     }
 
+    // A terminal reply that leaves recorded work unresolved must choose a
+    // grounded operation instead of producing another paraphrase. Keep every
+    // tool and the full context; only this recovery pass requires tool action.
+    import auroraopencode.turnpolicy : operationRecoveryNeeded;
+    result.operationDispatch = policy.toolsEnabled && result.tools.length > 0 &&
+        !finalGoalReply && !policy.finalAnswer && !policy.summaryOnly &&
+        !policy.diagnosticReview && operationRecoveryNeeded(session, true);
+    if (result.operationDispatch)
+    {
+        ChatRequestMessage action;
+        action.role = "system";
+        action.content = "Select the next grounded operation for the unresolved outcome in Current task. " ~
+            "Use its actual pending check, failure, missing evidence or remaining user outcome. " ~
+            "Existing current receipts need no rerun. Assess delivery with task when the scope is satisfied; " ~
+            "otherwise perform the next relevant work. A progress/final summary does not change that state.";
+        result.messages ~= action;
+    }
+
     // One fresh task state follows the conversation. It carries the current
     // objective, plan, goal and pending checks without replaying historical
     // checkpoints, and it reserves its own bytes so compaction cannot push the
     // request past the selected context target.
-    const currentStateText = durableTaskPrompt(session, policy.nestedPlans);
+    string currentStateText = durableTaskPrompt(session, policy.nestedPlans);
     // Callers may already carry the durable task block in their base system
     // prompt. Appending it again duplicated the authoritative scope and the
     // ownership directive in the same request.
     const stateInSystem = currentStateText.length > 0 && systemText.canFind(currentStateText);
+    const stateInMessage = currentStateText.length > 0 &&
+        !checkpointOnActivePath(session) && !stateInSystem;
     const stateBytes = currentStateText.length && !stateInSystem
         ? currentStateText.length + "system".length + 16 : 0;
     ChatRequestMessage[] reminderMessages;
     if (policy.requestReminders)
         reminderMessages = requestReminderMessages(session,
             session.contract.workspace);
+    // Time is dynamic request metadata, not part of the cache-stable system
+    // prompt. Keep it after history on hosted routes so the earlier prefix
+    // stays cacheable; local single-system normalization folds it safely. A
+    // session with no messages has no request context to timestamp.
+    const timeText = activeMessagePath(session).length
+        ? agentTimeContext(session) : "";
+    const timeBytes = timeText.length ? timeText.length + "system".length + 16 : 0;
+    const timeInState = stateInMessage && timeText.length > 0;
+    if (timeInState) currentStateText ~= timeText;
     auto fixedBytes = requestMessageBytes(result.messages) +
-        requestToolDefinitionBytesFallback(result.tools) + 64 + stateBytes;
+        requestToolDefinitionBytesFallback(result.tools) + 64 + stateBytes + timeBytes;
     if (reminderMessages.length)
         fixedBytes += requestMessageBytes(reminderMessages);
     ChatRequestMessage[] history;
@@ -228,16 +263,22 @@ PreparedRequest prepareAgentRequest(ref ChatSession session, const ref RequestPo
     result.oldAnchor = checkpointOnActivePath(session) ? session.compactedThroughMessageId : "";
     result.oldSummary = result.oldAnchor.length ? session.compactionSummary : "";
     result.summaryByteBudget = compactionSummaryCapacity(policy.contextLimit, fixedBytes);
-    result.operationDispatch = false;
     // A live compaction checkpoint already carries the authoritative task
     // context; appending the same state again would double it and crowd the
     // current working set out of the selected window.
-    if (currentStateText.length && !checkpointOnActivePath(session) && !stateInSystem)
+    if (stateInMessage)
     {
         ChatRequestMessage currentState;
         currentState.role = "system";
         currentState.content = currentStateText;
         result.messages ~= currentState;
+    }
+    if (timeText.length && !timeInState)
+    {
+        ChatRequestMessage timePerception;
+        timePerception.role = "system";
+        timePerception.content = timeText;
+        result.messages ~= timePerception;
     }
     result.messages ~= reminderMessages;
     return result;

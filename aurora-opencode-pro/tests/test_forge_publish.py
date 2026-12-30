@@ -53,7 +53,8 @@ class PublisherTests(unittest.TestCase):
         self.content = pe("MSVCR120.dll")
         (self.package / publisher.EXE_NAME).write_bytes(self.content)
         self.remote = self.root / "upstream.git"
-        subprocess.run(["git", "init", "--bare", str(self.remote)], check=True, capture_output=True)
+        subprocess.run([publisher._source._git_executable(), "init", "--bare", str(self.remote)],
+                       check=True, capture_output=True)
         self.git("init", "-b", "release-source")
         self.git("config", "user.name", "Fixture")
         self.git("config", "user.email", "fixture@example.invalid")
@@ -129,7 +130,7 @@ class PublisherTests(unittest.TestCase):
         return publisher.main(["--required"])
 
     def git(self, *args):
-        return subprocess.run(["git", "-C", str(self.root), *args], check=True,
+        return subprocess.run([publisher._source._git_executable(), "-C", str(self.root), *args], check=True,
                               capture_output=True, text=True).stdout.strip()
 
     def test_dynamic_runtime_is_published_and_publicly_verified(self):

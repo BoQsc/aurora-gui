@@ -19,11 +19,9 @@ struct TurnPolicy
     string finishReason;
 }
 
-/// One settlement decision for desktop and actors. The model owns the
-/// conversation: a normal reply ends the turn, a tool call continues it, and
-/// only an explicit user boundary (Stop, queued steering, Plan mode) pauses it.
-/// There is no intent classification, goal continuation, completion
-/// assessment, handoff or operation dispatch here.
+/// One settlement decision for desktop and actors. A normal reply ends the
+/// turn, a tool call continues it, and an operation dispatch is requested only
+/// when a terminal reply leaves recorded work unresolved.
 struct TurnDecision
 {
     TurnAction action;
@@ -90,9 +88,21 @@ bool settleDeliveredTurn(ref ChatSession session, bool toolsEnabled)
     return false;
 }
 
-/// The natural loop never re-opens a finished reply to select an operation.
+/// A completion that leaves real work open needs an operation, not another
+/// paraphrase. Initial requests and ordinary tool-result reasoning stay normal.
 bool operationRecoveryNeeded(const ref ChatSession session, bool toolsEnabled)
 {
+    if (!toolsEnabled) return false;
+    foreach_reverse (index; activeMessagePath(session))
+    {
+        const ref message = session.messages[index];
+        if (message.internal) continue;
+        if (message.role != "assistant" || message.toolCalls.length ||
+            (!message.content.strip.length && !message.failed && !message.finishReason.length)) return false;
+        TurnPolicy policy;
+        policy.toolsEnabled = true;
+        return decideTurn(session, policy).operationRequired;
+    }
     return false;
 }
 
@@ -295,6 +305,7 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
                     result.action = TurnAction.request;
                     result.turnStatus = "running";
                     result.taskStatus = "active";
+                    result.operationRequired = true;
                     result.advanceGoal = true;
                     if (attempts == 0)
                         result.guidance = goalContinuationInstruction(session);
@@ -349,6 +360,7 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
                     result.action = TurnAction.request;
                     result.turnStatus = "running";
                     result.taskStatus = "active";
+                    result.operationRequired = true;
                     result.guidance = ordinaryState.guidance();
                     result.status = "Continuing the unfinished request…";
                     return result;
@@ -369,6 +381,7 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
         result.action = TurnAction.request;
         result.turnStatus = "running";
         result.taskStatus = "active";
+        result.operationRequired = true;
         result.guidance = "Continue the unfinished plan before starting the queued follow-up.";
         result.status = "Continuing unfinished work before the queued follow-up…";
         return result;
@@ -394,6 +407,14 @@ private TurnDecision decideCurrentTurn(const ref ChatSession session, const Turn
         (unresolvedChecks || state.actionMissing || session.verificationStatus == "required" ||
             session.verificationStatus == "failed")
             ? "verifying" : "completed";
+    result.operationRequired = state.remaining.length > 0 || state.pendingChecks.length > 0 ||
+        state.verificationRequired || state.actionMissing;
+    if (!result.operationRequired)
+    {
+        import auroraopencode.taskstate : taskCompletionNeeded, taskCompletionValid;
+        result.operationRequired = taskCompletionNeeded(session) &&
+            !taskCompletionValid(session);
+    }
     result.clearBlocker = session.taskStatus == "waiting_input";
     return result;
 }
