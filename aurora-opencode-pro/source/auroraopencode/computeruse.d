@@ -220,7 +220,16 @@ private __gshared string computerUseProgressSession;
 private __gshared DesktopClickProgress desktopClickProgress;
 private __gshared DesktopDragProgress desktopDragProgress;
 private __gshared ulong computerUseLastFrameSignature;
+private __gshared int computerUseLastFrameWidth;
+private __gshared int computerUseLastFrameHeight;
 private __gshared bool computerUseHasLastFrame;
+/// Set by the most recent delivered frame when it matched the frame before it
+/// in this conversation: width, height and every pixel byte are compared.
+private __gshared bool computerUseLastFrameUnchanged;
+/// The previous call's input identity, so the "repeated on a frozen frame"
+/// warning is only given when the same input action was actually repeated.
+private __gshared bool computerUseLastCallHadInput;
+private __gshared string computerUseLastCallSignature;
 
 /// A diagnostic follow-up must neither lift a stop nor resume desktop input.
 /// Advance the generation here; the worker resets its state under its mutex.
@@ -230,6 +239,9 @@ public void beginComputerUseUserRequest(string text)
     computerUseExplanationOnly = diagnosticFollowUpRequest(text);
     ++computerUseRequestGeneration;
     computerUseHasLastFrame = false;
+    computerUseLastFrameUnchanged = false;
+    computerUseLastCallHadInput = false;
+    computerUseLastCallSignature = "";
     if (!computerUseExplanationOnly) clearComputerUseAbort();
 }
 
@@ -428,7 +440,7 @@ private enum size_t imageHistoryLimit = 2;
 public OpenCodeToolDef[] experimentalComputerUseTools()
 {
     if (!experimentalComputerUseEnabled()) return null;
-    return [
+    auto tools = [
         OpenCodeToolDef(
             "computer",
             "Last resort: use this only when the outcome genuinely requires " ~
@@ -512,6 +524,37 @@ public OpenCodeToolDef[] experimentalComputerUseTools()
             `{"type":"object","properties":{"input_mode":{"type":"string","enum":["native","virtual"],"description":"Input mode for this call and its batch/nested actions. The mode is selected once in Settings: Native is the default and sends real OS mouse and keyboard input. Virtual (ghost mouse mode) queues window messages for the target window, does not move the real pointer, and is available only while ghost mouse mode is enabled in Settings. This argument may only confirm that Settings mode; a call cannot switch modes or mix native and virtual actions. Application response must be verified. Omit input_mode to use the Settings mode. Nested calls inherit the mode."},"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"],"description":"Action to perform; omit when using steps"},"x":{"type":"integer","description":"Screenshot x (click/double_click/right_click/mouse_move/drag/scroll)"},"y":{"type":"integer","description":"Screenshot y (click/double_click/right_click/mouse_move/drag/scroll)"},"x2":{"type":"integer","description":"Drag end x (screenshot pixels)"},"y2":{"type":"integer","description":"Drag end y (screenshot pixels)"},"text":{"type":"string","description":"Text to type (type); a newline presses Enter"},"name":{"type":"string","description":"Key for key/key_down/key_up (e.g. \"enter\", \"shift\", \"t\", \"ctrl+s\"; key_down key_up hold it until the matching key_up) OR the macro name for macro"},"amount":{"type":"integer","description":"Scroll wheel delta; negative scrolls down (default -120)"},"duration_ms":{"type":"integer","description":"wait: full dwell 1..10000 ms (default 1000); drag: movement duration (default 400)"},"button":{"type":"string","enum":["left","right","middle"],"description":"click/double_click/drag: mouse button (default left); right_click always uses right"},"title":{"type":"string","description":"focus: window title substring to bring to the front, e.g. \"Notepad\"; screen (and input actions) treat it like window; matching ignores invisible format characters and extra whitespace"},"window":{"type":"string","description":"Window title substring (case-insensitive; invisible format characters and extra whitespace are ignored): input (type/key/click/drag) targets it; screen captures that window, or filters the list_windows list by title; subagent binds the loop to it. A browser's tab title changes on navigation; name app instead when that matters"},"app":{"type":"string","description":"Case-insensitive process/app name, e.g. notepad or chrome: screen/list_windows filter or target that app's topmost window; input actions (focus/click/drag/type/key/scroll) use it when no window/title is given, and it stays valid across browser navigation"},"full_screen":{"type":"boolean","description":"screen: capture the whole desktop instead of one window. Window capture is only the default suggestion; choose the full screen whenever the task needs multiple windows or the desktop as a whole"},"list_windows":{"type":"boolean","description":"screen: return matching visible windows (title, app, size, minimized state) so you can choose one with window, without capturing an image; filter with app or window/title, or leave it unfiltered"},"repeat":{"type":"integer","description":"macro: how many times to run the sequence (default 1, max 64)"},"delay_ms":{"type":"integer","description":"macro: pause between repeats, in ms"},"seconds":{"type":"integer","description":"loop/subagent: time budget in seconds (loop default 10; subagent default 60)"},"task":{"type":"string","description":"subagent: the goal for the nested computer-use loop"},"max_steps":{"type":"integer","description":"subagent: how many model steps the nested loop may take (default 4, max 16)"},"frame":{"type":"string","enum":["full","half","quarter","tiny","diff"],"description":"subagent: per-step view - full/half/quarter (downscaled) or diff (only changed tiles at native scale with origins, fastest + most accurate coordinates; default half)"},"model":{"type":"string","description":"subagent: explicit model override; omission uses the selected application model"},"reasoning":{"type":"string","enum":["none","default"],"description":"subagent: per-call override - none (fast) or default (slower, better spatial judgement); omit to use the operator's Computer use Thinking level"},"region":{"type":"object","description":"screen: crop {x,y,w,h} in desktop pixels for a zoomed detail view of one area; add the reported frame offset to a point read in the crop","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"w":{"type":"integer"},"h":{"type":"integer"}}},"timeout_ms":{"type":"integer","description":"wait_for_change: how long to wait for the screen to change (default 5000)"},"interval_ms":{"type":"integer","description":"wait_for_change: how often to re-check, in ms (default 250)"},"screenshot":{"type":"boolean","description":"Return a fresh screenshot after the action(s) as an image"},"steps":{"type":"array","maxItems":32,"description":"Actions run in order in this one call, followed by a single screenshot","items":{"type":"object","properties":{"action":{"type":"string","enum":["screen","click","double_click","right_click","mouse_move","drag","focus","macro","loop","subagent","key","key_down","key_up","type","scroll","wait_for_change","wait"]},"x":{"type":"integer"},"y":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"text":{"type":"string"},"name":{"type":"string"},"amount":{"type":"integer"},"duration_ms":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"description":"Mouse button for click/double_click/drag (default left); right_click uses right"},"title":{"type":"string"},"window":{"type":"string"},"app":{"type":"string"},"repeat":{"type":"integer"},"delay_ms":{"type":"integer"},"seconds":{"type":"integer"},"task":{"type":"string"},"max_steps":{"type":"integer"},"frame":{"type":"string"},"model":{"type":"string"},"region":{"type":"object"},"timeout_ms":{"type":"integer"},"interval_ms":{"type":"integer"}},"required":["action"]}}},"required":[]}`
         ),
     ];
+    // `steps` re-declares the same fields; without descriptions the model
+    // mis-fills step objects (a `key` step without `name`, a `type` step
+    // without `text`). Copy each top-level description into the matching item
+    // property so the batch schema carries the same contract.
+    try
+    {
+        auto schema = parseJSON(tools[0].parametersJson);
+        auto properties = schema["properties"];
+        auto stepsField = properties["steps"];
+        auto items = stepsField["items"];
+        auto itemProperties = items["properties"];
+        foreach (name, prop; properties.object)
+        {
+            if (name == "steps" || prop.type != JSONType.object ||
+                "description" !in prop.object || name !in itemProperties.object)
+                continue;
+            auto target = itemProperties[name];
+            if (target.type == JSONType.object && "description" !in target.object)
+            {
+                target["description"] = prop["description"];
+                itemProperties[name] = target;
+            }
+        }
+        items["properties"] = itemProperties;
+        stepsField["items"] = items;
+        properties["steps"] = stepsField;
+        schema["properties"] = properties;
+        tools[0].parametersJson = schema.toString();
+    }
+    catch (Exception) {}
+    return tools;
 }
 
 /// Serializes computer-use desktop work across the whole process. The desktop
@@ -617,6 +660,9 @@ public ComputerUseResult experimentalComputerUseExecute(string args,
                 computerUseFrameWidth = computerUseFrameHeight = 0;
                 computerUseFrameNativeWidth = computerUseFrameNativeHeight = 0;
                 computerUseHasLastFrame = false;
+                computerUseLastFrameUnchanged = false;
+                computerUseLastCallHadInput = false;
+                computerUseLastCallSignature = "";
             }
             desktopClickProgress.reset();
             desktopDragProgress.reset();
@@ -660,6 +706,25 @@ private ComputerUseResult experimentalComputerUseExecuteLocked(string args,
             "key, key_down, key_up, type, scroll, wait, wait_for_change) or a " ~
             "`steps` batch.");
 
+    // Identify whether this call sends input and whether it repeats the
+    // previous call verbatim. The "frozen frame" warning belongs only to a
+    // repeated input action - never to a `screen` observation, a wait, or a
+    // new action whose result has not painted yet.
+    bool callHasInput;
+    if (steps.length > 0)
+        foreach (step; steps)
+        {
+            const stepAction = strip(toLower(jsonString(step, "action")));
+            if (stepAction.length && stepAction != "screen" &&
+                stepAction != "wait" && stepAction != "wait_for_change")
+                callHasInput = true;
+        }
+    else
+        callHasInput = action.length && action != "screen" &&
+            action != "wait" && action != "wait_for_change";
+    const callSignature = value.toString();
+    computerUseLastFrameUnchanged = false;
+
     // Recheck settings and the immutable owner policy at execution time, even
     // for hidden/stale tool calls. Pure capture never enters input cleanup.
     const captureOnly = action == "screen" && steps.length == 0;
@@ -689,6 +754,8 @@ private ComputerUseResult experimentalComputerUseExecuteLocked(string args,
         {
             auto capture = runWindowsAction(value, false);
             if (!capture.failed) capture.output ~= " Route: " ~ _threadComputerContext.desktop.reason;
+            computerUseLastCallHadInput = false;
+            computerUseLastCallSignature = callSignature;
             return capture;
         }
         // Restore the input mode only after releasing any held input.
@@ -735,6 +802,15 @@ private ComputerUseResult experimentalComputerUseExecuteLocked(string args,
             result.output ~= " " ~ shot.output;
             result.images = shot.images;
         }
+        if (result.images.length > 0 && computerUseLastFrameUnchanged &&
+            callHasInput && computerUseLastCallHadInput &&
+            callSignature == computerUseLastCallSignature)
+            result.output ~= " The screen is unchanged since the previous " ~
+                "observation: repeating the same input action on a frozen " ~
+                "frame will not move it; take a different action or report " ~
+                "where you are stuck.";
+        computerUseLastCallHadInput = callHasInput;
+        computerUseLastCallSignature = callSignature;
         if (!result.failed) result.output ~= " Route: " ~ _threadComputerContext.desktop.reason;
         result.output ~= " Input mode: " ~ inputModeText() ~ ".";
         result.output = withElapsed(result.output, started);
@@ -2741,14 +2817,15 @@ version (Windows)
         return captureScreen();
     }
 
-    /// Cheap whole-frame fingerprint used to detect that "something changed".
+    /// Whole-frame fingerprint used to detect that "something changed". Every
+    /// byte participates: sampling ~4096 points missed small but real changes
+    /// (a spinner, a loading label) and reported a changed screen as unchanged.
     private ulong frameSignature(in ubyte[] rgb)
     {
         ulong hash = 1469598103934665603UL;
-        const step = rgb.length / 4096 > 1 ? rgb.length / 4096 : 1;
-        for (size_t index; index < rgb.length; index += step)
+        foreach (b; rgb)
         {
-            hash ^= rgb[index];
+            hash ^= b;
             hash *= 1099511628211UL;
         }
         return hash;
@@ -2888,16 +2965,19 @@ version (Windows)
         // This frame is now the one the model has seen.
         result.images = [attachmentImageForData("image/jpeg", "screen.jpg",
             jpeg)];
-        // A loop that repeats the same click on a frozen frame burns a round and
-        // moves nothing, so a repeated observation says so instead of letting the
-        // model assume the screen responded.
+        // Record only whether this delivery repeats the previous frame. Advice
+        // is appended by the caller after it knows the call repeated the same
+        // input action: a `screen` observation or a wait legitimately returns an
+        // unchanged frame, and telling the model "do not repeat the last action"
+        // there pushed it into unrelated clicks.
         const signature = frameSignature(capture.rgb);
-        if (computerUseHasLastFrame &&
-            signature == computerUseLastFrameSignature)
-            result.output ~= " The screen is unchanged since the previous " ~
-                "observation: do not repeat the last action; take a " ~
-                "different one or report where you are stuck.";
+        computerUseLastFrameUnchanged = computerUseHasLastFrame &&
+            capture.width == computerUseLastFrameWidth &&
+            capture.height == computerUseLastFrameHeight &&
+            signature == computerUseLastFrameSignature;
         computerUseLastFrameSignature = signature;
+        computerUseLastFrameWidth = capture.width;
+        computerUseLastFrameHeight = capture.height;
         computerUseHasLastFrame = true;
         return result;
     }
@@ -3211,10 +3291,35 @@ version (Windows)
         point.x = mapped[0];
         point.y = mapped[1];
         auto hwnd = WindowFromPoint(point);
-        if (hwnd is null) return null;
-        auto root = GetAncestor(hwnd, 2 /*GA_ROOT*/);
-        if (root !is null) hwnd = root;
-        if (!targetUsable(hwnd)) return null;
+        if (hwnd !is null)
+        {
+            auto root = GetAncestor(hwnd, 2 /*GA_ROOT*/);
+            if (root !is null) hwnd = root;
+        }
+        if (hwnd is null || !targetUsable(hwnd))
+        {
+            // The desktop point is over this app's own window or empty: a
+            // window the model already committed with `focus` (or an earlier
+            // click) still receives input when the point belongs to its own
+            // rectangle. Posted input reaches covered windows; native input
+            // raises that target first. Without this, a capture of a window
+            // that happens to be occluded produced a refusal telling the model
+            // to "take a fresh screen" forever.
+            if (targetUsable(computerUseFocusTarget))
+            {
+                int wx, wy, ww, wh;
+                if (windowRectOf(computerUseFocusTarget, wx, wy, ww, wh) &&
+                    mapped[0] >= wx && mapped[0] <= wx + ww &&
+                    mapped[1] >= wy && mapped[1] <= wy + wh)
+                {
+                    commitInputTarget(computerUseFocusTarget,
+                        "the committed target at " ~ to!string(x) ~ "," ~
+                        to!string(y));
+                    return computerUseFocusTarget;
+                }
+            }
+            return null;
+        }
         commitInputTarget(hwnd, "the window clicked at " ~ to!string(x) ~ "," ~
             to!string(y));
         return hwnd;
@@ -4098,8 +4203,9 @@ version (Windows)
         if (title is null)
             return failedResult("Error: the point " ~ to!string(x) ~ "," ~
                 to!string(y) ~ " is over this app's own window (or no window). " ~
-                "Nothing was clicked. Take a fresh `screen` and aim at the " ~
-                "target application.");
+                "Nothing was clicked. Name the target with `window` or `app` " ~
+                "(or `focus` it first), or take a fresh `screen` and aim at " ~
+                "the target application.");
         const buttonLabel = down == MOUSEEVENTF_RIGHTDOWN ? "right" :
             down == MOUSEEVENTF_MIDDLEDOWN ? "middle" : "";
         const gesture = count > 1 ? (buttonLabel.length ? buttonLabel ~ " " : "") ~ "double-click" :

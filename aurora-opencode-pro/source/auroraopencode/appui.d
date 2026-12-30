@@ -27495,6 +27495,23 @@ private void pollButtonSuggestionRequest()
         cancelPendingTools();
 
         auto session = &_sessions[sessionIndex];
+        // Stop settles the streaming assistant slot this turn created. Leaving
+        // it untouched persisted an empty assistant message with no
+        // finishReason (and a stale active leaf), so the stopped chat reopened
+        // with a phantom reply. Mark the in-flight reply cancelled exactly as a
+        // provider-side cancellation does.
+        if (session.messages.length > 0)
+        {
+            auto pending = &session.messages[$ - 1];
+            if (pending.role == "assistant" &&
+                (session.activeLeafId.length == 0 || pending.id == session.activeLeafId) &&
+                pending.finishReason.length == 0)
+            {
+                if (pending.time.length == 0) stampMessageNow(*pending);
+                pending.finishReason = "cancelled";
+                publishMessageEvent(AgentEventKind.itemUpdated, *session, *pending);
+            }
+        }
         if (pauseGoal) pauseActiveGoal(*session);
         // Guidance was already submitted by the user and persisted while this
         // turn was live. Stopping must not silently erase it. Move it into the

@@ -23,6 +23,12 @@ public final class ConversationRepository
     private RepositoryJob[] _jobs;
     private Thread _worker;
     private bool _closed;
+    // Backpressure for blocking `commit` callers only. Non-blocking `submit`
+    // never rejects a burst of journal events for being large: a transient
+    // backlog is not a storage failure, and dropping the event both lost the
+    // durable record and latched the UI into a false "storage unavailable"
+    // state (seen as "Conversation journal queue is at capacity or closed."
+    // during screenshot-heavy turns).
     private enum size_t maxPendingJobs = 128;
 
     this()
@@ -39,7 +45,7 @@ public final class ConversationRepository
     {
         _mutex.lock();
         scope (exit) _mutex.unlock();
-        if (_closed || _jobs.length >= maxPendingJobs) return false;
+        if (_closed) return false;
         _jobs ~= new RepositoryJob(effect);
         _wake.notify();
         return true;
@@ -127,7 +133,7 @@ public final class RepositoryRuntime : AgentRuntime
             notify();
         }))
         {
-            recordFailure("Conversation repository is closed or at capacity.");
+            recordFailure("Conversation repository is closed.");
             synchronized (this) _initialized = true;
         }
     }
@@ -193,7 +199,7 @@ public final class RepositoryRuntime : AgentRuntime
     bool enqueue(AgentRuntimeEvent event)
     {
         const accepted = _repository.submit(delegate() { publishOnOwner(event); });
-        if (!accepted) recordFailure("Conversation journal queue is at capacity or closed.");
+        if (!accepted) recordFailure("Conversation journal is closed.");
         return accepted;
     }
     /// Large immutable snapshots are encoded on the owner, in journal order.
@@ -203,7 +209,7 @@ public final class RepositoryRuntime : AgentRuntime
             try publishOnOwner(generate());
             catch (Throwable error) { recordFailure(error.msg); }
         });
-        if (!accepted) recordFailure("Conversation journal queue is at capacity or closed.");
+        if (!accepted) recordFailure("Conversation journal is closed.");
         return accepted;
     }
     bool afterCommitted(void delegate() effect, void delegate(string) failed)
