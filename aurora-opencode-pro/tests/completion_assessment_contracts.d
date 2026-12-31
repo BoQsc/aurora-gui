@@ -81,6 +81,26 @@ int main()
     assert(taskControlError(s, assessment.toString()).length == 0,
         "A valid assessment citing a real observation was rejected: " ~ taskControlError(s, assessment.toString()));
 
+    // Models naturally append an explanation to an observation id. A citation
+    // that starts with a real successful observation id is still grounded in
+    // that observation; the rejected retries in the reported conversation were
+    // exactly "call_xxx: description" strings.
+    auto annotated = parseJSON(assessment.toString());
+    annotated["coverage"][0]["evidence"] = JSONValue([editCall ~ ": wrote deliverable.txt"]);
+    annotated["review"]["evidence"] = JSONValue(["`" ~ editCall ~ "` — edit result"]);
+    const annotatedError = taskControlError(s, annotated.toString());
+    assert(annotatedError.length == 0,
+        "An observation id with a trailing explanation was rejected: " ~ annotatedError);
+
+    // A citation that names no real observation still fails and names both the
+    // rejected citation and the ids a retry would accept.
+    auto unknown = parseJSON(assessment.toString());
+    unknown["coverage"][0]["evidence"] = JSONValue(["call_missing: claimed observation"]);
+    const unknownError = taskControlError(s, unknown.toString());
+    assert(unknownError.indexOf("Coverage evidence") >= 0 &&
+        unknownError.indexOf("call_missing") >= 0 && unknownError.indexOf(editCall) >= 0,
+        "An unknown coverage citation did not name the citation and citable ids: " ~ unknownError);
+
     // A review finding is a schema field that must be empty; an open finding
     // belongs in remaining. Wording the rule only as "unresolved findings
     // prevent completion" had the model resubmit its actual findings.

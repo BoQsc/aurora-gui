@@ -61,6 +61,30 @@ private const(ChatMessage)* message(const ref ChatSession s, string id)
     }
     return null;
 }
+/// Models cite an observation by its id, often followed by a short explanation
+/// ("call_xxx: README says ..."). The id binds the claim to an executed
+/// observation; rejecting the citation over a trailing note made every natural
+/// retry fail with no new information.
+private const(ChatMessage)* citedMessage(const ref ChatSession s, string reference)
+{
+    const text = reference.strip;
+    if (!text.length) return null;
+    if (auto exact = message(s, text)) return exact;
+    size_t at;
+    while (at < text.length && (text[at] == '`' || text[at] == '"' || text[at] == '\'')) ++at;
+    size_t end = at;
+    while (end < text.length)
+    {
+        const c = text[end];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '_' || c == '-') { ++end; continue; }
+        break;
+    }
+    if (end == at) return null;
+    const token = text[at .. end];
+    if (at == 0 && end == text.length) return null;
+    return message(s, token);
+}
 bool taskBookkeepingTool(string tool)
 {
     return ["task", "update_plan", "update_subplan", "read_plan", "read_history", "request_input",
@@ -75,7 +99,7 @@ bool taskControlMessage(const ref ChatMessage m)
 /// An image reference resolves only through the native tool/attachment pair.
 bool observedTaskImage(const ref ChatSession s, string reference)
 {
-    auto observed = message(s,reference);
+    auto observed = citedMessage(s,reference);
     if (observed is null || observed.failed || observed.role != "tool") return false;
     if (["view_image", "screen"].canFind(observed.toolName) || observed.images.length) return true;
     if(observed.toolName=="computer")
@@ -134,7 +158,7 @@ private string constraintError(const ref ChatSession s, JSONValue dependency)
     const proofs=taskEvidenceIndex(s);
     foreach(id;strings(dependency,"evidence"))
     {
-        auto m=message(s,id);if(m is null)continue;
+        auto m=citedMessage(s,id);if(m is null)continue;
         const text=m.content.toLower;
         bool build;
         try
@@ -167,7 +191,7 @@ OpenCodeToolDef taskToolDefinition()
         "An unfinished outcome or review finding belongs in remaining, not in a completion claim. " ~
         "dependency records an evidenced user constraint or external dependency after feasible independent work; " ~
         "it does not ask permission for routine work. Ordinary replies/lookups need no task ceremony.",
-        `{"type":"object","properties":{"action":{"type":"string","enum":["scope","complete","dependency"]},"request_id":{"type":"string"},"intent":{"type":"string","enum":["reply","research","implementation","operation"]},"references":{"type":"array","items":{"type":"string"}},"workspace":{"type":"string"},"workspace_evidence":{"type":"string"},"summary":{"type":"string"},"coverage":{"type":"array","items":{"type":"object","properties":{"request_id":{"type":"string"},"outcome":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}}},"required":["request_id","outcome","evidence"]}},"review":{"type":"object","properties":{"assessment":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}},"findings":{"type":"array","items":{"type":"string"}}},"required":["assessment","evidence","findings"]},"remaining":{"type":"array","items":{"type":"string"}},"kind":{"type":"string","enum":["constraint","external"]},"reason":{"type":"string"},"constraint_ids":{"type":"array","items":{"type":"string"}},"evidence":{"type":"array","items":{"type":"string"}},"independent_work_complete":{"type":"boolean"}},"required":["action"]}`);
+        `{"type":"object","properties":{"action":{"type":"string","enum":["scope","complete","dependency"]},"request_id":{"type":"string"},"intent":{"type":"string","enum":["reply","research","implementation","operation"]},"references":{"type":"array","items":{"type":"string"}},"workspace":{"type":"string"},"workspace_evidence":{"type":"string"},"summary":{"type":"string"},"coverage":{"type":"array","items":{"type":"object","properties":{"request_id":{"type":"string"},"outcome":{"type":"string"},"evidence":{"type":"array","items":{"type":"string","description":"Observation id from this conversation (a tool call id such as call_...), optionally followed by a short explanation."}}},"required":["request_id","outcome","evidence"]}},"review":{"type":"object","properties":{"assessment":{"type":"string"},"evidence":{"type":"array","items":{"type":"string","description":"Observation id from this conversation (a tool call id such as call_...), optionally followed by a short explanation."}},"findings":{"type":"array","items":{"type":"string"}}},"required":["assessment","evidence","findings"]},"remaining":{"type":"array","items":{"type":"string"}},"kind":{"type":"string","enum":["constraint","external"]},"reason":{"type":"string"},"constraint_ids":{"type":"array","items":{"type":"string"}},"evidence":{"type":"array","items":{"type":"string","description":"Observation id from this conversation (a tool call id such as call_...), optionally followed by a short explanation."}},"independent_work_complete":{"type":"boolean"}},"required":["action"]}`);
 }
 
 string[] taskScopeIds(const ref ChatSession s)
@@ -428,14 +452,14 @@ string taskControlError(const ref ChatSession s, string arguments)
                 return "This user request authorizes an answer or observation. Preserve that boundary.";
             foreach (id; strings(v, "references"))
             {
-                auto source = message(s, id);
+                auto source = citedMessage(s, id);
                 if (source is null || source.failed) return "references must name actual successful messages on this branch.";
             }
             const root = field(v, "workspace");
             if (root.length)
             {
                 if (!exists(root) || !isDir(root)) return "The workspace directory does not exist.";
-                auto source = message(s, field(v, "workspace_evidence"));
+                auto source = citedMessage(s, field(v, "workspace_evidence"));
                 if (source is null || source.role != "tool" || source.failed) return "Bind workspace using a successful native source observation.";
                 bool grounded;
                 foreach (p; observedTaskPaths(*source, s.contract.workspace))
@@ -456,14 +480,14 @@ string taskControlError(const ref ChatSession s, string arguments)
                 if (!strings(v, "constraint_ids").length) return "Name the actual user constraint_ids; a technical failure is not a user restriction.";
                 foreach (id; strings(v, "constraint_ids"))
                 {
-                    auto m = message(s, id);
+                    auto m = citedMessage(s, id);
                     if (m is null || !taskInstruction(s, *m)) return "constraint_ids must be real user instructions.";
                 }
             }
             if (!strings(v, "evidence").length) return "Record the inspected dependency and feasible alternatives as evidence.";
             foreach (id; strings(v, "evidence"))
             {
-                auto observed = message(s, id);
+                auto observed = citedMessage(s, id);
                 if (observed is null || observed.role != "tool" || taskBookkeepingTool(observed.toolName))
                     return "Dependency evidence must be an actual observation or failed operation, not a declaration.";
             }
@@ -513,7 +537,7 @@ string taskControlError(const ref ChatSession s, string arguments)
         auto proofs = taskEvidenceIndex(s);
         bool successful(string id)
         {
-            auto m = message(s, id);
+            auto m = citedMessage(s, id);
             return m !is null && m.role == "tool" && !m.failed && !taskBookkeepingTool(m.toolName);
         }
         if (review !is null && review.type == JSONType.object)
@@ -564,17 +588,21 @@ string taskControlError(const ref ChatSession s, string arguments)
                 {
                     if (!successful(proof))
                     {
-                        problem("Coverage evidence is absent, failed or only bookkeeping.");
+                        const trimmed = proof.strip;
+                        const shown = trimmed.length > 90 ? trimmed[0 .. 90] ~ "…" : trimmed;
+                        problem("Coverage evidence is absent, failed or only bookkeeping: `" ~ shown ~ "`. " ~
+                            availableTaskEvidence(s));
                         continue;
                     }
-                    auto m = message(s, proof);
+                    auto m = citedMessage(s, proof);
                     if (evidenceKind(*m) == "edit" && s.contract.workspace.length)
                         foreach (p; observedTaskPaths(*m, s.contract.workspace))
                             if (!checkoutOwnsPath(s.contract.workspace, p))
                                 problem("Delivery evidence belongs to another checkout. Bind the actual project; do not verify a copied shadow project.");
                     if (m.verificationCheck.length)
                     {
-                        auto p = proof in proofs;
+                        const key = m.toolCallId.length ? m.toolCallId : m.id;
+                        auto p = key in proofs;
                         if (p is null || !(*p).startsWith("verify-current|"))
                             problem("The cited behavioral check is historical or stale.");
                     }
