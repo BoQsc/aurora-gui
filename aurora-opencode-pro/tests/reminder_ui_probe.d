@@ -14,6 +14,7 @@ import std.file : exists, mkdirRecurse, tempDir;
 import std.path : buildPath;
 import std.stdio : writeln;
 import std.string : indexOf;
+import std.utf : toUTF8;
 
 Widget find(Widget widget, string id)
 {
@@ -21,6 +22,20 @@ Widget find(Widget widget, string id)
     foreach (child; widget.children())
         if (auto found = find(child, id)) return found;
     return null;
+}
+
+private Point globalCenter(Widget widget)
+{
+    const origin = widget.localToGlobal(Point(0, 0));
+    return Point(origin.x + widget.bounds().width / 2,
+        origin.y + widget.bounds().height / 2);
+}
+
+private bool isDescendantOf(Widget widget, Widget ancestor)
+{
+    for (auto node = widget; node !is null; node = node.parent())
+        if (node is ancestor) return true;
+    return false;
 }
 
 int main()
@@ -57,6 +72,44 @@ int main()
     assert(app.remindersButtonPresentForTesting(),
         "Reminders button is missing from the composer controls");
     auto driver = new UiTestDriver(window);
+    assert(driver.paint(), "painting the composer failed");
+
+    // The Reminders trigger is a compact bell stacked above the microphone in
+    // the composer, not a text button in the footer controls row.
+    auto reminders = find(app, "oc-reminders");
+    auto dictation = find(app, "oc-dictation");
+    auto composer = find(app, "oc-composer");
+    auto controls = find(app, "oc-composer-controls");
+    assert(reminders !is null && dictation !is null &&
+        composer !is null && controls !is null,
+        "composer controls are missing from the UI");
+    assert(isDescendantOf(reminders, composer),
+        "Reminders trigger should live inside the composer");
+    assert(!isDescendantOf(reminders, controls),
+        "Reminders trigger should no longer sit in the footer controls row");
+    auto remindersButton = cast(Button) reminders;
+    assert(remindersButton !is null, "Reminders trigger should be a Button");
+    assert(toUTF8(remindersButton.text()) == "",
+        "Reminders trigger should be an icon-only button");
+    const remindersOrigin = reminders.localToGlobal(Point(0, 0));
+    const dictationOrigin = dictation.localToGlobal(Point(0, 0));
+    assert(remindersOrigin.y + reminders.bounds().height <= dictationOrigin.y,
+        "Reminders trigger should sit above the microphone");
+    assert(remindersOrigin.x <= dictationOrigin.x + 1 &&
+        dictationOrigin.x <= remindersOrigin.x + 1,
+        "Reminders trigger should align in the microphone's right-hand column");
+    writeln("PASS Reminders bell stacks above the microphone in the composer");
+
+    // Clicking the bell opens the Request reminders dialog.
+    driver.click(globalCenter(reminders));
+    assert(driver.paint(), "painting the reminders dialog failed");
+    assert(find(app, "oc-reminders-summary") !is null,
+        "clicking the Reminders bell did not open the Request reminders dialog");
+    auto remindersClose = cast(Button) find(app, "oc-reminders-close");
+    assert(remindersClose !is null, "reminders dialog has no Close button");
+    remindersClose.activate();
+    assert(driver.paint(), "closing the reminders dialog failed");
+    writeln("PASS clicking the bell opens the Request reminders dialog");
 
     assert(app.toggleSettingsSectionForTesting("oc-settings-options"),
         "Settings Options section is missing");
