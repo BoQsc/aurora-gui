@@ -58,6 +58,7 @@ class CheckBox : Widget
     }
 
     bool checked() const @safe pure nothrow @nogc { return _checked; }
+    dstring text() const @safe pure nothrow @nogc { return _text; }
 
     void setChecked(bool value, bool notify = true)
     {

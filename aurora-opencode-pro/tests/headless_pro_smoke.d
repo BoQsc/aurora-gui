@@ -5115,6 +5115,54 @@ int main(string[] args)
         writeln("Settings scrolls its rows and keeps the footer fixed");
     }
 
+    // Settings search filters rows across sections, expands matching sections,
+    // reports an empty state, and restores the panel when cleared.
+    {
+        assert(root.settingsSearchPresentForTesting(),
+            "Settings dialog is missing its search field");
+        root.setSettingsSearchForTesting("hunk");
+        root.tickTree(0.02);
+        assert(paintProjection(root, driver),
+            "Filtered Settings did not lay out");
+        assert(root.settingsWidgetVisibleForTesting("oc-hidehunks"),
+            "Search did not reveal the matching diff setting");
+        assert(root.settingsWidgetVisibleForTesting("oc-settings-options"),
+            "Search did not expand the section holding a match");
+        assert(!root.settingsWidgetVisibleForTesting("oc-legacy"),
+            "Search kept an unrelated setting visible");
+        assert(!root.settingsWidgetVisibleForTesting("oc-settings-support"),
+            "Search kept a section without matches visible");
+        assert(root.settingsSearchEmptyTextForTesting() == "",
+            "Search reported an empty state while matches were visible");
+
+        root.setSettingsSearchForTesting("no-such-setting-xyz");
+        root.tickTree(0.02);
+        assert(paintProjection(root, driver),
+            "Empty Settings search did not lay out");
+        assert(root.settingsSearchEmptyTextForTesting().indexOf(
+            "No settings match") >= 0,
+            "Search did not report that no settings matched");
+        assert(root.settingsWidgetVisibleForTesting("oc-settings-search-empty"),
+            "Empty search state was not visible");
+        assert(!root.settingsWidgetVisibleForTesting("oc-settings-scroll"),
+            "Settings rows stayed visible with no search matches");
+
+        root.setSettingsSearchForTesting("");
+        root.tickTree(0.02);
+        assert(paintProjection(root, driver),
+            "Cleared Settings search did not lay out");
+        assert(!root.settingsWidgetVisibleForTesting("oc-settings-search-empty"),
+            "Empty search state stayed visible after clearing");
+        assert(root.settingsWidgetVisibleForTesting("oc-settings-scroll"),
+            "Settings rows did not return after clearing the search");
+        assert(root.settingsWidgetVisibleForTesting("oc-settings-options"),
+            "Options section header did not return after clearing the search");
+        assert(!root.settingsWidgetVisibleForTesting("oc-legacy"),
+            "Clearing search did not restore the collapsed Options section");
+        root.dismissPopupForTesting();
+        writeln("Settings search filters rows, expands matches, and restores on clear");
+    }
+
     // Tool loop: with tools enabled and a workspace, an injected tool call is
     // executed locally and the result lands as a `tool` role message.
     // Earlier bulk-history fixtures can overflow the bounded async journal.

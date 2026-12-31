@@ -8489,6 +8489,36 @@ private final class SettingsSectionBody : VBox
     }
 }
 
+/// Header and body of one collapsible Settings section.
+private struct SettingsSectionRef
+{
+    Button header;
+    SettingsSectionBody body;
+    string title;
+}
+
+/// One searchable row or hint inside a Settings section.
+private struct SettingsSearchUnit
+{
+    Widget widget;
+    SettingsSectionBody container;
+    string text;
+    bool baselineVisible;
+}
+
+/// Searchable snapshot of one Settings section, rebuilt with the dialog.
+private struct SettingsSearchSection
+{
+    Button header;
+    SettingsSectionBody body;
+    string titleLower;
+    bool baselineOpen;
+    bool baselineHeaderVisible;
+    SettingsSearchUnit[] units;
+    SettingsSectionBody[] nested;
+    bool[] nestedBaseline;
+}
+
 // Action tool group (Pro): one foldable row for an assistant round's tools
 // ---------------------------------------------------------------------------
 
@@ -12930,10 +12960,11 @@ private final class SearchChatsField : Widget
     /// Forwarded from the inner field so callers wire a single handler.
     void delegate() onChanged;
 
-    this()
+    this(string placeholder = "Search chats",
+        string clearButtonId = "oc-filter-clear")
     {
         field = new TextField("");
-        field.setPlaceholder("Search chats");
+        field.setPlaceholder(placeholder);
         field.onChanged = delegate()
         {
             syncClearButton();
@@ -12942,6 +12973,7 @@ private final class SearchChatsField : Widget
         add(field);
 
         _clear = new FilterClearButton();
+        _clear.setId(clearButtonId);
         _clear.onClick = delegate()
         {
             if (field.textUtf8().length == 0) return;
@@ -16080,6 +16112,12 @@ private string _suggestExcludeId;
     private HoverKeyField[] _settingsKeyFields;
     private Button[] _settingsKeyUseButtons;
     private size_t _settingsActiveKeyIndex;
+    // Settings search: dialog-scoped filter state, rebuilt each dialog open.
+    private TextField _settingsSearchField;
+    private Label _settingsSearchEmpty;
+    private Widget _settingsSearchScroll;
+    private SettingsSearchSection[] _settingsSearchSections;
+    private bool _settingsSearchActive;
     private HoverTooltip _keyUsageTooltip;
     private Widget _keyUsageAnchor;
     private string _keyUsageRequestId;
@@ -33036,6 +33074,23 @@ private void pollButtonSuggestionRequest()
         auto title = content.add(new Label("Settings"));
         title.setPixelSize(opencodeFontTitle);
 
+        // Settings search: a fixed query field under the title filters rows
+        // across every collapsible section, expanding those with matches.
+        auto searchField = content.add(new SearchChatsField("Search settings",
+            "oc-settings-search-clear"));
+        searchField.field.setId("oc-settings-search");
+        _settingsSearchField = searchField.field;
+        auto searchEmpty = content.add(new Label(""));
+        searchEmpty.setId("oc-settings-search-empty");
+        searchEmpty.setScale(1);
+        searchEmpty.setColor(opencodeMuted);
+        searchEmpty.setVisible(false);
+        _settingsSearchEmpty = searchEmpty;
+        searchField.onChanged = delegate()
+        {
+            applySettingsSearch(searchField.field.textUtf8());
+        };
+
         // The section rows live in a scroll viewport between the fixed title and
         // the fixed footer, so a dialog taller than the window scrolls (with a
         // scrollbar) instead of clipping its last rows. When everything fits,
@@ -33044,6 +33099,7 @@ private void pollButtonSuggestionRequest()
         auto sections = new VBox(8);
         auto scroll = content.add(new ScrollView(sections));
         scroll.setId("oc-settings-scroll");
+        _settingsSearchScroll = scroll;
         scroll.layoutHints().flex = 1.0;
         scroll.layoutHints().minHeight = 40;
 
@@ -33052,29 +33108,42 @@ private void pollButtonSuggestionRequest()
         // nested behind their own header. `popup` is declared before the
         // headers so a toggle can re-fit the panel to the visible rows.
         PopupOverlay popup;
-        auto connectionBody = addSettingsSection(sections, "Connection",
+        SettingsSectionRef[] sectionRefs;
+        auto connectionSection = addSettingsSection(sections, "Connection",
             "oc-settings-connection", true,
             delegate() { resizeSettingsPopup(popup, content); });
-        auto workspaceBody = addSettingsSection(sections, "Project",
+        auto connectionBody = connectionSection.body;
+        sectionRefs ~= connectionSection;
+        auto workspaceSection = addSettingsSection(sections, "Project",
             "oc-settings-project", true,
             delegate() { resizeSettingsPopup(popup, content); });
-        auto optionsBody = addSettingsSection(sections, "Options",
+        auto workspaceBody = workspaceSection.body;
+        sectionRefs ~= workspaceSection;
+        auto optionsSection = addSettingsSection(sections, "Options",
             "oc-settings-options", false,
             delegate() { resizeSettingsPopup(popup, content); });
-        auto developerBody = addSettingsSection(sections, "Developer",
+        auto optionsBody = optionsSection.body;
+        sectionRefs ~= optionsSection;
+        auto developerSection = addSettingsSection(sections, "Developer",
             "oc-settings-developer", _settings.developerMode,
             delegate() { resizeSettingsPopup(popup, content); });
-        auto supportBody = addSettingsSection(sections, "Support",
+        auto developerBody = developerSection.body;
+        sectionRefs ~= developerSection;
+        auto supportSection = addSettingsSection(sections, "Support",
             "oc-settings-support", false,
             delegate() { resizeSettingsPopup(popup, content); });
+        auto supportBody = supportSection.body;
+        sectionRefs ~= supportSection;
 
         // experimental: project manager - per-project settings. Only shown while
         // the master switch is on; delete with the rest of the feature.
         if (_settings.experimentalProjectManager)
         {
-            auto managerBody = addSettingsSection(sections, "Project manager",
+            auto managerSection = addSettingsSection(sections, "Project manager",
                 "oc-settings-manager", false,
                 delegate() { resizeSettingsPopup(popup, content); });
+            auto managerBody = managerSection.body;
+            sectionRefs ~= managerSection;
             auto managerHint = managerBody.add(new Label(
                 "Give a project one manager conversation that reviews its "
                 ~ "recent conversations and starts the next step. Idle/interval "
@@ -34105,7 +34174,17 @@ private void pollButtonSuggestionRequest()
             saveSettingsNow();
             developerActions.setVisible(value);
             applyDeveloperMode(value);
-            resizeSettingsPopup(popup, content);
+            if (_settingsSearchActive)
+            {
+                foreach (ref section; _settingsSearchSections)
+                    foreach (index, nested; section.nested)
+                        if (nested is developerActions)
+                            section.nestedBaseline[index] = value;
+                applySettingsSearch(_settingsSearchField !is null
+                    ? _settingsSearchField.textUtf8() : "");
+            }
+            else
+                resizeSettingsPopup(popup, content);
         };
         developerActions.setVisible(_settings.developerMode);
 
@@ -34206,6 +34285,11 @@ private void pollButtonSuggestionRequest()
         workspaceBody.add(workspaceHint);
         content.add(footer);
 
+        _settingsSearchSections.length = 0;
+        foreach (sectionRef; sectionRefs)
+            _settingsSearchSections ~= buildSettingsSearchSection(sectionRef);
+        _settingsSearchActive = false;
+
         popup = new PopupOverlay(content, this);
         popup.setAnchor(Rect.init, PopupPlacement.centered);
         // Starting height; `resizeSettingsPopup` below fits the panel to the
@@ -34233,6 +34317,11 @@ private void pollButtonSuggestionRequest()
             _settingsPopupContent = null;
             _settingsKeyFields.length = 0;
             _settingsKeyUseButtons.length = 0;
+            _settingsSearchField = null;
+            _settingsSearchEmpty = null;
+            _settingsSearchScroll = null;
+            _settingsSearchSections.length = 0;
+            _settingsSearchActive = false;
         };
         openPopup(popup);
         resizeSettingsPopup(popup, content);
@@ -34247,7 +34336,7 @@ private void pollButtonSuggestionRequest()
     /// the caller keeps filling it with rows. The header is a flat disclosure
     /// button (`▾` open, `▸` closed) labelled with `id`; `onToggled` runs after
     /// each toggle so the caller can re-fit the popup around the visible rows.
-    private VBox addSettingsSection(VBox parent, string title, string id,
+    private SettingsSectionRef addSettingsSection(VBox parent, string title, string id,
         bool expanded, void delegate() onToggled)
     {
         // Header and body are siblings, both direct children of the dialog
@@ -34274,7 +34363,194 @@ private void pollButtonSuggestionRequest()
 
         body.setVisible(expanded);
         parent.add(body);
-        return body;
+        SettingsSectionRef result;
+        result.header = header;
+        result.body = body;
+        result.title = title;
+        return result;
+    }
+
+    /// Build a searchable snapshot of one Settings section: every row/leaf
+    /// under its body (recursing into nested row groups), plus the nested
+    /// bodies whose own visibility gates their rows.
+    private SettingsSearchSection buildSettingsSearchSection(
+        SettingsSectionRef refSection)
+    {
+        SettingsSearchSection result;
+        result.header = refSection.header;
+        result.body = refSection.body;
+        result.titleLower = refSection.title.toLower();
+        collectSettingsSearchUnits(result, refSection.body, null);
+        return result;
+    }
+
+    private void collectSettingsSearchUnits(ref SettingsSearchSection section,
+        Widget parent, SettingsSectionBody container)
+    {
+        if (parent is null) return;
+        foreach (child; parent.children())
+        {
+            if (child is null) continue;
+            if (auto nested = cast(SettingsSectionBody) child)
+            {
+                section.nested ~= nested;
+                collectSettingsSearchUnits(section, nested, nested);
+                continue;
+            }
+            SettingsSearchUnit unit;
+            unit.widget = child;
+            unit.container = container;
+            string text;
+            appendSettingsSearchText(child, text);
+            unit.text = text.toLower();
+            section.units ~= unit;
+        }
+    }
+
+    /// Gather the text a Settings row shows: labels, checkbox captions,
+    /// buttons, and input values, recursively through containers.
+    private static void appendSettingsSearchText(Widget widget, ref string text)
+    {
+        if (widget is null) return;
+        if (auto check = cast(CheckBox) widget)
+            text ~= to!string(check.text()) ~ " ";
+        else if (auto label = cast(Label) widget)
+            text ~= to!string(label.text()) ~ " ";
+        else if (auto button = cast(Button) widget)
+            text ~= to!string(button.text()) ~ " ";
+        else if (auto field = cast(TextField) widget)
+            text ~= field.textUtf8() ~ " ";
+        foreach (child; widget.children())
+            appendSettingsSearchText(child, text);
+    }
+
+    private static bool settingsSearchTextMatches(string lowerText,
+        const(string)[] terms)
+    {
+        if (terms.length == 0) return false;
+        foreach (term; terms)
+            if (indexOf(lowerText, term) < 0) return false;
+        return true;
+    }
+
+    private static int settingsNestedIndex(ref SettingsSearchSection section,
+        SettingsSectionBody container)
+    {
+        if (container is null) return -1;
+        foreach (index, nested; section.nested)
+            if (nested is container) return cast(int) index;
+        return -1;
+    }
+
+    /// Filter the Settings dialog rows for the current search query, expanding
+    /// sections that contain matches and reporting when nothing matches.
+    private void applySettingsSearch(string rawQuery)
+    {
+        if (_settingsSearchSections.length == 0) return;
+        const query = rawQuery.strip();
+        if (query.length == 0)
+        {
+            restoreSettingsSearch();
+            return;
+        }
+        if (!_settingsSearchActive)
+        {
+            _settingsSearchActive = true;
+            foreach (ref section; _settingsSearchSections)
+            {
+                section.baselineOpen = section.body.visible();
+                section.baselineHeaderVisible = section.header.visible();
+                section.nestedBaseline.length = section.nested.length;
+                foreach (index, nested; section.nested)
+                    section.nestedBaseline[index] = nested.visible();
+                foreach (ref unit; section.units)
+                    unit.baselineVisible = unit.widget.visible();
+            }
+        }
+        const queryLower = query.toLower();
+        string[] terms;
+        foreach (part; queryLower.split(" "))
+            if (part.length > 0) terms ~= part;
+        if (terms.length == 0)
+        {
+            restoreSettingsSearch();
+            return;
+        }
+        bool anyMatch = false;
+        foreach (ref section; _settingsSearchSections)
+        {
+            const titleMatch = settingsSearchTextMatches(section.titleLower, terms);
+            bool sectionMatched = false;
+            foreach (ref unit; section.units)
+            {
+                const nestedIndex = settingsNestedIndex(section, unit.container);
+                const allowed = nestedIndex < 0 ||
+                    section.nestedBaseline[cast(size_t) nestedIndex];
+                const show = allowed && unit.baselineVisible &&
+                    (titleMatch || settingsSearchTextMatches(unit.text, terms));
+                unit.widget.setVisible(show);
+                if (show) sectionMatched = true;
+            }
+            foreach (index, nested; section.nested)
+            {
+                bool childVisible = false;
+                foreach (ref unit; section.units)
+                    if (unit.container is nested && unit.widget.visible())
+                    {
+                        childVisible = true;
+                        break;
+                    }
+                nested.setVisible(section.nestedBaseline[index] && childVisible);
+            }
+            if (sectionMatched)
+            {
+                anyMatch = true;
+                section.header.setVisible(true);
+                section.body.setVisible(true);
+                section.header.setIcon(IconKind.chevronDown);
+            }
+            else
+            {
+                section.header.setVisible(false);
+                section.body.setVisible(false);
+            }
+        }
+        if (_settingsSearchEmpty !is null)
+        {
+            _settingsSearchEmpty.setText(anyMatch ? "" :
+                "No settings match \"" ~ query ~ "\".");
+            _settingsSearchEmpty.setVisible(!anyMatch);
+        }
+        if (_settingsSearchScroll !is null)
+            _settingsSearchScroll.setVisible(anyMatch);
+        resizeSettingsPopup(_activePopup, _settingsPopupContent);
+    }
+
+    /// Return every Settings section and row to its pre-search visibility and
+    /// expansion, and clear the empty-results state.
+    private void restoreSettingsSearch()
+    {
+        if (!_settingsSearchActive) return;
+        _settingsSearchActive = false;
+        foreach (ref section; _settingsSearchSections)
+        {
+            section.header.setVisible(section.baselineHeaderVisible);
+            section.body.setVisible(section.baselineOpen);
+            section.header.setIcon(section.baselineOpen
+                ? IconKind.chevronDown : IconKind.chevronRight);
+            foreach (index, nested; section.nested)
+                nested.setVisible(section.nestedBaseline[index]);
+            foreach (ref unit; section.units)
+                unit.widget.setVisible(unit.baselineVisible);
+        }
+        if (_settingsSearchEmpty !is null)
+        {
+            _settingsSearchEmpty.setText("");
+            _settingsSearchEmpty.setVisible(false);
+        }
+        if (_settingsSearchScroll !is null)
+            _settingsSearchScroll.setVisible(true);
+        resizeSettingsPopup(_activePopup, _settingsPopupContent);
     }
 
     /// Re-fit an open Settings popup to the rows that are currently visible:
@@ -45033,6 +45309,39 @@ private void pollButtonSuggestionRequest()
     {
         auto view = cast(ScrollView) findWidgetById(this, "oc-settings-scroll");
         return view is null ? -1 : view.maxScroll();
+    }
+
+    /// Test-only: open Settings and report whether the search field is present.
+    public bool settingsSearchPresentForTesting()
+    {
+        if (_activePopup is null) showSettingsDialog();
+        return findWidgetById(this, "oc-settings-search") !is null;
+    }
+
+    /// Test-only: type a query into Settings search, exactly like typing.
+    public void setSettingsSearchForTesting(string query)
+    {
+        if (_activePopup is null) showSettingsDialog();
+        auto field = cast(TextField) findWidgetById(this, "oc-settings-search");
+        if (field is null) return;
+        field.setText(query);
+    }
+
+    /// Test-only: whether the widget with `id` exists and is effectively
+    /// visible (itself and every ancestor visible).
+    public bool settingsWidgetVisibleForTesting(string id)
+    {
+        auto widget = findWidgetById(this, id);
+        if (widget is null) return false;
+        for (Widget current = widget; current !is null; current = current.parent())
+            if (!current.visible()) return false;
+        return true;
+    }
+
+    public string settingsSearchEmptyTextForTesting()
+    {
+        auto label = cast(Label) findWidgetById(this, "oc-settings-search-empty");
+        return label is null ? "" : to!string(label.text());
     }
 
     /// Test-only: open Settings and report whether the "System prompt" button
