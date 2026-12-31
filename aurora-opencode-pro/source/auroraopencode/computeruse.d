@@ -1429,6 +1429,16 @@ version (Windows)
         LONG bottom;
     }
 
+    private struct PAINTSTRUCT
+    {
+        void* hdc;
+        int fErase;
+        RECT rcPaint;
+        int fRestore;
+        int fIncUpdate;
+        ubyte[32] rgbReserved;
+    }
+
     private struct WNDCLASSW
     {
         UINT style;
@@ -1528,6 +1538,8 @@ version (Windows)
             int cy, uint flags);
         int InvalidateRect(void* hwnd, const RECT* rect, int erase);
         int ValidateRect(void* hwnd, const RECT* rect);
+        void* BeginPaint(void* hwnd, PAINTSTRUCT* paint);
+        int EndPaint(void* hwnd, const PAINTSTRUCT* paint);
         size_t SetTimer(void* hwnd, size_t id, uint elapse, void* proc);
         int UpdateWindow(void* hwnd);
         void* LoadCursorW(void* instance, const wchar* name);
@@ -1779,8 +1791,21 @@ version (Windows)
         switch (msg)
         {
             case WM_PAINT:
-                paintOverlay();
+            {
+                // Use BeginPaint/EndPaint so the update region is always
+                // validated after the frame. Painting through GetDC +
+                // ValidateRect left the update region dirty and made the
+                // message loop re-post WM_PAINT continuously (~12,000
+                // frames/s), burning a CPU core while nothing was happening.
+                // A hidden overlay needs no drawing at all: EndPaint still
+                // clears the dirty region.
+                PAINTSTRUCT paint;
+                auto dc = BeginPaint(hwnd, &paint);
+                if (dc !is null && IsWindowVisible(hwnd) != 0)
+                    paintOverlay(dc);
+                EndPaint(hwnd, &paint);
                 return 0;
+            }
             case WM_ERASEBKGND:
                 return 1;
             case WM_APP_MOVE_CURSOR:
@@ -1809,9 +1834,8 @@ version (Windows)
 
     /// Repaint the ghost cursor: fill with the transparency key colour, then
     /// stamp the standard arrow on top so it reads as a real pointer.
-    private void paintOverlay()
+    private void paintOverlay(void* dc)
     {
-        auto dc = GetDC(overlayHwnd);
         if (dc is null) return;
         RECT rect;
         rect.right = virtualCursorSize;
@@ -1822,10 +1846,6 @@ version (Windows)
         auto cursor = LoadCursorW(null, cast(const wchar*) 32512); // IDC_ARROW
         DrawIconEx(dc, 0, 0, cursor, virtualCursorSize, virtualCursorSize, 0,
             null, 3); // DI_NORMAL
-        ReleaseDC(overlayHwnd, dc);
-        // The sprite never changes, so validate the region: without this the
-        // window keeps re-painting every loop and the ghost cursor blinks.
-        ValidateRect(overlayHwnd, null);
     }
 
     private void runOverlayThread()
