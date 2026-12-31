@@ -62,9 +62,33 @@ int main()
     assert(planReminderDue(session), "a stale unfinished plan is reconciled");
     assert(planReminderText(session).indexOf("unfinished steps") >= 0);
     add(session, "user", planReminderText(), "", "", true);
-    foreach (i; 0 .. 16)
+    foreach (i; 0 .. 7)
         addTool(session, "read", `{"filePath":"h` ~ to!string(i) ~ `.d"}`);
-    assert(!planReminderDue(session), "reminders stay bounded within one user turn");
+    assert(!planReminderDue(session), "an upkeep repeat waits for a meaningful run of work");
+    addTool(session, "read", `{"filePath":"h7.d"}`);
+    assert(planReminderDue(session), "an ignored upkeep reminder repeats after another run of work");
+    add(session, "user", planReminderText(), "", "", true);
+    foreach (i; 0 .. 8)
+        addTool(session, "read", `{"filePath":"j` ~ to!string(i) ~ `.d"}`);
+    assert(planReminderDue(session), "the last bounded upkeep reminder fires after the next run");
+    add(session, "user", planReminderText(), "", "", true);
+    foreach (i; 0 .. 16)
+        addTool(session, "read", `{"filePath":"k` ~ to!string(i) ~ `.d"}`);
+    assert(!planReminderDue(session), "reminders stay bounded for one recorded plan revision");
+
+    // A successful plan update starts a fresh bounded budget. Earlier reminders
+    // in the same long user turn must not silence upkeep for the new revision.
+    session.taskSteps = [TaskStep("Inspect", "completed"), TaskStep("Implement", "in_progress")];
+    addTool(session, "update_plan",
+        `{"plan":[{"step":"Inspect","status":"completed"},{"step":"Implement","status":"in_progress"}]}`);
+    assert(!planReminderDue(session), "an updated plan starts a fresh upkeep window");
+    foreach (i; 0 .. 7)
+        addTool(session, "read", `{"filePath":"r` ~ to!string(i) ~ `.d"}`);
+    assert(!planReminderDue(session), "plan upkeep still waits after an update");
+    addTool(session, "read", `{"filePath":"r7.d"}`);
+    assert(planReminderDue(session),
+        "updating the plan restores upkeep reminders during a long turn");
+    assert(planReminderText(session).indexOf("unfinished steps") >= 0);
 
     // A fully completed plan belongs to the previous request. It cannot silence
     // the reminder for new work, or the next plan is only recorded once that
@@ -123,6 +147,6 @@ int main()
         null);
     assert(error.length == 0, error);
 
-    writeln("PASS natural planning: early reminder, bounded repeats, mutation and upkeep triggers, flat plan accepted");
+    writeln("PASS natural planning: early reminder, bounded repeats reset per plan revision, mutation and upkeep triggers, flat plan accepted");
     return 0;
 }

@@ -16,7 +16,11 @@ enum planContinuationMarker = "Plan continuation: unfinished steps\n";
 enum planReminderAfterInvestigations = 2;
 enum planReminderAfterMutations = 1;
 enum planReminderRepeatAfterToolResults = 4;
-enum planReminderMaxPerTurn = 3;
+// Each successful plan update starts a fresh bounded reminder budget. A
+// long-running turn can spend reminders before and after several plan
+// revisions; sharing one turn-wide cap silenced upkeep for the rest of the
+// turn, so the next plan update only happened at the end.
+enum planReminderMaxPerPlan = 3;
 // A recorded plan only helps while it stays current. A plan with unfinished
 // steps that runs this many tool results without an update_plan call has
 // drifted from the work and gets the same bounded nudge.
@@ -75,6 +79,8 @@ PlanTurnState planTurnState(const ref ChatSession session)
         {
             result.planRecorded = true;
             result.toolResultsSincePlan = 0;
+            result.reminders = 0;
+            result.lastReminderAt = result.toolResults;
             continue;
         }
         if (message.failed) continue;
@@ -109,7 +115,7 @@ private bool planHasIncompleteWork(const ref ChatSession session)
 bool planReminderDue(const ref ChatSession session)
 {
     const state = planTurnState(session);
-    if (state.reminders >= planReminderMaxPerTurn) return false;
+    if (state.reminders >= planReminderMaxPerPlan) return false;
     const planExists = session.taskSteps.length > 0 || session.nestedPlans.length > 0;
     const incomplete = planHasIncompleteWork(session);
     // A completed plan from an earlier turn is history, not a plan for the
