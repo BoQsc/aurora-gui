@@ -30649,6 +30649,12 @@ private void pollButtonSuggestionRequest()
         policy.verbosity = promptVerbosityDirective(_settings.verbosity);
         policy.identityBlock = "";
         const workspace = workspaceForSession(sessionIndex);
+        // Request reminders and the durable task state depend on the resolved
+        // conversation workspace before the opening request. The actor path
+        // already resolves it here; without this, a fresh session could not
+        // activate a workspace-scoped reminder until its first tool batch.
+        if (session.contract.workspace.length == 0)
+            session.contract.workspace = taskWorkspace(*session, workspace);
         version (Windows) const platform = "win32";
         else version (Posix) const platform = "posix";
         else const platform = "unknown";

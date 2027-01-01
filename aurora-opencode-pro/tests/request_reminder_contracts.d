@@ -3,6 +3,7 @@ module request_reminder_contracts;
 import auroraopencode.core : ChatSession, ChatMessage, ChatRequestMessage;
 import auroraopencode.hostreminder : registerAuroraHostReminderProfile;
 import auroraopencode.requestpolicy : RequestPolicy, prepareAgentRequest;
+import auroraopencode.taskpolicy : taskWorkspace;
 import auroraopencode.requestreminder : RequestReminderProfile, RequestReminderView,
     activeRequestReminders, appendRequestReminders, clearRequestReminderProfiles,
     formatRequestReminderText, registerRequestReminderProfile,
@@ -220,6 +221,30 @@ int main()
     require(guiWorkspaceReminders.length == 1 &&
         guiWorkspaceReminders[0].id == "aurora-host-quick-gui",
         "quick GUI reminder did not activate in an aurora-gui workspace");
+
+    // A fresh conversation's opening request must resolve its project
+    // workspace before request preparation, as the UI and actor paths do.
+    // Otherwise a workspace-scoped reminder only arrives after the first tool
+    // batch and the opening request is left without it.
+    ChatSession freshWorkspaceSession;
+    ChatMessage freshWorkspaceMessage;
+    freshWorkspaceMessage.id = "fresh-workspace-request";
+    freshWorkspaceMessage.role = "user";
+    freshWorkspaceMessage.content = "Describe the repository layout.";
+    freshWorkspaceSession.messages ~= freshWorkspaceMessage;
+    freshWorkspaceSession.activeLeafId = freshWorkspaceMessage.id;
+    RequestPolicy freshPolicy;
+    freshPolicy.baseSystemPrompt = "base prompt";
+    freshPolicy.toolsEnabled = false;
+    freshPolicy.requestReminders = true;
+    require(!containsReminder(prepareAgentRequest(freshWorkspaceSession,
+        freshPolicy).messages, "aurora-host-quick-gui"),
+        "workspace reminder activated without a workspace");
+    freshWorkspaceSession.contract.workspace = taskWorkspace(
+        freshWorkspaceSession, "C:/repo/aurora-gui/aurora");
+    require(containsReminder(prepareAgentRequest(freshWorkspaceSession,
+        freshPolicy).messages, "aurora-host-quick-gui"),
+        "workspace reminder was missing from a fresh conversation's opening request");
 
     // A request about making GUI programs should carry the explicit reminder
     // that Aurora Host can be used for making GUI programs.
