@@ -9906,7 +9906,7 @@ private immutable string checkpointButtonTooltipText =
     "Save a checkpoint, or return the workspace to one";
 private immutable string sendButtonTooltipText = "Send (Enter)";
 private immutable string stopButtonTooltipText = "Stop";
-private immutable string continueButtonTooltipText = "Continue the unfinished plan (Enter)";
+private immutable string continueButtonTooltipText = "Continue the unfinished plan";
 private immutable string suggestionButtonTooltipText =
     "Suggest a message (Tab)";
 private immutable string dictationButtonTooltipText =
@@ -20645,11 +20645,7 @@ private string _suggestExcludeId;
         _input.onSendRequested = delegate()
         {
             if (_input.textUtf8().strip().length == 0 &&
-                _pendingAttachments.length == 0)
-            {
-                if (!turnIsBusy()) continueCurrentTask();
-                return;
-            }
+                _pendingAttachments.length == 0) return;
             sendMessage();
         };
         _input.onQueueRequested = delegate() { queueFollowUp(); };
@@ -22655,10 +22651,42 @@ private string _suggestExcludeId;
         // crash here then names this step rather than leaving only an address.
         noteActivity("rebuildMessageColumn sessions=" ~ to!string(_sessions.length) ~
             " current=" ~ to!string(_current));
-        // The row a path tooltip is anchored to is about to be discarded, so
-        // drop the tooltip with it instead of leaving it floating over the
-        // rebuilt transcript.
+        // The row a path tooltip is anchored to can be discarded by the rebuild
+        // (or recreated as a fresh live row), so remember what was hovered and
+        // reattach the tooltip to the rebuilt row below. The pointer did not
+        // move, so leaving it closed until the next mouse move made a hovering
+        // tooltip vanish on every streamed rebuild.
+        bool restorePathTooltip;
+        bool restorePathFromLiveRow;
+        string restorePathCallId;
+        int restorePathMessageIndex = -1;
+        string restorePathText;
+        if (_pathTooltipOpen && _pathTooltipOwner !is null)
+        {
+            restorePathTooltip = true;
+            if (auto live = cast(LiveToolRow) _pathTooltipOwner)
+            {
+                restorePathFromLiveRow = true;
+                restorePathCallId = live._callId;
+                restorePathText = live._pathTooltipText;
+            }
+            else if (auto bubble = cast(MessageBubble) _pathTooltipOwner)
+            {
+                restorePathMessageIndex = bubble.messageIndex();
+                restorePathText = bubble.pathTooltipText();
+            }
+        }
         closePathTooltip();
+        // Restore after the projection's scope(exit) has reconciled and
+        // detached the old rows. Restoring before that lets the detached old
+        // row's mouse-leave close the freshly opened tooltip again.
+        scope (exit)
+        {
+            if (restorePathTooltip)
+                restorePathTooltipAfterRebuild(restorePathFromLiveRow,
+                    restorePathCallId, restorePathMessageIndex,
+                    restorePathText);
+        }
         // An ongoing turn rebuilds the transcript many times, and each rebuild
         // recreates every settled bubble. Capture the reader's selection (its
         // message slot and range) now, while the outgoing bubble is still in
@@ -36052,6 +36080,65 @@ private void pollButtonSuggestionRequest()
         positionPathTooltip();
     }
 
+    /// Reattach a path tooltip after a transcript rebuild. The hovered row may
+    /// be retained, recreated, or replaced by a new live row for the same tool
+    /// call; find its rebuilt counterpart and keep the tooltip open where the
+    /// pointer still rests. Without this, streamed rebuilds closed the tooltip
+    /// and the row's unchanged hover flag prevented a fresh mouse move from
+    /// reopening it.
+    private void restorePathTooltipAfterRebuild(bool fromLiveRow, string callId,
+        int messageIndex, string text)
+    {
+        if (!text.length) return;
+        Widget findOwner(Widget row)
+        {
+            if (fromLiveRow)
+            {
+                auto live = cast(LiveToolRow) row;
+                if (live !is null && live._pathTooltipText.length &&
+                    (callId.length > 0 ? live._callId == callId :
+                        live._pathTooltipText == text))
+                    return live;
+            }
+            else if (messageIndex >= 0)
+            {
+                auto bubble = cast(MessageBubble) row;
+                if (bubble is null)
+                    if (auto deferred = cast(DeferredTranscriptRow) row)
+                        if (deferred.messageIndex == messageIndex)
+                            bubble = cast(MessageBubble) deferred.ensureMaterialized();
+                if (bubble !is null && bubble._role == "tool" &&
+                    bubble.messageIndex() == messageIndex &&
+                    bubble.pathTooltipText().length)
+                    return bubble;
+            }
+            // Live rows and settled tool bubbles live inside the group's
+            // `_parts` list, not as direct widget children.
+            if (auto group = cast(ToolGroupBubble) row)
+                foreach (part; group._parts)
+                    if (auto found = findOwner(part)) return found;
+            foreach (child; row.children())
+                if (auto found = findOwner(child)) return found;
+            return null;
+        }
+        Widget owner;
+        foreach (child; _messageColumn.children())
+        {
+            owner = findOwner(child);
+            if (owner !is null) break;
+        }
+        if (owner is null) return;
+        if (auto live = cast(LiveToolRow) owner)
+        {
+            updatePathTooltip(live, true, live._pathTooltipText,
+                Rect(0, 0, live.bounds().width, live.headerHeight()));
+        }
+        else if (auto bubble = cast(MessageBubble) owner)
+        {
+            updatePathTooltip(bubble, true);
+        }
+    }
+
     /// Position the path tooltip just above the hovered row header, clamped to
     /// the window.
     private void positionPathTooltip()
@@ -40596,6 +40683,22 @@ private void pollButtonSuggestionRequest()
             _messageColumnRebuildQueued = false;
             rebuildMessageColumnNow();
         }
+    }
+
+    override bool onMouseMove(ref Event event)
+    {
+        if (_pathTooltipOpen && _pathTooltipOwner !is null)
+        {
+            const local = _pathTooltipOwner.globalToLocal(event.globalPosition);
+            bool over;
+            if (auto live = cast(LiveToolRow) _pathTooltipOwner)
+                over = Rect(0, 0, live.bounds().width, live.headerHeight())
+                    .contains(local);
+            else if (auto bubble = cast(MessageBubble) _pathTooltipOwner)
+                over = bubble.toolHeaderRect().contains(local);
+            if (!over) closePathTooltip();
+        }
+        return super.onMouseMove(event);
     }
 
     override bool onKeyDown(ref Event event)
