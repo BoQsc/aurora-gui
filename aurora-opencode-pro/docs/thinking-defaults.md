@@ -30,11 +30,11 @@ cannot disagree with what is sent.
   they are opened or send, stores the result, and from then on they behave like
   any other per-chat mode. A stale `false` flag therefore still resolves a
   DeepSeek 4.1 Flash chat to High once, not to Off.
-- A non-GUI (console/command-line) run keeps its own low-latency route
-  (`deepseek/deepseek-v4.1-flash-fast`, Thinking off) even while the saved
-  Settings enable Thinking. That model id deliberately does not match the
-  DeepSeek 4.1 Flash default, and `app.d` does not mirror either value into the
-  saved Settings, so a shell launch leaves the GUI's own choice alone.
+- A non-GUI (console/command-line) run keeps its own route
+  (`deepseek/deepseek-v4.1-flash`, Thinking off) even while the saved Settings
+  enable Thinking. This is the same profile the long-horizon benchmark
+  validates. `app.d` does not mirror either value into the saved Settings, so a
+  shell launch leaves the GUI's own choice alone.
 
 ## Set once, then show it
 

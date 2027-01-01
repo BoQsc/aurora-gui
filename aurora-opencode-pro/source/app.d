@@ -345,12 +345,10 @@ private int runHeadless(string message)
 }
 
 /// Model used by non-GUI (cmd/console) sessions by default, and whether thinking
-/// is on. Measured 2026-10-16 against this endpoint: the fast route answered in
-/// ~0.87 s to first token versus ~1.60 s for `deepseek/deepseek-v4.1-flash`
-/// (12 interleaved pairs, two-sided sign test p=0.0005), and reasoning off is
-/// what an interactive shell wants. Only console runs use this; the GUI keeps
-/// the model and thinking state saved in Settings.
-private enum string consoleDefaultModel = "deepseek/deepseek-v4.1-flash-fast";
+/// is on. Long-horizon runs exercise this same console route, so it stays on the
+/// documented DeepSeek 4.1 Flash profile with reasoning off. Only console runs
+/// use this; the GUI keeps the model and thinking state saved in Settings.
+private enum string consoleDefaultModel = "deepseek/deepseek-v4.1-flash";
 private enum bool consoleDefaultThinking = false;
 
 /// Point a command-line session at a fresh conversation in its own project.

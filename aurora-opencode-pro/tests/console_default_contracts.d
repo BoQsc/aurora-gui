@@ -1,7 +1,7 @@
 module console_default_contracts;
 
 // Focused verification of the non-GUI (cmd/console) default model: a console
-// session must default to the lowest-latency DeepSeek 4.1 route with reasoning
+// session must default to the documented DeepSeek 4.1 Flash route with reasoning
 // off, while the saved Settings keep the user's own choice. A normal session
 // must still use the saved model. This drives the real widgets offscreen.
 //
@@ -24,7 +24,7 @@ import std.stdio : writeln;
 
 // Mirrors app.d's non-GUI default so the test pins the same values the console
 // path applies. Kept as literals so a drift in app.d is caught here too.
-enum string consoleModel = "deepseek/deepseek-v4.1-flash-fast";
+enum string consoleModel = "deepseek/deepseek-v4.1-flash";
 
 int main()
 {
@@ -69,7 +69,7 @@ int main()
     root.newChatForTesting();
 
     assert(root.activeSessionModelForTesting() == consoleModel,
-        "console session did not use the fast route: " ~
+        "console session did not use the documented DeepSeek 4.1 Flash route: " ~
         root.activeSessionModelForTesting());
     assert(!root.activeSessionThinkingForTesting(),
         "console session should run with thinking off");
